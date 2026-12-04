@@ -428,7 +428,9 @@ def test_smooth_bkg_scale_survives_catastrophic_cancellation(
 ):
     # Plain float64 summation of these intensities gives mean 0.5, np.mean 1.0,
     # exact 1.125. Numerator 3.5 is flagged at scale 1.0 (3.5 / 1.0**2 > 3) but
-    # not at 1.125 (3.5 / 1.125**2 < 3), so only the exact scale passes.
+    # not at 1.125 (3.5 / 1.125**2 < 3). This separates the two historical wrong
+    # fits (0.5, 1.0) from the exact one; it does not pin the scale to 1.125
+    # (any scale above sqrt(3.5 / 3) ~ 1.08 gives the same mask).
     intensity = np.array([1e16, 1, 1, 1, 1, 1, -1e16, 4])
     numerator = np.ones(8)
     numerator[[1, 3]] = 3.5
