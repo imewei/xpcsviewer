@@ -189,6 +189,23 @@ def test_zero_never_flagged_in_mixed_sign_bin():
     assert not bad[0, 2]
 
 
+def test_persistence_can_reject_a_zero_valued_observation():
+    """Zeros never generate initial tags, but persistence flags the pixel at every delay.
+
+    Delay 0: nonzero values 1, 1 -> median 1, MAD 0 -> spread 1, hi = 4; the zero is
+    skipped. Delay 1: 1, 1, 8 -> hi = 4, so only the last pixel is tagged.
+    """
+    sqmap_1d = np.ones(3, dtype=np.uint16)
+    values = np.array([[1.0, 1.0, 0.0], [1.0, 1.0, 8.0]])
+    initial = find_g2_pixel_outliers(sqmap_1d, values, threshold=3.0)
+    np.testing.assert_array_equal(initial[:, 2], [False, True])
+    persistent = find_g2_pixel_outliers(
+        sqmap_1d, values, threshold=3.0, min_tag_count=1
+    )
+    np.testing.assert_array_equal(persistent[:, 2], [True, True])
+    assert not persistent[:, :2].any()
+
+
 def test_pure_detector_accepts_huge_sparse_ids():
     sparse = np.array([1, 1, 1, 1, 2**63 + 1, 2**63 + 1, 2**63 + 1, 2**63 + 1])
     sparse = sparse.astype(np.uint64)

@@ -3,7 +3,9 @@
 Detection is upper-bound only. With ``min_tag_count == 0`` it is independent per
 (static bin, delay); a positive ``min_tag_count`` couples delays through a
 flag-count filter applied at every delay.
-Zero-valued pixels are excluded from the statistics and are never flagged.
+Zero-valued pixels are excluded from the statistics and never generate initial
+tags; the persistence filter can still reject such a pixel at a zero-valued delay
+when it was tagged at other delays.
 """
 
 import math
