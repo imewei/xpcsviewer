@@ -1,5 +1,6 @@
 """Integration checks for regrouping G2 from APS HDF5 files."""
 
+import dataclasses
 import errno
 import os
 
@@ -307,6 +308,23 @@ def test_export_records_outlier_settings(tmp_path, source_path, qmap_path):
         assert attrs["outlier_target"] == "G2"
 
 
+def test_export_smooth_bkg_omits_outlier_target(tmp_path, source_path, qmap_path):
+    # Build the result directly: the detector is not needed to test provenance.
+    result = dataclasses.replace(
+        read_g2_regroup(source_path, qmap_path),
+        outliers=OutlierSettings("G2-smooth-bkg", 3.0, "g2-per-pixel", 0),
+    )
+    output = tmp_path / "derived.h5"
+
+    g2_regroup.export_g2_regroup(result, output)
+
+    with h5py.File(output, "r") as derived:
+        attrs = derived["/xpcs/multitau"].attrs
+        assert attrs["outlier_rejection"] == "on"
+        assert attrs["outlier_method"] == "G2-smooth-bkg"
+        assert "outlier_target" not in attrs
+
+
 def test_export_records_rejection_off(tmp_path, source_path, qmap_path):
     result = read_g2_regroup(source_path, qmap_path)
     output = tmp_path / "derived.h5"
@@ -317,9 +335,7 @@ def test_export_records_rejection_off(tmp_path, source_path, qmap_path):
         attrs = derived["/xpcs/multitau"].attrs
         assert attrs["outlier_rejection"] == "off"
         assert attrs["error_model"] == "per-pixel"
-        assert not {k for k in attrs if k.startswith("outlier_")} - {
-            "outlier_rejection"
-        }
+        assert {k for k in attrs if k.startswith("outlier_")} == {"outlier_rejection"}
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX byte filenames")
