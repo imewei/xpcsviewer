@@ -1,7 +1,9 @@
 """Desktop preview for regrouping multi-tau G2 with an external Q-map."""
 
+import os
 from html import escape
 from pathlib import Path
+from typing import cast
 from uuid import uuid4
 
 import numpy as np
@@ -12,7 +14,13 @@ from xpcsviewer.fileIO.g2_regroup import (
     export_g2_regroup,
     read_g2_regroup,
 )
-from xpcsviewer.gui.qt_compat import QtCore, QtWidgets, Signal, Slot
+from xpcsviewer.gui.qt_compat import QtCore, QtGui, QtWidgets, Signal, Slot
+from xpcsviewer.module.g2_outliers import (
+    ERROR_MODELS,
+    OUTLIER_METHODS,
+    OUTLIER_TARGETS,
+    OutlierSettings,
+)
 from xpcsviewer.threading.async_workers import BaseAsyncWorker
 
 _HDF5_FILTER = "HDF5 files (*.h5 *.hdf *.hdf5);;All files (*)"
@@ -46,15 +54,27 @@ class _DelayAxis(pg.AxisItem):
 
 
 class _PreviewWorker(BaseAsyncWorker):
-    def __init__(self, source: Path, qmap: Path) -> None:
+    def __init__(
+        self,
+        source: Path,
+        qmap: Path,
+        outliers: OutlierSettings | None,
+        error_model: str,
+    ) -> None:
         super().__init__(f"g2-regroup-preview-{uuid4().hex}")
         self.source = source
         self.qmap = qmap
+        self.outliers = outliers
+        self.error_model = error_model
 
     def do_work(self) -> tuple[str, G2RegroupResult]:
         self.check_cancelled()
         result = read_g2_regroup(
-            self.source, self.qmap, check_cancelled=self.check_cancelled
+            self.source,
+            self.qmap,
+            check_cancelled=self.check_cancelled,
+            outliers=self.outliers,
+            error_model=self.error_model,
         )
         return self.worker_id, result
 
@@ -124,6 +144,8 @@ class G2RegroupDialog(QtWidgets.QDialog):
         qmap_row.addWidget(self._qmap_label, 1)
         inputs.addRow("Q-map", qmap_row)
 
+        layout.addWidget(self._build_outlier_group())
+
         delay_axis = _DelayAxis("bottom")
         self._plot = pg.PlotWidget(axisItems={"bottom": delay_axis})
         # Plot Options can transform markers independently of their error bars.
@@ -151,6 +173,7 @@ class G2RegroupDialog(QtWidgets.QDialog):
 
         controls = QtWidgets.QHBoxLayout()
         self._bin_box = QtWidgets.QComboBox()
+        self._bin_box.setObjectName("dynamic_bin")
         self._bin_box.currentIndexChanged.connect(self._plot_bin)
         bin_label = QtWidgets.QLabel("&Dynamic bin")
         bin_label.setBuddy(self._bin_box)
@@ -169,7 +192,144 @@ class G2RegroupDialog(QtWidgets.QDialog):
         layout.addLayout(controls)
         self._update_controls()
 
+    def _build_outlier_group(self) -> QtWidgets.QGroupBox:
+        group = QtWidgets.QGroupBox("Outlier rejection")
+        form = QtWidgets.QFormLayout(group)
+
+        self._outlier_enable = QtWidgets.QCheckBox("Reject outliers")
+        self._outlier_method = QtWidgets.QComboBox()
+        self._outlier_method.addItems(OUTLIER_METHODS)
+        self._outlier_threshold = QtWidgets.QDoubleSpinBox()
+        self._outlier_threshold.setRange(0.0, 1e6)
+        self._outlier_threshold.setDecimals(2)
+        self._outlier_threshold.setSingleStep(0.5)
+        self._outlier_threshold.setValue(3.0)
+        self._outlier_target = QtWidgets.QComboBox()
+        self._outlier_target.addItems(OUTLIER_TARGETS)
+        self._outlier_min_tag = QtWidgets.QSpinBox()
+        self._outlier_min_tag.setRange(0, 100000)
+        self._error_model = QtWidgets.QComboBox()
+        self._error_model.addItems(ERROR_MODELS)
+
+        rows: list[tuple[str, str, QtWidgets.QWidget, str]] = [
+            (
+                "",
+                "outlier_enable",
+                self._outlier_enable,
+                "Flag pixels above an upper bound in each static bin and delay "
+                "and leave them out of the regrouped G2.",
+            ),
+            (
+                "Method",
+                "outlier_method",
+                self._outlier_method,
+                "Statistic that sets the upper bound. G2-smooth-bkg compares "
+                "against the smooth scattering background and needs the source "
+                "file as the Q-map.",
+            ),
+            (
+                "Threshold",
+                "outlier_threshold",
+                self._outlier_threshold,
+                "MeanAbsoluteDeviation and StandardDeviation: upper bound is the "
+                "center plus Threshold times the spread. G2-smooth-bkg: flag when "
+                "G2 / (scale x scattering)^2 exceeds Threshold.",
+            ),
+            (
+                "Target",
+                "outlier_target",
+                self._outlier_target,
+                "Quantity tested: per-pixel normalized G2 or the G2 itself. "
+                "Not used by G2-smooth-bkg.",
+            ),
+            (
+                "Min tag count",
+                "outlier_min_tag_count",
+                self._outlier_min_tag,
+                "Reject a pixel at every delay if it is flagged at this many "
+                "delays or more. 0 keeps independent per-delay flags.",
+            ),
+            (
+                "Error model",
+                "error_model",
+                self._error_model,
+                "per-pixel: scatter of pixels within a dynamic bin. sq-group: "
+                "scatter of static-bin G2 values within a dynamic bin. "
+                "Applies with or without rejection.",
+            ),
+        ]
+        for label, name, widget, tip in rows:
+            widget.setObjectName(name)
+            widget.setToolTip(tip)
+            if label:
+                form.addRow(label, widget)
+            else:
+                form.addRow(widget)
+
+        self._outlier_enable.toggled.connect(self._settings_changed)
+        self._outlier_method.currentIndexChanged.connect(self._settings_changed)
+        self._outlier_threshold.valueChanged.connect(self._settings_changed)
+        self._outlier_target.currentIndexChanged.connect(self._settings_changed)
+        self._outlier_min_tag.valueChanged.connect(self._settings_changed)
+        self._error_model.currentIndexChanged.connect(self._settings_changed)
+        return group
+
+    def _qmap_is_source(self) -> bool:
+        if self._qmap_path is None:
+            return False
+        try:
+            return os.path.samefile(self.source_path, self._qmap_path)
+        except OSError:
+            return False
+
+    def _current_settings(self) -> tuple[OutlierSettings | None, str]:
+        error_model = self._error_model.currentText()
+        if not self._outlier_enable.isChecked():
+            return None, error_model
+        settings = OutlierSettings(
+            self._outlier_method.currentText(),
+            self._outlier_threshold.value(),
+            self._outlier_target.currentText(),
+            self._outlier_min_tag.value(),
+        )
+        return settings, error_model
+
+    @Slot()
+    def _settings_changed(self, *_args: object) -> None:
+        shown = self._displayed_result is not None
+        in_flight = self._preview_worker is not None
+        self._cancel_preview()
+        if (shown or in_flight) and self._qmap_path is not None:
+            self._status.setText("Settings changed. Select Preview to recalculate.")
+        self._update_controls()
+
     def _update_controls(self) -> None:
+        smooth = "G2-smooth-bkg"
+        method = self._outlier_method
+        smooth_ok = self._qmap_is_source()
+        model = cast("QtGui.QStandardItemModel", method.model())
+        model.item(method.findText(smooth)).setEnabled(smooth_ok)
+        if not smooth_ok and method.currentText() == smooth:
+            # Silent: the slot would overwrite the Q-map registration status.
+            method.blockSignals(True)
+            method.setCurrentText(OUTLIER_METHODS[0])
+            method.blockSignals(False)
+            if (
+                self._displayed_result is not None
+                or self._save_result is not None
+                or self._preview_worker is not None
+            ):
+                # The control no longer matches a pending smooth-bkg result.
+                self._cancel_preview()
+                if self._qmap_path is not None:
+                    self._status.setText(
+                        "Settings changed. Select Preview to recalculate."
+                    )
+        enabled = self._outlier_enable.isChecked()
+        method.setEnabled(enabled)
+        self._outlier_threshold.setEnabled(enabled)
+        self._outlier_min_tag.setEnabled(enabled)
+        self._outlier_target.setEnabled(enabled and method.currentText() != smooth)
         self._bin_box.setEnabled(self._displayed_result is not None)
         self._preview_button.setEnabled(
             self._qmap_path is not None and self._preview_worker is None
@@ -217,7 +377,10 @@ class G2RegroupDialog(QtWidgets.QDialog):
         if self._qmap_path is None or self._preview_worker is not None:
             return
         self._save_result = None
-        worker = _PreviewWorker(self.source_path, self._qmap_path)
+        outliers, error_model = self._current_settings()
+        worker = _PreviewWorker(
+            self.source_path, self._qmap_path, outliers, error_model
+        )
         self._preview_worker = worker
         queued = QtCore.Qt.ConnectionType.QueuedConnection
         worker.signals.finished.connect(self._preview_finished, queued)
@@ -240,7 +403,13 @@ class G2RegroupDialog(QtWidgets.QDialog):
         self._bin_box.blockSignals(False)
         self._plot.setTitle(f"Q-map: {escape(result.qmap_path.name)}")
         self._plot_bin(0)
-        self._status.clear()
+        outliers, error_model = result.outliers, result.error_model
+        rejection = (
+            f"Rejection: {outliers.summary()}"
+            if outliers is not None
+            else "Rejection off"
+        )
+        self._status.setText(f"{rejection}; error model {error_model}.")
         self._update_controls()
 
     @Slot(str, str, str, int)
@@ -258,8 +427,8 @@ class G2RegroupDialog(QtWidgets.QDialog):
         if self._preview_worker is None or worker_id != self._preview_worker.worker_id:
             return
         self._preview_worker = None
+        self._update_controls()  # Its fallback may set a status; the error wins.
         self._status.setText(f"Preview failed. {reason}")
-        self._update_controls()
 
     @Slot(int)
     def _plot_bin(self, column: int) -> None:
@@ -289,6 +458,10 @@ class G2RegroupDialog(QtWidgets.QDialog):
             return
         self._choosing_destination = True
         self._update_controls()
+        if self._save_result is not result:  # Retired by the validity fallback.
+            self._choosing_destination = False
+            self._update_controls()
+            return
         suggestion = self.source_path.with_name(
             f"{self.source_path.stem}_regrouped_g2.h5"
         )
@@ -303,6 +476,7 @@ class G2RegroupDialog(QtWidgets.QDialog):
         if self._retired:
             return
         self._choosing_destination = False
+        self._update_controls()  # Re-validate before the identity check below.
         if filename and self._save_result is result and not self._export_active:
             self.save_requested.emit(result, Path(filename))
         self._update_controls()
