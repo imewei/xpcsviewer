@@ -53,9 +53,10 @@ Outlier rejection
 -----------------
 
 The **Outlier rejection** group box in the dialog leaves flagged pixels out of
-the static-bin means. It is off by default; with rejection off, the result is
-bit-identical to a regroup without this feature. A pixel is flagged when its
-value lies above an upper bound for its static bin and delay.
+the static-bin means. It is off by default; with rejection off and the default
+``per-pixel`` error model, the result is bit-identical to a regroup without
+this feature. A pixel is flagged when its value lies above an upper bound for
+its static bin and delay.
 
 - **Reject outliers** enables the controls below.
 - **Method** sets the bound: ``MeanAbsoluteDeviation`` or
@@ -72,7 +73,10 @@ value lies above an upper bound for its static bin and delay.
   per-delay flags.
 - **Error model** selects the dynamic-bin error: ``per-pixel`` uses the scatter
   of the pixel ratios in the bin, ``sq-group`` the scatter of the static-bin
-  values. It applies with or without rejection.
+  values. It applies with or without rejection. ``sq-group`` is a different
+  uncertainty estimate: the g2 curve is unchanged, only the error bars differ.
+  The ``per-pixel`` error is computed over all included pixels, rejected pixels
+  included, whereas the g2 curve excludes the rejected pixels.
 
 The settings are read when you click **Preview**. Editing any control after a
 preview clears the pending save and shows ``Settings changed. Select Preview to
