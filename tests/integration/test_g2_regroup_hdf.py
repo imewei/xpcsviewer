@@ -50,23 +50,6 @@ def qmap_path(tmp_path):
     return path
 
 
-@pytest.fixture
-def delay_slices(monkeypatch):
-    reads = []
-    getitem = h5py.Dataset.__getitem__
-
-    def record_slice(dataset, selection):
-        if dataset.name == CUBE_PATH:
-            assert isinstance(selection, slice)
-            assert selection.start is not None and selection.stop is not None
-            assert selection.step in (None, 1)
-            reads.append((selection.start, selection.stop))
-        return getitem(dataset, selection)
-
-    monkeypatch.setattr(h5py.Dataset, "__getitem__", record_slice)
-    return reads
-
-
 @pytest.mark.parametrize(
     ("delays_per_chunk", "expected_slices"),
     [(1, [(0, 1), (1, 2), (2, 3)]), (2, [(0, 2), (2, 3)]), (8, [(0, 3)])],

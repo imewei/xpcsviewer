@@ -2,7 +2,8 @@
 
 import errno
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from operator import index
 from pathlib import Path
@@ -12,6 +13,13 @@ import h5py
 import hdf5plugin  # noqa: F401 - registers HDF5 compression filters
 import numpy as np
 
+from xpcsviewer.module.g2_outliers import (
+    ERROR_MODELS,
+    OutlierSettings,
+    find_g2_pixel_outliers,
+    find_g2_smooth_bkg_outliers,
+    scale_from_mean_intensity,
+)
 from xpcsviewer.module.g2_regroup import G2Regrouping
 
 from .aps_8idi import key
@@ -33,6 +41,8 @@ class G2RegroupResult:
     normalized_g2_err: np.ndarray
     static_roi_map: np.ndarray
     dynamic_roi_map: np.ndarray
+    outliers: OutlierSettings | None = None
+    error_model: str = "per-pixel"
 
 
 def _numeric_dataset(source: h5py.File, path: str) -> h5py.Dataset:
@@ -97,10 +107,10 @@ def _read_delays(
 
 
 def _read_roi_maps(
-    qmap: h5py.File, detector_shape: tuple[int, int]
+    qmap: h5py.File, detector_shape: tuple[int, int], *, native_only: bool = False
 ) -> tuple[np.ndarray, np.ndarray]:
     static_path, dynamic_path = _NEXUS["sqmap"], _NEXUS["dqmap"]
-    for prefix in ("/xpcs", ""):
+    for prefix in ("",) if native_only else ("/xpcs", ""):
         static = qmap.get(static_path.removeprefix(prefix))
         dynamic = qmap.get(dynamic_path.removeprefix(prefix))
         if isinstance(static, h5py.Dataset) and isinstance(dynamic, h5py.Dataset):
@@ -109,7 +119,101 @@ def _read_roi_maps(
                     f"Both ROI maps must match detector shape {detector_shape}"
                 )
             return static[()], dynamic[()]
+    if native_only:
+        raise ValueError("Expected both ROI maps in /xpcs/qmap")
     raise ValueError("Expected both ROI maps in /qmap or /xpcs/qmap")
+
+
+def _read_scattering_1d(source: h5py.File, static_labels: np.ndarray) -> np.ndarray:
+    """Return ``scattering_1d`` (label n -> entry n-1) for compact static labels."""
+    path = _NEXUS["saxs_1d"]
+    if path not in source:
+        raise ValueError(f"G2-smooth-bkg requires scattering_1d at {path}")
+    dataset = _numeric_dataset(source, path)
+    size = dataset.size
+    if dataset.shape not in ((size,), (1, size)):
+        raise ValueError(f"scattering_1d at {path} must have shape (K,) or (1, K)")
+    labels = np.unique(static_labels)
+    if not np.array_equal(labels, np.arange(1, labels.size + 1)):
+        raise ValueError(
+            "G2-smooth-bkg requires compact static labels 1..K in the Q-map"
+        )
+    if labels.size != size:
+        raise ValueError(
+            f"scattering_1d has {size} entries but the Q-map has "
+            f"{labels.size} static bins"
+        )
+    mapping = source.get(_NEXUS["static_index_mapping"])
+    if mapping is not None and mapping.size != size:
+        raise ValueError(
+            f"static_index_mapping has {mapping.size} entries but scattering_1d "
+            f"has {size}"
+        )
+    return np.asarray(dataset[()], dtype=np.float64).reshape(-1)
+
+
+@contextmanager
+def _delay_context(delay_index: int) -> Iterator[None]:
+    try:
+        yield
+    except ValueError as exc:
+        raise ValueError(f"Invalid G2 at delay index {delay_index}: {exc}") from exc
+
+
+def _for_each_delay(
+    cube: h5py.Dataset,
+    chunk_size: int,
+    check_cancelled: Callable[[], None] | None,
+    fn: Callable[[int, np.ndarray], None],
+) -> None:
+    """Read ``cube`` in bounded slices and call ``fn(delay_index, channels)``.
+
+    Not a generator: a consumer's loop variable would keep the previous chunk
+    alive while the next one is read.
+    """
+    delay_count = cube.shape[0]
+    for start in range(0, delay_count, chunk_size):
+        if check_cancelled is not None:
+            check_cancelled()
+        stop = min(start + chunk_size, delay_count)
+        chunk = cube[start:stop]
+        for delay_index in range(start, stop):
+            with _delay_context(delay_index):
+                fn(delay_index, chunk[delay_index - start])
+        del chunk
+
+
+def _detect_delay(
+    grouping: G2Regrouping,
+    settings: OutlierSettings,
+    channels: np.ndarray,
+    scale: float,
+    scattering: np.ndarray | None,
+) -> np.ndarray:
+    """Return the bool ``(n_included,)`` outlier mask for one delay."""
+    active = grouping.active_pixels(channels)
+    with np.errstate(all="ignore"):
+        if settings.method == "G2-smooth-bkg":
+            assert scattering is not None
+            return find_g2_smooth_bkg_outliers(
+                grouping.static_dense_ids,
+                active[0][None],
+                scattering,
+                scale,
+                settings.threshold,
+            )[0]
+        if settings.target == "g2-per-pixel":
+            values = active[0] / (active[1] * active[2])
+            if not np.isfinite(values).all():
+                raise ValueError("Normalized pixel G2 must be finite")
+        else:
+            values = active[0]
+        return find_g2_pixel_outliers(
+            grouping.static_dense_ids,
+            np.asarray(values, dtype=np.float64)[None],
+            settings.threshold,
+            settings.method,
+        )[0]
 
 
 def read_g2_regroup(
@@ -118,11 +222,27 @@ def read_g2_regroup(
     *,
     delays_per_chunk: int = 1,
     check_cancelled: Callable[[], None] | None = None,
+    outliers: OutlierSettings | None = None,
+    error_model: str = "per-pixel",
 ) -> G2RegroupResult:
-    """Regroup APS multi-tau G2 using bounded reads and an external Q-map."""
+    """Regroup APS multi-tau G2 using bounded reads and an external Q-map.
+
+    With ``outliers`` set, flagged pixels are left out of the static-bin means.
+    Every pass reads at most ``delays_per_chunk`` delays at a time: a scale pass
+    for ``G2-smooth-bkg``, a flag-count pass when ``min_tag_count > 0``, then
+    the regroup pass.
+    """
     chunk_size = index(delays_per_chunk)
     if chunk_size <= 0:
         raise ValueError("delays_per_chunk must be positive")
+    if error_model not in ERROR_MODELS:
+        raise ValueError(f"error_model must be one of {ERROR_MODELS}")
+    smooth = outliers is not None and outliers.method == "G2-smooth-bkg"
+    if smooth and not os.path.samefile(source_path, qmap_path):
+        raise ValueError(
+            "G2-smooth-bkg requires the Q-map to be the source file, "
+            "whose scattering_1d matches its own ROI maps"
+        )
 
     with h5py.File(source_path, "r") as source, h5py.File(qmap_path, "r") as qmap:
         cube = _numeric_dataset(source, _NEXUS["G2"])
@@ -130,26 +250,64 @@ def read_g2_regroup(
             raise ValueError("unnormalized_G2 must have shape (delays, 3, y, x)")
         delay_count = cube.shape[0]
         delays, seconds, unit = _read_delays(source, delay_count)
-        static_map, dynamic_map = _read_roi_maps(qmap, cube.shape[-2:])
+        static_map, dynamic_map = _read_roi_maps(
+            qmap, cube.shape[-2:], native_only=smooth
+        )
         regrouping = G2Regrouping(static_map, dynamic_map)
+        scattering = (
+            _read_scattering_1d(source, regrouping.static_labels) if smooth else None
+        )
         bin_ids = regrouping.dynamic_bin_ids
         g2 = np.empty((delay_count, bin_ids.size), dtype=np.float64)
         error = np.empty_like(g2)
-        for start in range(0, delay_count, chunk_size):
-            if check_cancelled is not None:
-                check_cancelled()
-            stop = min(start + chunk_size, delay_count)
-            chunk = cube[start:stop]
-            for delay_index in range(start, stop):
-                try:
-                    g2[delay_index], error[delay_index] = regrouping.compute_delay(
-                        chunk[delay_index - start]
-                    )
-                except ValueError as exc:
-                    raise ValueError(
-                        f"Invalid G2 at delay index {delay_index}: {exc}"
-                    ) from exc
-            del chunk
+
+        def for_each_delay(fn: Callable[[int, np.ndarray], None]) -> None:
+            _for_each_delay(cube, chunk_size, check_cancelled, fn)
+
+        def regroup(
+            delay_index: int, channels: np.ndarray, reject: np.ndarray | None = None
+        ) -> None:
+            g2[delay_index], error[delay_index] = regrouping.compute_delay(
+                channels, reject, error_model
+            )
+
+        if outliers is None:
+            for_each_delay(regroup)
+        else:
+            settings = outliers
+            scale = 0.0
+            if smooth:
+                total = np.zeros(regrouping.static_labels.size)
+
+                def accumulate(_: int, channels: np.ndarray) -> None:
+                    active = regrouping.active_pixels(channels)
+                    with np.errstate(all="ignore"):
+                        total[:] += (active[1] + active[2]) / 2
+
+                for_each_delay(accumulate)
+                assert scattering is not None
+                with np.errstate(all="ignore"):
+                    mean = total / delay_count
+                scale = scale_from_mean_intensity(
+                    mean, regrouping.static_dense_ids, scattering
+                )
+
+            def detect(channels: np.ndarray) -> np.ndarray:
+                return _detect_delay(regrouping, settings, channels, scale, scattering)
+
+            if settings.min_tag_count > 0:
+                counts = np.zeros(regrouping.static_labels.size, dtype=np.int32)
+
+                def count(_: int, channels: np.ndarray) -> None:
+                    counts[:] += detect(channels)
+
+                for_each_delay(count)
+                reject = counts >= settings.min_tag_count
+                for_each_delay(lambda i, channels: regroup(i, channels, reject))
+            else:
+                for_each_delay(
+                    lambda i, channels: regroup(i, channels, detect(channels))
+                )
 
     return G2RegroupResult(
         source_path=source_path,
@@ -162,6 +320,8 @@ def read_g2_regroup(
         normalized_g2_err=error,
         static_roi_map=static_map,
         dynamic_roi_map=dynamic_map,
+        outliers=outliers,
+        error_model=error_model,
     )
 
 
