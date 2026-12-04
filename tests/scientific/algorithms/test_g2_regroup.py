@@ -284,3 +284,19 @@ def test_active_pixels_does_raw_pixel_checks_only():
     bad[1, 0, 0] = -1.0
     with pytest.raises(ValueError, match="positive IP \\* IF"):
         grouping.active_pixels(bad)
+
+
+def test_regroup_revalidates_static_bins_after_rejection():
+    """Valid unrejected data, but the survivors give mean(IP) * mean(IF) = -1."""
+    grouping = G2Regrouping(np.array([[1, 1, 1]]), np.array([[1, 1, 1]]))
+    channels = np.array([[[1, 1, 1]], [[10, 1, -3]], [[10, 3, -1]]])
+    # Pixel products 100, 3, 3 > 0; mean(IP) * mean(IF) = (8 / 3) * 4 = 32 / 3.
+    g2, _ = grouping.compute_delay(channels)
+    np.testing.assert_allclose(g2, [3 / 32], rtol=1e-12, atol=0)
+
+    reject = np.array([True, False, False])
+    with pytest.raises(
+        ValueError,
+        match=r"Static bins must have finite, positive mean\(IP\) \* mean\(IF\)",
+    ):
+        grouping.compute_delay(channels, reject=reject)
