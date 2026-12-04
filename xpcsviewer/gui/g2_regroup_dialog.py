@@ -427,8 +427,8 @@ class G2RegroupDialog(QtWidgets.QDialog):
         if self._preview_worker is None or worker_id != self._preview_worker.worker_id:
             return
         self._preview_worker = None
+        self._update_controls()  # Its fallback may set a status; the error wins.
         self._status.setText(f"Preview failed. {reason}")
-        self._update_controls()
 
     @Slot(int)
     def _plot_bin(self, column: int) -> None:
@@ -458,6 +458,10 @@ class G2RegroupDialog(QtWidgets.QDialog):
             return
         self._choosing_destination = True
         self._update_controls()
+        if self._save_result is not result:  # Retired by the validity fallback.
+            self._choosing_destination = False
+            self._update_controls()
+            return
         suggestion = self.source_path.with_name(
             f"{self.source_path.stem}_regrouped_g2.h5"
         )
@@ -472,6 +476,7 @@ class G2RegroupDialog(QtWidgets.QDialog):
         if self._retired:
             return
         self._choosing_destination = False
+        self._update_controls()  # Re-validate before the identity check below.
         if filename and self._save_result is result and not self._export_active:
             self.save_requested.emit(result, Path(filename))
         self._update_controls()

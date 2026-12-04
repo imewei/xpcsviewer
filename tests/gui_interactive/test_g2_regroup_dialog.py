@@ -568,6 +568,96 @@ def test_smooth_fallback_after_completion_retires_the_pending_save(
     assert "Preview" in dialog._status.text()
 
 
+def _stop_source_resolving(monkeypatch):
+    def unresolved(*_args):
+        raise OSError("source is gone")
+
+    monkeypatch.setattr(dialog_module.os.path, "samefile", unresolved)
+
+
+def _smooth_preview(viewer, dialog, monkeypatch, input_paths, jobs):
+    """Complete a G2-smooth-bkg preview (stand-in result, see test above)."""
+    monkeypatch.setattr(viewer.thread_pool, "start", jobs.append)
+    source, qmap = input_paths
+    _choose_map(dialog, monkeypatch, source)
+    _ctl(dialog, "outlier_enable").setChecked(True)
+    _ctl(dialog, "outlier_method").setCurrentText("G2-smooth-bkg")
+    _button(dialog, "Preview").click()
+    result = dataclasses.replace(
+        g2_regroup.read_g2_regroup(source, qmap),
+        outliers=OutlierSettings("G2-smooth-bkg"),
+    )
+    dialog._preview_finished((jobs[-1].worker_id, result))
+    assert _button(dialog, "Save as…").isEnabled()
+
+
+def test_save_picker_revalidates_the_source_before_emitting(
+    viewer, input_paths, monkeypatch, tmp_path
+):
+    dialog = _open_regroup(viewer)
+    _smooth_preview(viewer, dialog, monkeypatch, input_paths, [])
+    emitted = []
+    dialog.save_requested.connect(lambda *args: emitted.append(args))
+
+    def picker(*_args):
+        _stop_source_resolving(monkeypatch)
+        return str(tmp_path / "export.h5"), ""
+
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", picker)
+    _button(dialog, "Save as…").click()
+    assert not emitted
+    assert not _button(dialog, "Save as…").isEnabled()
+    assert dialog._status.text() == "Settings changed. Select Preview to recalculate."
+
+
+def test_save_does_not_open_picker_for_an_unexportable_result(
+    viewer, input_paths, monkeypatch, tmp_path
+):
+    dialog = _open_regroup(viewer)
+    _smooth_preview(viewer, dialog, monkeypatch, input_paths, [])
+    emitted, picker_calls = [], []
+    dialog.save_requested.connect(lambda *args: emitted.append(args))
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getSaveFileName",
+        lambda *args: picker_calls.append(args) or (str(tmp_path / "export.h5"), ""),
+    )
+    _stop_source_resolving(monkeypatch)
+    _button(dialog, "Save as…").click()
+    assert not picker_calls
+    assert not emitted
+    assert not _button(dialog, "Save as…").isEnabled()
+    assert not dialog._choosing_destination
+
+
+def test_preview_failure_status_survives_the_smooth_fallback(
+    viewer, input_paths, monkeypatch
+):
+    jobs = []
+    dialog = _open_regroup(viewer)
+    _smooth_preview(viewer, dialog, monkeypatch, input_paths, jobs)
+    _button(dialog, "Preview").click()
+    worker_id = jobs[-1].worker_id
+    _stop_source_resolving(monkeypatch)
+    reason = "source.h5 could not be opened"
+    dialog._preview_error(worker_id, f"Error in worker {worker_id}: {reason}", "", 0)
+    assert dialog._status.text() == f"Preview failed. {reason}"
+    assert not _button(dialog, "Save as…").isEnabled()
+
+
+def test_preview_failure_without_a_previous_plot_shows_the_error(
+    viewer, input_paths, monkeypatch
+):
+    jobs = []
+    monkeypatch.setattr(viewer.thread_pool, "start", jobs.append)
+    dialog = _open_regroup(viewer)
+    _choose_map(dialog, monkeypatch, input_paths[1])
+    _button(dialog, "Preview").click()
+    worker_id = jobs[-1].worker_id
+    dialog._preview_error(worker_id, f"Error in worker {worker_id}: bad map", "", 0)
+    assert dialog._status.text() == "Preview failed. bad map"
+
+
 def test_setting_change_during_preview_discards_the_result(
     viewer, input_paths, monkeypatch, qtbot
 ):
