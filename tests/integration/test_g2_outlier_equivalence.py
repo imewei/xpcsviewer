@@ -485,6 +485,39 @@ def test_smooth_bkg_uses_native_qmap_group(tmp_path):
         read_g2_regroup(bare, bare, outliers=settings)
 
 
+def test_smooth_bkg_reads_native_maps_from_the_open_source_handle(
+    tmp_path, monkeypatch
+):
+    # Replace the file between opens: every open after the first sees version 2,
+    # whose native labels differ. All data must come from the first handle.
+    cube = small_cube([100, 100, 500, 400], [10, 10, 20, 20])
+    dynamic = np.ones((1, 4), dtype=np.uint16)
+    scattering = np.array([10.0, 20.0])
+    v1 = np.array([[1, 1, 2, 2]], dtype=np.uint16)
+    v2 = np.array([[1, 2, 1, 2]], dtype=np.uint16)
+    source = write_source(tmp_path / "source.h5", cube, v1, dynamic, scattering)
+    replacement = write_source(tmp_path / "v2.h5", cube, v2, dynamic, scattering)
+
+    real_file = h5py.File
+    opens = []
+
+    def replacing_file(name, *args, **kwargs):
+        opens.append(name)
+        return real_file(replacement if len(opens) > 1 else name, *args, **kwargs)
+
+    monkeypatch.setattr(h5py, "File", replacing_file)
+    settings = OutlierSettings(SMOOTH, 3.0)
+    result = read_g2_regroup(source, source, outliers=settings)
+    monkeypatch.undo()
+
+    np.testing.assert_array_equal(result.static_roi_map, v1)
+    np.testing.assert_allclose(result.normalized_g2, 1.0625, rtol=1e-12)
+    assert_matches(
+        result, reference(cube, v1, dynamic, settings, "per-pixel", scattering)
+    )
+    assert len(opens) == 1
+
+
 def test_smooth_bkg_ignores_gapped_static_index_mapping(tmp_path):
     cube = small_cube([100, 100, 1600, 400], [10, 10, 20, 20])
     static = np.array([[1, 1, 2, 2]], dtype=np.uint16)

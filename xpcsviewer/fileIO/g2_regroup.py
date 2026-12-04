@@ -3,7 +3,7 @@
 import errno
 import os
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from operator import index
 from pathlib import Path
@@ -245,7 +245,11 @@ def read_g2_regroup(
             "whose scattering_1d matches its own ROI maps"
         )
 
-    with h5py.File(source_path, "r") as source, h5py.File(qmap_path, "r") as qmap:
+    with (
+        h5py.File(source_path, "r") as source,
+        # smooth-bkg: the Q-map is the source, so take it from the same handle.
+        nullcontext(source) if smooth else h5py.File(qmap_path, "r") as qmap,
+    ):
         cube = _numeric_dataset(source, _NEXUS["G2"])
         if cube.ndim != 4 or cube.shape[1] != 3:
             raise ValueError("unnormalized_G2 must have shape (delays, 3, y, x)")
