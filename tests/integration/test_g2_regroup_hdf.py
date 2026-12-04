@@ -10,6 +10,7 @@ import pytest
 from xpcsviewer.fileIO import g2_regroup, hdf_reader
 from xpcsviewer.fileIO.g2_regroup import read_g2_regroup
 from xpcsviewer.fileIO.hdf_reader import get_analysis_type
+from xpcsviewer.module.g2_outliers import OutlierSettings
 
 pytestmark = pytest.mark.integration
 
@@ -285,6 +286,40 @@ def test_regroup_export_round_trips_data_and_provenance(
 
     assert (source_path.read_bytes(), qmap_path.read_bytes()) == input_bytes
     assert set(tmp_path.iterdir()) == {source_path, qmap_path, output}
+
+
+def test_export_records_outlier_settings(tmp_path, source_path, qmap_path):
+    settings = OutlierSettings("StandardDeviation", 2.5, "G2", 3)
+    result = read_g2_regroup(
+        source_path, qmap_path, outliers=settings, error_model="sq-group"
+    )
+    output = tmp_path / "derived.h5"
+
+    g2_regroup.export_g2_regroup(result, output)
+
+    with h5py.File(output, "r") as derived:
+        attrs = derived["/xpcs/multitau"].attrs
+        assert attrs["error_model"] == "sq-group"
+        assert attrs["outlier_rejection"] == "on"
+        assert attrs["outlier_method"] == "StandardDeviation"
+        assert attrs["outlier_threshold"] == 2.5
+        assert attrs["outlier_min_tag_count"] == 3
+        assert attrs["outlier_target"] == "G2"
+
+
+def test_export_records_rejection_off(tmp_path, source_path, qmap_path):
+    result = read_g2_regroup(source_path, qmap_path)
+    output = tmp_path / "derived.h5"
+
+    g2_regroup.export_g2_regroup(result, output)
+
+    with h5py.File(output, "r") as derived:
+        attrs = derived["/xpcs/multitau"].attrs
+        assert attrs["outlier_rejection"] == "off"
+        assert attrs["error_model"] == "per-pixel"
+        assert not {k for k in attrs if k.startswith("outlier_")} - {
+            "outlier_rejection"
+        }
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX byte filenames")

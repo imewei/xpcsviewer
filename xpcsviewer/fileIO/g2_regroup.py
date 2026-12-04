@@ -349,6 +349,18 @@ def export_g2_regroup(result: G2RegroupResult, destination: Path) -> None:
             multitau = artifact.create_group("/xpcs/multitau")
             multitau.attrs["source_filename"] = _provenance_filename(result.source_path)
             multitau.attrs["qmap_filename"] = _provenance_filename(result.qmap_path)
+            multitau.attrs["error_model"] = result.error_model
+            if result.outliers is None:
+                multitau.attrs["outlier_rejection"] = "off"
+            else:
+                multitau.attrs["outlier_rejection"] = "on"
+                multitau.attrs["outlier_method"] = result.outliers.method
+                multitau.attrs["outlier_threshold"] = float(result.outliers.threshold)
+                multitau.attrs["outlier_min_tag_count"] = int(
+                    result.outliers.min_tag_count
+                )
+                if result.outliers.method != "G2-smooth-bkg":
+                    multitau.attrs["outlier_target"] = result.outliers.target
             delay_list = multitau.create_dataset("delay_list", data=result.delay_list)
             if result.delay_unit is not None:
                 delay_list.attrs["units"] = result.delay_unit
