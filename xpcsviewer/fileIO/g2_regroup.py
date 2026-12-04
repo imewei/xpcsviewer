@@ -143,7 +143,8 @@ def _read_scattering_1d(source: h5py.File, static_labels: np.ndarray) -> np.ndar
             f"scattering_1d has {size} entries but the Q-map has "
             f"{labels.size} static bins"
         )
-    mapping = source.get(_NEXUS["static_index_mapping"])
+    mapping_path = _NEXUS["static_index_mapping"]
+    mapping = _numeric_dataset(source, mapping_path) if mapping_path in source else None
     if mapping is not None and mapping.size != size:
         raise ValueError(
             f"static_index_mapping has {mapping.size} entries but scattering_1d "

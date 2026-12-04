@@ -630,3 +630,15 @@ def test_status_shows_applied_settings_after_preview(
     summary = OutlierSettings(threshold=100.0).summary()
     texts = [label.text() for label in dialog.findChildren(QtWidgets.QLabel)]
     assert any(summary in text and "sq-group" in text for text in texts)
+
+
+def test_setting_change_keeps_qmap_prompt_after_declined_registration(
+    viewer, input_paths, monkeypatch, qtbot
+):
+    dialog = _open_regroup(viewer)
+    _preview(dialog, monkeypatch, input_paths[1], qtbot)
+    _choose_map(dialog, monkeypatch, input_paths[1], answer=QtWidgets.QMessageBox.No)
+    _ctl(dialog, "error_model").setCurrentIndex(1)
+    texts = [label.text() for label in dialog.findChildren(QtWidgets.QLabel)]
+    assert any(text.startswith("Choose a Q-map registered") for text in texts)
+    assert not any("Settings changed" in text for text in texts)

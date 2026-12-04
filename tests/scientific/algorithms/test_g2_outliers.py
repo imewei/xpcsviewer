@@ -9,6 +9,7 @@ from xpcsviewer.module.g2_outliers import (
     OUTLIER_METHODS,
     OUTLIER_TARGETS,
     OutlierSettings,
+    average_by_qindex,
     find_g2_pixel_outliers,
     find_g2_smooth_bkg_outliers,
     fit_scattering_scale,
@@ -223,11 +224,23 @@ def test_outlier_settings_defaults():
         {"min_tag_count": -1},
         {"min_tag_count": 1.5},
         {"min_tag_count": True},
+        {"threshold": 10**400},
+        {"min_tag_count": int(np.iinfo(np.int32).max) + 1},
+        {"min_tag_count": 2**64},
     ],
 )
 def test_outlier_settings_rejects_bad_values(kwargs):
     with pytest.raises(ValueError):
         OutlierSettings(**kwargs)
+
+
+def test_outlier_settings_accepts_int32_max_tag_count():
+    assert OutlierSettings(min_tag_count=int(np.iinfo(np.int32).max)).min_tag_count
+
+
+def test_average_by_qindex_rejects_1d_array():
+    with pytest.raises(ValueError, match="2D"):
+        average_by_qindex(np.array([1, 1, 2]), np.array([1.0, 2.0, 3.0]))
 
 
 def test_summary_omits_target_for_smooth_bkg():

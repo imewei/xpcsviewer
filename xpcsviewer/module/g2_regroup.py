@@ -2,6 +2,8 @@
 
 import numpy as np
 
+from xpcsviewer.module.g2_outliers import ERROR_MODELS
+
 
 def _grouped_mean(
     indices: np.ndarray, values: np.ndarray, counts: np.ndarray
@@ -38,9 +40,6 @@ def _scaled_standard_error(
         np.sqrt(np.bincount(group_index, weights=squared_deviations)) / group_counts,
         shifts,
     )
-
-
-_ERROR_MODELS = ("per-pixel", "sq-group")
 
 
 class G2Regrouping:
@@ -133,8 +132,8 @@ class G2Regrouping:
         static-bin means. ``error_model`` is ``"per-pixel"`` (all pixels, rejected
         ones included) or ``"sq-group"`` (spread of static-bin G2 values).
         """
-        if error_model not in _ERROR_MODELS:
-            raise ValueError(f"error_model must be one of {_ERROR_MODELS}")
+        if error_model not in ERROR_MODELS:
+            raise ValueError(f"error_model must be one of {ERROR_MODELS}")
         n_included = self.static_labels.size
         if reject is not None:
             reject = np.asarray(reject)

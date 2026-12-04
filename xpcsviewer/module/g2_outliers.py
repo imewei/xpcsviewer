@@ -14,6 +14,7 @@ import numpy as np
 OUTLIER_METHODS = ("MeanAbsoluteDeviation", "StandardDeviation", "G2-smooth-bkg")
 OUTLIER_TARGETS = ("g2-per-pixel", "G2")
 ERROR_MODELS = ("per-pixel", "sq-group")
+_MAX_TAG_COUNT = int(np.iinfo(np.int32).max)  # flag counts are int32
 
 
 @dataclass(frozen=True)
@@ -31,16 +32,27 @@ class OutlierSettings:
         if self.target not in OUTLIER_TARGETS:
             raise ValueError(f"Unknown outlier target: {self.target!r}")
         t: object = self.threshold
-        if (
-            isinstance(t, bool)
-            or not isinstance(t, numbers.Real)
-            or not math.isfinite(t)
-            or t < 0
-        ):
+        try:
+            valid_threshold = (
+                not isinstance(t, bool)
+                and isinstance(t, numbers.Real)
+                and math.isfinite(t)
+                and not t < 0
+            )
+        except OverflowError:  # e.g. 10**400 has no float representation
+            valid_threshold = False
+        if not valid_threshold:
             raise ValueError(f"threshold must be a finite number >= 0, got {t!r}")
         n: object = self.min_tag_count
-        if isinstance(n, bool) or not isinstance(n, numbers.Integral) or n < 0:
-            raise ValueError(f"min_tag_count must be an integer >= 0, got {n!r}")
+        if (
+            isinstance(n, bool)
+            or not isinstance(n, numbers.Integral)
+            or n < 0
+            or int(n) > _MAX_TAG_COUNT
+        ):
+            raise ValueError(
+                f"min_tag_count must be an integer in [0, {_MAX_TAG_COUNT}], got {n!r}"
+            )
 
     def summary(self) -> str:
         """One-line description for logs and UI."""
@@ -56,11 +68,11 @@ def average_by_qindex(idx_map: np.ndarray, arr: np.ndarray) -> np.ndarray:
 
     Ids absent from ``idx_map`` average to 0 (count clipped to 1).
     """
+    if arr.ndim != 2:
+        raise ValueError("Array must be 2D")
     idx = np.asarray(idx_map).ravel().astype(np.intp)
     if idx.size != arr.shape[1]:
         raise ValueError("Index map size must match array columns")
-    if arr.ndim != 2:
-        raise ValueError("Array must be 2D")
     size = int(idx.max()) + 1
     count = np.clip(np.bincount(idx, minlength=size)[1:], 1, None)
     return np.array(

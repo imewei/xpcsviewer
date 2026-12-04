@@ -245,8 +245,8 @@ class G2RegroupDialog(QtWidgets.QDialog):
                 "Min tag count",
                 "outlier_min_tag_count",
                 self._outlier_min_tag,
-                "Reject a pixel only if it is flagged at more than this many "
-                "delays. 0 rejects every flagged value.",
+                "Reject a pixel at every delay if it is flagged at this many "
+                "delays or more. 0 keeps independent per-delay flags.",
             ),
             (
                 "Error model",
@@ -298,7 +298,7 @@ class G2RegroupDialog(QtWidgets.QDialog):
         shown = self._displayed_result is not None
         in_flight = self._preview_worker is not None
         self._cancel_preview()
-        if shown or in_flight:
+        if (shown or in_flight) and self._qmap_path is not None:
             self._status.setText("Settings changed. Select Preview to recalculate.")
         self._update_controls()
 
@@ -391,7 +391,7 @@ class G2RegroupDialog(QtWidgets.QDialog):
         self._bin_box.blockSignals(False)
         self._plot.setTitle(f"Q-map: {escape(result.qmap_path.name)}")
         self._plot_bin(0)
-        outliers, error_model = self._current_settings()
+        outliers, error_model = result.outliers, result.error_model
         rejection = (
             f"Rejection: {outliers.summary()}"
             if outliers is not None

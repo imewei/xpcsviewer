@@ -607,6 +607,12 @@ def _bad_smooth_inputs(tmp_path, problem):
     if problem == "mapping":
         with h5py.File(source, "r+") as f:
             f[INDEX_MAPPING_PATH] = np.array([5, 6, 7])
+    elif problem == "mapping-group":
+        with h5py.File(source, "r+") as f:
+            f.create_group(INDEX_MAPPING_PATH)
+    elif problem == "mapping-text":
+        with h5py.File(source, "r+") as f:
+            f[INDEX_MAPPING_PATH] = np.array([b"a", b"b"])
     if problem == "external":
         return source, write_qmap(tmp_path / "qmap.h5", static, dynamic)
     return source, source
@@ -620,6 +626,8 @@ def _bad_smooth_inputs(tmp_path, problem):
         ("gapped", "compact"),
         ("size", "scattering_1d"),
         ("mapping", "static_index_mapping"),
+        ("mapping-group", "static_index_mapping"),
+        ("mapping-text", "static_index_mapping"),
     ],
 )
 def test_smooth_bkg_rejects_bad_inputs_before_any_read(
