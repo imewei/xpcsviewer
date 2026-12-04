@@ -171,8 +171,8 @@ def scale_from_mean_intensity(
     combined_mean = np.asarray(combined_mean, dtype=np.float64)
     if combined_mean.shape != (sqmap_1d.size,):
         raise ValueError("combined_mean must be 1-D with one entry per pixel")
-    if not np.all(np.isfinite(combined_mean)):
-        raise ValueError("combined_mean must be finite")
+    if not np.all(np.isfinite(combined_mean[sqmap_1d.ravel() > 0])):
+        raise ValueError("combined_mean must be finite over pixels in a static bin")
     n_sq = int(sqmap_1d.max())
     scattering_1d = np.asarray(scattering_1d)
     if scattering_1d.size < n_sq:

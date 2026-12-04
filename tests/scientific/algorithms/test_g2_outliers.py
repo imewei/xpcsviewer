@@ -347,6 +347,17 @@ def test_scale_from_mean_intensity_known_value():
         scale_from_mean_intensity(mean, sqmap_1d, np.full(2, np.nan))
 
 
+def test_scale_from_mean_intensity_ignores_nonfinite_pixel_outside_every_bin():
+    # Matches upstream: a masked (label 0) pixel never reaches the fit.
+    mean = np.array([10.0, np.nan])
+    sqmap_1d = np.array([1, 0], dtype=np.uint16)
+    assert scale_from_mean_intensity(mean, sqmap_1d, np.array([10.0])) == 1.0
+    with pytest.raises(ValueError, match="finite"):
+        scale_from_mean_intensity(
+            mean, np.array([1, 1], dtype=np.uint16), np.array([10.0])
+        )
+
+
 def test_find_g2_smooth_bkg_outliers_flags_the_bright_pixel():
     G2, sqmap, scattering_1d = make_smooth_bkg_data(scale=5.0)
     sqmap_1d = sqmap.ravel()
