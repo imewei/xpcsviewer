@@ -279,16 +279,24 @@ def read_g2_regroup(
             scale = 0.0
             if smooth:
                 total = np.zeros(regrouping.static_labels.size)
+                comp = np.zeros_like(total)
 
                 def accumulate(_: int, channels: np.ndarray) -> None:
+                    # Neumaier compensated sum: a plain running sum loses the
+                    # small terms when large ones cancel.
                     active = regrouping.active_pixels(channels)
                     with np.errstate(all="ignore"):
-                        total[:] += (active[1] + active[2]) / 2
+                        x = (active[1] + active[2]) / 2
+                        t = total + x
+                        comp[:] += np.where(
+                            np.abs(total) >= np.abs(x), (total - t) + x, (x - t) + total
+                        )
+                        total[:] = t
 
                 for_each_delay(accumulate)
                 assert scattering is not None
                 with np.errstate(all="ignore"):
-                    mean = total / delay_count
+                    mean = (total + comp) / delay_count
                 scale = scale_from_mean_intensity(
                     mean, regrouping.static_dense_ids, scattering
                 )

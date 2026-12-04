@@ -1,6 +1,7 @@
 """Streaming outlier rejection in ``read_g2_regroup`` versus a full-cube reference."""
 
 import gc
+import math
 import weakref
 
 import h5py
@@ -15,6 +16,7 @@ from xpcsviewer.module.g2_outliers import (
     find_g2_smooth_bkg_outliers,
     fit_scattering_scale,
 )
+from xpcsviewer.module.g2_regroup import G2Regrouping
 
 pytestmark = [
     pytest.mark.integration,
@@ -418,6 +420,37 @@ def test_smooth_bkg_matches_reference(
     assert_matches(result, reference(cube, *maps, settings, error_model, SCATTERING))
     off = reference(cube, *maps, None, error_model)
     assert not np.allclose(result.normalized_g2, off[0])
+
+
+@pytest.mark.parametrize("delays_per_chunk", [1, 3, 99])
+def test_smooth_bkg_scale_survives_catastrophic_cancellation(
+    tmp_path, delays_per_chunk
+):
+    # Plain float64 summation of these intensities gives mean 0.5, np.mean 1.0,
+    # exact 1.125; scale 0.5 would flag the only pixel at every delay.
+    intensity = np.array([1e16, 1, 1, 1, 1, 1, -1e16, 4])
+    cube = np.stack([np.ones(8), intensity, intensity], axis=1).reshape(8, 3, 1, 1)
+    one = np.ones((1, 1), dtype=np.uint16)
+    scattering = np.array([1.0])
+
+    scale = math.fsum(intensity) / 8
+    assert scale == 1.125
+    flags = find_g2_smooth_bkg_outliers(
+        np.array([1]), cube[:, 0].reshape(8, 1), scattering, scale, 3.0
+    )
+    assert not flags.any()
+    regrouping = G2Regrouping(one, one)
+    expected = np.array(
+        [regrouping.compute_delay(cube[d], flags[d], "per-pixel")[0] for d in range(8)]
+    )
+
+    result = read_g2_regroup(
+        *files(tmp_path, cube, one, one, scattering, smooth=True),
+        delays_per_chunk=delays_per_chunk,
+        outliers=OutlierSettings(SMOOTH, 3.0),
+    )
+
+    np.testing.assert_allclose(result.normalized_g2, expected, rtol=1e-12)
 
 
 def small_cube(numerator, intensity, n_delays=3):
