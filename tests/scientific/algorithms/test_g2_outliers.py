@@ -269,6 +269,11 @@ def test_summary_omits_target_for_smooth_bkg():
     assert s.summary() == "G2-smooth-bkg, threshold 2.5, min tag 2"
 
 
+@pytest.mark.parametrize("threshold", [12345.67, 999999.99, 0.01])
+def test_summary_threshold_keeps_every_spinbox_digit(threshold):
+    assert f"threshold {threshold}," in OutlierSettings(threshold=threshold).summary()
+
+
 # --- smooth-background scale and detector -----------------------------------
 
 

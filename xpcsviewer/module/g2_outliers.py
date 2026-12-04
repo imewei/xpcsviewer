@@ -62,7 +62,7 @@ class OutlierSettings:
         """One-line description for logs and UI."""
         target = "" if self.method == "G2-smooth-bkg" else f", target {self.target}"
         return (
-            f"{self.method}, threshold {self.threshold:g}{target}, "
+            f"{self.method}, threshold {self.threshold:.10g}{target}, "
             f"min tag {self.min_tag_count}"
         )
 
