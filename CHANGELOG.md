@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Regroup G2: optional outlier rejection (MeanAbsoluteDeviation, StandardDeviation, G2-smooth-bkg; persistence filter via min tag count; per-pixel or sq-group error model), with settings recorded as /xpcs/multitau attributes in the exported file
 - Mask Editor: ROI vertex rasteriser ported from pySimpleMask (Apache-2.0); the wheel now ships `NOTICE` and `LICENSE-APACHE-2.0`
 - Q-map: transmission geometry accepts horizontal and vertical detector swing angles (degrees, from the optional `swing_angle_horizontal`/`swing_angle_vertical` metadata keys; the APS 8-ID-I reader supplies them, other readers do not); zero swing leaves TTH, phi, qx, qy, x and y unchanged
 
