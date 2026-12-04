@@ -314,6 +314,17 @@ class G2RegroupDialog(QtWidgets.QDialog):
             method.blockSignals(True)
             method.setCurrentText(OUTLIER_METHODS[0])
             method.blockSignals(False)
+            if (
+                self._displayed_result is not None
+                or self._save_result is not None
+                or self._preview_worker is not None
+            ):
+                # The control no longer matches a pending smooth-bkg result.
+                self._cancel_preview()
+                if self._qmap_path is not None:
+                    self._status.setText(
+                        "Settings changed. Select Preview to recalculate."
+                    )
         enabled = self._outlier_enable.isChecked()
         method.setEnabled(enabled)
         self._outlier_threshold.setEnabled(enabled)

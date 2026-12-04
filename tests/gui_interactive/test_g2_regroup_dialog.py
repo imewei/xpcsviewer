@@ -1,5 +1,6 @@
 """Exercise the desktop G2 regroup workflow with temporary APS inputs."""
 
+import dataclasses
 from shutil import copyfile
 from threading import Event
 
@@ -535,6 +536,36 @@ def test_smooth_fallback_does_not_overwrite_qmap_status(
         label.text().startswith("Choose a Q-map registered")
         for label in dialog.findChildren(QtWidgets.QLabel)
     )
+
+
+def test_smooth_fallback_after_completion_retires_the_pending_save(
+    viewer, input_paths, monkeypatch
+):
+    jobs = []
+    monkeypatch.setattr(viewer.thread_pool, "start", jobs.append)
+    dialog = _open_regroup(viewer)
+    source, qmap = input_paths
+    _choose_map(dialog, monkeypatch, source)
+    _ctl(dialog, "outlier_enable").setChecked(True)
+    method = _ctl(dialog, "outlier_method")
+    method.setCurrentText("G2-smooth-bkg")
+    _button(dialog, "Preview").click()
+    # Stand-in smooth-bkg result: the fixture source has no native smooth Q-map.
+    smooth = OutlierSettings("G2-smooth-bkg")
+    result = dataclasses.replace(
+        g2_regroup.read_g2_regroup(source, qmap), outliers=smooth
+    )
+    # The source stops resolving before the queued completion is delivered.
+    monkeypatch.setattr(
+        dialog_module.os.path, "samefile", lambda *_a: (_ for _ in ()).throw(OSError())
+    )
+    dialog._preview_finished((jobs[-1].worker_id, result))
+
+    save = _button(dialog, "Save as…")
+    assert method.currentText() == "MeanAbsoluteDeviation"
+    assert not save.isEnabled()
+    assert dialog._save_result is None
+    assert "Preview" in dialog._status.text()
 
 
 def test_setting_change_during_preview_discards_the_result(
