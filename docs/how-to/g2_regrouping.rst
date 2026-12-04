@@ -58,7 +58,9 @@ the static-bin means. It is off by default; with rejection off and the default
 this feature. A pixel is flagged when its value lies above an upper bound for
 its static bin and delay.
 
-- **Reject outliers** enables the controls below.
+- **Reject outliers** enables Method, Threshold, Target and Min tag count
+  (Target is off for ``G2-smooth-bkg``). Error model applies with or without
+  rejection.
 - **Method** sets the bound: ``MeanAbsoluteDeviation`` or
   ``StandardDeviation`` use the per-(static bin, delay) center plus
   **Threshold** times the spread (MADs or standard deviations).

@@ -1,6 +1,8 @@
 """Pure NumPy G2 outlier detection (ported from upstream ``g2_utils``).
 
-Detection is upper-bound only and independent per (static bin, delay).
+Detection is upper-bound only. With ``min_tag_count == 0`` it is independent per
+(static bin, delay); a positive ``min_tag_count`` couples delays through a
+flag-count filter applied at every delay.
 Zero-valued pixels are excluded from the statistics and are never flagged.
 """
 

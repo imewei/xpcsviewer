@@ -231,8 +231,9 @@ class G2RegroupDialog(QtWidgets.QDialog):
                 "Threshold",
                 "outlier_threshold",
                 self._outlier_threshold,
-                "Bound in units of the method's spread (or the smooth-background "
-                "scale).",
+                "MeanAbsoluteDeviation and StandardDeviation: upper bound is the "
+                "center plus Threshold times the spread. G2-smooth-bkg: flag when "
+                "G2 / (scale x scattering)^2 exceeds Threshold.",
             ),
             (
                 "Target",

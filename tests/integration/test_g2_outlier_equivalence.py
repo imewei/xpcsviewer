@@ -347,7 +347,7 @@ def test_oversized_chunk_is_one_slice_per_pass_with_rejection_on(
 @pytest.mark.parametrize("error_model", ["per-pixel", "sq-group"])
 @pytest.mark.parametrize("min_tag_count", [0, 2])
 def test_smooth_bkg_pinned_regroup_values(tmp_path, min_tag_count, error_model):
-    # Static bin 1 is Task 1's pinned case (scale 2); bin 2 is unflagged.
+    # Bin 1 pins scale 2 and flags pixels 0 and 1 only; bin 2 is never flagged.
     intensity = np.where(np.arange(N_DELAYS) % 2 == 0, 1.0, 3.0)
     numerator = np.ones((N_DELAYS, 6))
     for delay, pixel in ((0, 0), (4, 0), (2, 1)):
