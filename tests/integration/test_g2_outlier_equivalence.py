@@ -427,17 +427,24 @@ def test_smooth_bkg_scale_survives_catastrophic_cancellation(
     tmp_path, delays_per_chunk
 ):
     # Plain float64 summation of these intensities gives mean 0.5, np.mean 1.0,
-    # exact 1.125; scale 0.5 would flag the only pixel at every delay.
+    # exact 1.125. Numerator 3.5 is flagged at scale 1.0 (3.5 / 1.0**2 > 3) but
+    # not at 1.125 (3.5 / 1.125**2 < 3), so only the exact scale passes.
     intensity = np.array([1e16, 1, 1, 1, 1, 1, -1e16, 4])
-    cube = np.stack([np.ones(8), intensity, intensity], axis=1).reshape(8, 3, 1, 1)
+    numerator = np.ones(8)
+    numerator[[1, 3]] = 3.5
+    cube = np.stack([numerator, intensity, intensity], axis=1).reshape(8, 3, 1, 1)
     one = np.ones((1, 1), dtype=np.uint16)
     scattering = np.array([1.0])
 
+    def flag(scale):
+        return find_g2_smooth_bkg_outliers(
+            np.array([1]), cube[:, 0].reshape(8, 1), scattering, scale, 3.0
+        )
+
     scale = math.fsum(intensity) / 8
     assert scale == 1.125
-    flags = find_g2_smooth_bkg_outliers(
-        np.array([1]), cube[:, 0].reshape(8, 1), scattering, scale, 3.0
-    )
+    assert flag(1.0)[[1, 3]].all()
+    flags = flag(scale)
     assert not flags.any()
     regrouping = G2Regrouping(one, one)
     expected = np.array(

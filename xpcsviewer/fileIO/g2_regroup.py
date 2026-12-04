@@ -286,8 +286,7 @@ def read_g2_regroup(
                 comp = np.zeros_like(total)
 
                 def accumulate(_: int, channels: np.ndarray) -> None:
-                    # Neumaier compensated sum: a plain running sum loses the
-                    # small terms when large ones cancel.
+                    # shortcut: first-order compensation; nested cancellation beyond ~2**53 dynamic range is not recovered, upgrade to a fully exact reduction if signed intensities of that range appear.
                     active = regrouping.active_pixels(channels)
                     with np.errstate(all="ignore"):
                         x = (active[1] + active[2]) / 2
