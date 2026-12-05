@@ -47,6 +47,7 @@ from .gui.theme.manager import ThemeManager
 from .gui.widgets.command_palette import CommandPalette
 from .gui.widgets.drag_drop_list import DragDropListView
 from .gui.widgets.toast_notification import ToastManager
+from .module.twotime import G2_STYLES
 
 # Import PlotWidgetDev for dynamic tab creation
 from .plothandler import PlotWidgetDev
@@ -1193,6 +1194,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             g2_show_fit=get_checkbox_state("g2_show_fit", True),
             twotime_selected_q=get_combobox_index("comboBox_twotime_selection", 0),
             twotime_colormap=get_combobox_text("cb_twotime_cmap", "viridis"),
+            twotime_g2_style=get_combobox_text("comboBox_g2_style", G2_STYLES[0]),
             qmap_colormap=get_combobox_text("cb_qmap_cmap", "viridis"),
         )
 
@@ -1277,6 +1279,13 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             idx = self.g2_fitting_function.findText(params.g2_fit_function)
             if idx >= 0:
                 self.g2_fitting_function.setCurrentIndex(idx)
+        if hasattr(self, "comboBox_g2_style"):
+            idx = self.comboBox_g2_style.findText(params.twotime_g2_style)
+            if idx >= 0:
+                # Signals blocked: the style is read at the next two-time plot.
+                self.comboBox_g2_style.blockSignals(True)
+                self.comboBox_g2_style.setCurrentIndex(idx)
+                self.comboBox_g2_style.blockSignals(False)
 
         logger.info("Session restored successfully")
 
@@ -1566,8 +1575,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         """
         self.label_g2_style = QtWidgets.QLabel("g2 style")
         self.comboBox_g2_style = QtWidgets.QComboBox()
-        self.comboBox_g2_style.addItems(["semilogx", "linear"])
-        self.comboBox_g2_style.setCurrentText("semilogx")
+        self.comboBox_g2_style.setObjectName("comboBox_twotime_g2_style")
+        self.comboBox_g2_style.addItems(G2_STYLES)
+        self.comboBox_g2_style.setCurrentText(G2_STYLES[0])
         self.gridLayout_2.addWidget(self.label_g2_style, 2, 0, 1, 1)
         self.gridLayout_2.addWidget(self.comboBox_g2_style, 2, 1, 1, 2)
         # Drop the signal's index argument so it never lands in ``dryrun``.

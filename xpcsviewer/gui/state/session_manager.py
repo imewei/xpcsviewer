@@ -67,6 +67,7 @@ class AnalysisParameters:
     twotime_selected_q: int = 0
     twotime_colormap: str = "viridis"
     twotime_symmetric: bool = True
+    twotime_g2_style: str = "semilogx"
 
     # Tab 7: Q-map
     qmap_colormap: str = "viridis"
@@ -229,6 +230,7 @@ class SessionManager:
                 twotime_selected_q=params_data.get("twotime_selected_q", 0),
                 twotime_colormap=params_data.get("twotime_colormap", "viridis"),
                 twotime_symmetric=params_data.get("twotime_symmetric", True),
+                twotime_g2_style=params_data.get("twotime_g2_style", "semilogx"),
                 qmap_colormap=params_data.get("qmap_colormap", "viridis"),
                 qmap_show_rings=params_data.get("qmap_show_rings", True),
             )

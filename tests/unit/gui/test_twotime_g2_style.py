@@ -11,6 +11,11 @@ import pyqtgraph as pg
 import pytest
 from pyqtgraph.Qt import QtWidgets
 
+from xpcsviewer.gui.state.session_manager import (
+    AnalysisParameters,
+    SessionManager,
+    SessionState,
+)
 from xpcsviewer.module import twotime
 from xpcsviewer.xpcs_viewer import XpcsViewer
 
@@ -172,6 +177,8 @@ def test_control_layout(qtbot: Any) -> None:
         "semilogx",
         "linear",
     ]
+    assert [combo.itemText(i) for i in range(combo.count())] == list(twotime.G2_STYLES)
+    assert combo.objectName() == "comboBox_twotime_g2_style"
     assert combo.currentText() == "semilogx"
     grid = host.gridLayout_2
     assert grid.itemAtPosition(2, 1).widget() is combo
@@ -217,10 +224,10 @@ def test_plot_twotime_kwargs_include_g2_style() -> None:
 
 
 def test_apply_twotime_result_passes_style() -> None:
-    received: list[dict[str, Any]] = []
+    received: list[str] = []
 
-    def fake_g2(hdls: Any, c2_result: Any, **kwargs: Any) -> None:
-        received.append(kwargs)
+    def fake_g2(hdls: Any, c2_result: Any, g2_style: str) -> None:
+        received.append(g2_style)
 
     stub = _viewer_stub("linear")
     stub.vk = SimpleNamespace(
@@ -230,4 +237,42 @@ def test_apply_twotime_result_passes_style() -> None:
     XpcsViewer.apply_twotime_result(
         stub, {"c2_result": {}, "new_qbin_labels": [], "xfile": None}
     )
-    assert received == [{"g2_style": "linear"}]
+    assert received == ["linear"]
+
+
+def test_g2_style_survives_session_save_and_load(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_file = tmp_path / "session.json"
+    monkeypatch.setattr(
+        "xpcsviewer.gui.state.session_manager.get_session_path", lambda: session_file
+    )
+    manager = SessionManager()
+    state = SessionState(analysis_params=AnalysisParameters(twotime_g2_style="linear"))
+    assert manager.save_session(state)
+    loaded = manager.load_session()
+    assert loaded is not None
+    assert loaded.analysis_params.twotime_g2_style == "linear"
+    # A session written before this field existed falls back to the default.
+    session_file.write_text('{"version": "1.0", "analysis_params": {}}')
+    legacy = manager.load_session()
+    assert legacy is not None
+    assert legacy.analysis_params.twotime_g2_style == "semilogx"
+
+
+@pytest.mark.parametrize(("saved", "expected"), [("linear", 1), ("loglog", 0), ("", 0)])
+def test_restore_session_sets_g2_style_without_replot(
+    qtbot: Any, saved: str, expected: int
+) -> None:
+    host, plots = _host(qtbot)
+    XpcsViewer._init_g2_style_control(host)
+    session = SessionState(analysis_params=AnalysisParameters(twotime_g2_style=saved))
+    host.session_manager = SimpleNamespace(
+        load_session=lambda: session, get_warnings=lambda: []
+    )
+    host.setGeometry = lambda *a: None
+    host.vk = None
+    host.tabWidget = SimpleNamespace(count=lambda: 0)
+    XpcsViewer._restore_session(host)
+    assert host.comboBox_g2_style.currentIndex() == expected  # unknown: unchanged
+    assert plots == []
