@@ -1,5 +1,6 @@
 """Integration checks for regrouping G2 from APS HDF5 files."""
 
+import dataclasses
 import errno
 import os
 
@@ -10,6 +11,8 @@ import pytest
 from xpcsviewer.fileIO import g2_regroup, hdf_reader
 from xpcsviewer.fileIO.g2_regroup import read_g2_regroup
 from xpcsviewer.fileIO.hdf_reader import get_analysis_type
+from xpcsviewer.module.g2_outliers import OutlierSettings
+from xpcsviewer.module.g2_regroup import G2Regrouping
 
 pytestmark = pytest.mark.integration
 
@@ -48,23 +51,6 @@ def qmap_path(tmp_path):
         qmap["/qmap/static_roi_map"] = STATIC_MAP
         qmap["/qmap/dynamic_roi_map"] = DYNAMIC_MAP
     return path
-
-
-@pytest.fixture
-def delay_slices(monkeypatch):
-    reads = []
-    getitem = h5py.Dataset.__getitem__
-
-    def record_slice(dataset, selection):
-        if dataset.name == CUBE_PATH:
-            assert isinstance(selection, slice)
-            assert selection.start is not None and selection.stop is not None
-            assert selection.step in (None, 1)
-            reads.append((selection.start, selection.stop))
-        return getitem(dataset, selection)
-
-    monkeypatch.setattr(h5py.Dataset, "__getitem__", record_slice)
-    return reads
 
 
 @pytest.mark.parametrize(
@@ -302,6 +288,89 @@ def test_regroup_export_round_trips_data_and_provenance(
 
     assert (source_path.read_bytes(), qmap_path.read_bytes()) == input_bytes
     assert set(tmp_path.iterdir()) == {source_path, qmap_path, output}
+
+
+def test_export_records_outlier_settings(tmp_path, source_path, qmap_path):
+    settings = OutlierSettings("StandardDeviation", 2.5, "G2", 3)
+    result = read_g2_regroup(
+        source_path, qmap_path, outliers=settings, error_model="sq-group"
+    )
+    output = tmp_path / "derived.h5"
+
+    g2_regroup.export_g2_regroup(result, output)
+
+    with h5py.File(output, "r") as derived:
+        attrs = derived["/xpcs/multitau"].attrs
+        assert attrs["error_model"] == "sq-group"
+        assert attrs["outlier_rejection"] == "on"
+        assert attrs["outlier_method"] == "StandardDeviation"
+        assert attrs["outlier_threshold"] == 2.5
+        assert attrs["outlier_min_tag_count"] == 3
+        assert attrs["outlier_target"] == "G2"
+
+
+@pytest.mark.parametrize("method", ["StandardDeviation", "MeanAbsoluteDeviation"])
+def test_min_tag_count_above_delay_count_is_rejected_before_any_read(
+    source_path, qmap_path, method
+):
+    reads = []
+    with pytest.raises(ValueError, match=r"min_tag_count 4.*3 delays"):
+        read_g2_regroup(
+            source_path,
+            qmap_path,
+            check_cancelled=lambda: reads.append(1),
+            outliers=OutlierSettings(method, 3.0, "G2", 4),
+        )
+    assert not reads
+
+
+def test_min_tag_count_equal_to_delay_count_is_accepted(source_path, qmap_path):
+    settings = OutlierSettings("StandardDeviation", 3.0, "G2", 3)
+    assert read_g2_regroup(source_path, qmap_path, outliers=settings).outliers
+
+
+def test_smooth_bkg_detection_without_scattering_raises_value_error():
+    grouping = G2Regrouping(STATIC_MAP, DYNAMIC_MAP)
+    with pytest.raises(ValueError, match="scattering_1d"):
+        g2_regroup._detect_delay(
+            grouping, OutlierSettings("G2-smooth-bkg"), CHANNELS, 1.0, None
+        )
+
+
+def test_result_rejects_unknown_error_model(source_path, qmap_path):
+    result = read_g2_regroup(source_path, qmap_path)
+    with pytest.raises(ValueError, match="error_model"):
+        dataclasses.replace(result, error_model="bogus")
+
+
+def test_export_smooth_bkg_omits_outlier_target(tmp_path, source_path, qmap_path):
+    # Build the result directly: the detector is not needed to test provenance.
+    result = dataclasses.replace(
+        read_g2_regroup(source_path, qmap_path),
+        outliers=OutlierSettings("G2-smooth-bkg", 3.0, "g2-per-pixel", 0),
+    )
+    output = tmp_path / "derived.h5"
+
+    g2_regroup.export_g2_regroup(result, output)
+
+    with h5py.File(output, "r") as derived:
+        attrs = derived["/xpcs/multitau"].attrs
+        assert attrs["outlier_rejection"] == "on"
+        assert attrs["outlier_method"] == "G2-smooth-bkg"
+        assert "outlier_target" not in attrs
+
+
+def test_export_records_rejection_off(tmp_path, source_path, qmap_path):
+    result = read_g2_regroup(source_path, qmap_path)
+    output = tmp_path / "derived.h5"
+
+    g2_regroup.export_g2_regroup(result, output)
+
+    with h5py.File(output, "r") as derived:
+        attrs = derived["/xpcs/multitau"].attrs
+        assert attrs["outlier_rejection"] == "off"
+        assert attrs["error_model"] == "per-pixel"
+        assert {k for k in attrs if k.startswith("outlier_")} == {"outlier_rejection"}
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX byte filenames")

@@ -182,3 +182,121 @@ def test_regroup_matches_upstream_positive_domain():
         rtol=1e-12,
         atol=1e-12,
     )
+
+
+def _example_grouping():
+    static = np.array([[1, 1, 2, 3]])
+    dynamic = np.array([[1, 1, 1, 2]])
+    channels = np.array([[[4, 12, 24, 10]], [[1, 2, 2, 1]], [[2, 3, 2, 5]]])
+    return G2Regrouping(static, dynamic), channels
+
+
+def test_compute_delay_baseline_is_bit_identical():
+    # Hex literals captured from the code before the reject mask was added.
+    rng = np.random.default_rng(7)
+    channels = rng.uniform(1, 5, (3, 4, 6))
+    static = np.repeat([1, 2, 3, 4], 6).reshape(4, 6)
+    dynamic = np.repeat([1, 1, 2, 2], 6).reshape(4, 6)
+    g2, err = G2Regrouping(static, dynamic).compute_delay(channels)
+    np.testing.assert_array_equal(
+        g2,
+        [float.fromhex(x) for x in ("0x1.95ecefcaee5acp-2", "0x1.80e0e86ec6354p-2")],
+    )
+    np.testing.assert_array_equal(
+        err,
+        [float.fromhex(x) for x in ("0x1.b316982212365p-4", "0x1.93932e9c7a5d0p-4")],
+    )
+
+
+def test_reject_pixel_removes_it_from_static_means():
+    grouping, channels = _example_grouping()
+    reject = np.array([False, True, False, False])
+    g2, error = grouping.compute_delay(channels, reject=reject)
+    np.testing.assert_allclose(g2, [4.0, 2.0], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(error, [4 * np.sqrt(6) / 9, 0], rtol=1e-12, atol=1e-12)
+
+
+def test_sq_group_error_without_rejection():
+    grouping, channels = _example_grouping()
+    g2, error = grouping.compute_delay(channels, error_model="sq-group")
+    np.testing.assert_allclose(g2, [61 / 15, 2], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(
+        error, [(6 - 32 / 15) / (2 * np.sqrt(2)), 0], rtol=1e-12, atol=1e-12
+    )
+
+
+def test_sq_group_error_with_rejection():
+    grouping, channels = _example_grouping()
+    reject = np.array([False, True, False, False])
+    _, error = grouping.compute_delay(channels, reject=reject, error_model="sq-group")
+    np.testing.assert_allclose(error, [np.sqrt(2), 0], rtol=1e-12, atol=1e-12)
+
+
+def test_fully_rejected_static_bin_raises():
+    grouping, channels = _example_grouping()
+    with pytest.raises(ValueError, match="Static bin 1"):
+        grouping.compute_delay(channels, reject=np.array([True, True, False, False]))
+
+
+def test_fully_rejected_trailing_static_bin_raises():
+    grouping, channels = _example_grouping()
+    with pytest.raises(ValueError, match="Static bin 3"):
+        grouping.compute_delay(channels, reject=np.array([False, False, False, True]))
+
+
+def test_rejection_cannot_rescue_invalid_input():
+    # Per-pixel IP*IF is positive but the static-mean product is not.
+    grouping = G2Regrouping(np.array([[1, 1]]), np.array([[1, 1]]))
+    channels = np.array([[[1.0, 1.0]], [[1.0, -3.0]], [[3.0, -1.0]]])
+    with pytest.raises(ValueError, match="Static bins must have"):
+        grouping.compute_delay(channels)
+    with pytest.raises(ValueError, match="Static bins must have"):
+        grouping.compute_delay(channels, reject=np.array([False, True]))
+
+
+def test_reject_and_error_model_validation():
+    grouping, channels = _example_grouping()
+    for bad in (
+        np.zeros(3, dtype=bool),
+        np.zeros(4, dtype=int),
+        np.zeros((2, 2), bool),
+    ):
+        with pytest.raises(ValueError, match="reject"):
+            grouping.compute_delay(channels, reject=bad)
+    with pytest.raises(ValueError, match="error_model"):
+        grouping.compute_delay(channels, error_model="bogus")
+
+
+def test_accessors_with_sparse_labels():
+    grouping = G2Regrouping(np.array([[1, 1, 5, 9]]), np.array([[1, 1, 1, 2]]))
+    np.testing.assert_array_equal(grouping.static_labels, [1, 1, 5, 9])
+    np.testing.assert_array_equal(grouping.static_dense_ids, [1, 1, 2, 3])
+    np.testing.assert_array_equal(grouping.static_bin_ids, [1, 5, 9])
+    assert grouping.included_mask.shape == (1, 4)
+
+
+def test_active_pixels_does_raw_pixel_checks_only():
+    grouping, channels = _example_grouping()
+    active = grouping.active_pixels(channels)
+    assert active.dtype == np.float64
+    assert active.shape == (3, 4)
+    bad = channels.astype(float)
+    bad[1, 0, 0] = -1.0
+    with pytest.raises(ValueError, match="positive IP \\* IF"):
+        grouping.active_pixels(bad)
+
+
+def test_regroup_revalidates_static_bins_after_rejection():
+    """Valid unrejected data, but the survivors give mean(IP) * mean(IF) = -1."""
+    grouping = G2Regrouping(np.array([[1, 1, 1]]), np.array([[1, 1, 1]]))
+    channels = np.array([[[1, 1, 1]], [[10, 1, -3]], [[10, 3, -1]]])
+    # Pixel products 100, 3, 3 > 0; mean(IP) * mean(IF) = (8 / 3) * 4 = 32 / 3.
+    g2, _ = grouping.compute_delay(channels)
+    np.testing.assert_allclose(g2, [3 / 32], rtol=1e-12, atol=0)
+
+    reject = np.array([True, False, False])
+    with pytest.raises(
+        ValueError,
+        match=r"Static bins must have finite, positive mean\(IP\) \* mean\(IF\)",
+    ):
+        grouping.compute_delay(channels, reject=reject)

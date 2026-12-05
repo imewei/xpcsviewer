@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Regroup G2: optional outlier rejection (MeanAbsoluteDeviation, StandardDeviation, G2-smooth-bkg; persistence filter via min tag count; per-pixel or sq-group error model), with settings recorded as /xpcs/multitau attributes in the exported file
 - Image views: on the SAXS 2D, q-map, G2 map and two-time C2 views, scroll-wheel or right-drag zoom-out stops when the visible range is about four times the range that fits all the visible content of the view, image and overlays (magnification about one quarter of the fit); "View All", panning and typed axis ranges are not limited
 - Two-time: a "g2 style" control switches the g2 trace plot between a log time axis (`semilogx`, default) and a linear time axis (`linear`)
 - Mask Editor: ROI vertex rasteriser ported from pySimpleMask (Apache-2.0); the wheel now ships `NOTICE` and `LICENSE-APACHE-2.0`
