@@ -470,6 +470,12 @@ def test_clamp_is_reevaluated_after_resize(qtbot: Any) -> None:
     pe()
     zoom_out(view)
     s = spans(view)
+    # The end span must sit at the cap of the CURRENT viewport, not an old one.
+    cap_x, cap_y = caps(view)
+    assert max(s[0] / cap_x, s[1] / cap_y) == pytest.approx(1.0, rel=1e-6), (
+        s,
+        (cap_x, cap_y),
+    )
     view.autoRange()
     pe()
     fit = spans(view)
