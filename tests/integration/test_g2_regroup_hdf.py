@@ -308,6 +308,12 @@ def test_export_records_outlier_settings(tmp_path, source_path, qmap_path):
         assert attrs["outlier_target"] == "G2"
 
 
+def test_result_rejects_unknown_error_model(source_path, qmap_path):
+    result = read_g2_regroup(source_path, qmap_path)
+    with pytest.raises(ValueError, match="error_model"):
+        dataclasses.replace(result, error_model="bogus")
+
+
 def test_export_smooth_bkg_omits_outlier_target(tmp_path, source_path, qmap_path):
     # Build the result directly: the detector is not needed to test provenance.
     result = dataclasses.replace(

@@ -12,12 +12,18 @@ import math
 import numbers
 import warnings
 from dataclasses import dataclass
+from typing import Final, Literal, get_args
 
 import numpy as np
 
-OUTLIER_METHODS = ("MeanAbsoluteDeviation", "StandardDeviation", "G2-smooth-bkg")
-OUTLIER_TARGETS = ("g2-per-pixel", "G2")
-ERROR_MODELS = ("per-pixel", "sq-group")
+OutlierMethod = Literal["MeanAbsoluteDeviation", "StandardDeviation", "G2-smooth-bkg"]
+OutlierTarget = Literal["g2-per-pixel", "G2"]
+ErrorModel = Literal["per-pixel", "sq-group"]
+
+OUTLIER_METHODS: tuple[OutlierMethod, ...] = get_args(OutlierMethod)
+OUTLIER_TARGETS: tuple[OutlierTarget, ...] = get_args(OutlierTarget)
+ERROR_MODELS: tuple[ErrorModel, ...] = get_args(ErrorModel)
+SMOOTH_BKG: Final = "G2-smooth-bkg"
 _MAX_TAG_COUNT = int(np.iinfo(np.int32).max)  # flag counts are int32
 
 
@@ -25,9 +31,9 @@ _MAX_TAG_COUNT = int(np.iinfo(np.int32).max)  # flag counts are int32
 class OutlierSettings:
     """Validated outlier-rejection settings."""
 
-    method: str = "MeanAbsoluteDeviation"
+    method: OutlierMethod = "MeanAbsoluteDeviation"
     threshold: float = 3.0
-    target: str = "g2-per-pixel"
+    target: OutlierTarget = "g2-per-pixel"
     min_tag_count: int = 0
 
     def __post_init__(self) -> None:
@@ -60,7 +66,7 @@ class OutlierSettings:
 
     def summary(self) -> str:
         """One-line description for logs and UI."""
-        target = "" if self.method == "G2-smooth-bkg" else f", target {self.target}"
+        target = "" if self.method == SMOOTH_BKG else f", target {self.target}"
         return (
             f"{self.method}, threshold {self.threshold:.10g}{target}, "
             f"min tag {self.min_tag_count}"

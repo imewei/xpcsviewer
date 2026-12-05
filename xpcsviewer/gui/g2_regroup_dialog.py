@@ -19,7 +19,11 @@ from xpcsviewer.module.g2_outliers import (
     ERROR_MODELS,
     OUTLIER_METHODS,
     OUTLIER_TARGETS,
+    SMOOTH_BKG,
+    ErrorModel,
+    OutlierMethod,
     OutlierSettings,
+    OutlierTarget,
 )
 from xpcsviewer.threading.async_workers import BaseAsyncWorker
 
@@ -59,7 +63,7 @@ class _PreviewWorker(BaseAsyncWorker):
         source: Path,
         qmap: Path,
         outliers: OutlierSettings | None,
-        error_model: str,
+        error_model: ErrorModel,
     ) -> None:
         super().__init__(f"g2-regroup-preview-{uuid4().hex}")
         self.source = source
@@ -282,14 +286,14 @@ class G2RegroupDialog(QtWidgets.QDialog):
         except OSError:
             return False
 
-    def _current_settings(self) -> tuple[OutlierSettings | None, str]:
-        error_model = self._error_model.currentText()
+    def _current_settings(self) -> tuple[OutlierSettings | None, ErrorModel]:
+        error_model = cast("ErrorModel", self._error_model.currentText())
         if not self._outlier_enable.isChecked():
             return None, error_model
         settings = OutlierSettings(
-            self._outlier_method.currentText(),
+            cast("OutlierMethod", self._outlier_method.currentText()),
             self._outlier_threshold.value(),
-            self._outlier_target.currentText(),
+            cast("OutlierTarget", self._outlier_target.currentText()),
             self._outlier_min_tag.value(),
         )
         return settings, error_model
@@ -304,7 +308,7 @@ class G2RegroupDialog(QtWidgets.QDialog):
         self._update_controls()
 
     def _update_controls(self) -> None:
-        smooth = "G2-smooth-bkg"
+        smooth = SMOOTH_BKG
         method = self._outlier_method
         smooth_ok = self._qmap_is_source()
         model = cast("QtGui.QStandardItemModel", method.model())

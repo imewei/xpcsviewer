@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from xpcsviewer.module.g2_outliers import ERROR_MODELS
+from xpcsviewer.module.g2_outliers import ERROR_MODELS, ErrorModel
 
 
 def _grouped_mean(
@@ -124,7 +124,7 @@ class G2Regrouping:
         self,
         channels: np.ndarray,
         reject: np.ndarray | None = None,
-        error_model: str = "per-pixel",
+        error_model: ErrorModel = "per-pixel",
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return dynamic-bin G2 and standard error for a single G2, IP, IF slice.
 

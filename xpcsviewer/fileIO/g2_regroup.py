@@ -15,6 +15,8 @@ import numpy as np
 
 from xpcsviewer.module.g2_outliers import (
     ERROR_MODELS,
+    SMOOTH_BKG,
+    ErrorModel,
     OutlierSettings,
     find_g2_pixel_outliers,
     find_g2_smooth_bkg_outliers,
@@ -42,7 +44,11 @@ class G2RegroupResult:
     static_roi_map: np.ndarray
     dynamic_roi_map: np.ndarray
     outliers: OutlierSettings | None = None
-    error_model: str = "per-pixel"
+    error_model: ErrorModel = "per-pixel"
+
+    def __post_init__(self) -> None:
+        if self.error_model not in ERROR_MODELS:
+            raise ValueError(f"error_model must be one of {ERROR_MODELS}")
 
 
 def _numeric_dataset(source: h5py.File, path: str) -> h5py.Dataset:
@@ -194,7 +200,7 @@ def _detect_delay(
     """Return the bool ``(n_included,)`` outlier mask for one delay."""
     active = grouping.active_pixels(channels)
     with np.errstate(all="ignore"):
-        if settings.method == "G2-smooth-bkg":
+        if settings.method == SMOOTH_BKG:
             assert scattering is not None
             return find_g2_smooth_bkg_outliers(
                 grouping.static_dense_ids,
@@ -224,7 +230,7 @@ def read_g2_regroup(
     delays_per_chunk: int = 1,
     check_cancelled: Callable[[], None] | None = None,
     outliers: OutlierSettings | None = None,
-    error_model: str = "per-pixel",
+    error_model: ErrorModel = "per-pixel",
 ) -> G2RegroupResult:
     """Regroup APS multi-tau G2 using bounded reads and an external Q-map.
 
@@ -238,7 +244,7 @@ def read_g2_regroup(
         raise ValueError("delays_per_chunk must be positive")
     if error_model not in ERROR_MODELS:
         raise ValueError(f"error_model must be one of {ERROR_MODELS}")
-    smooth = outliers is not None and outliers.method == "G2-smooth-bkg"
+    smooth = outliers is not None and outliers.method == SMOOTH_BKG
     if smooth and not os.path.samefile(source_path, qmap_path):
         raise ValueError(
             "G2-smooth-bkg requires the Q-map to be the source file, "
@@ -371,7 +377,7 @@ def export_g2_regroup(result: G2RegroupResult, destination: Path) -> None:
                 multitau.attrs["outlier_min_tag_count"] = int(
                     result.outliers.min_tag_count
                 )
-                if result.outliers.method != "G2-smooth-bkg":
+                if result.outliers.method != SMOOTH_BKG:
                     multitau.attrs["outlier_target"] = result.outliers.target
             delay_list = multitau.create_dataset("delay_list", data=result.delay_list)
             if result.delay_unit is not None:
