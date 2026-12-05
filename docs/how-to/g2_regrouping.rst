@@ -63,7 +63,13 @@ its static bin and delay.
   rejection.
 - **Method** sets the bound: ``MeanAbsoluteDeviation`` or
   ``StandardDeviation`` use the per-(static bin, delay) center plus
-  **Threshold** times the spread (MADs or standard deviations).
+  **Threshold** times the spread. ``MeanAbsoluteDeviation`` is the median plus
+  **Threshold** times the raw median absolute deviation, not scaled by 1.4826.
+  ``StandardDeviation`` is the mean plus **Threshold** times the population
+  standard deviation. Zero-valued pixels are left out of the center and spread
+  and are never flagged by the bound itself (a **Min tag count** above 0 can
+  still reject one that is flagged at other delays). A spread of zero is
+  replaced by 1.0.
   ``G2-smooth-bkg`` compares the numerator G2 channel with the smooth
   scattering background, ``(scale * scattering_1d) ** 2``, and flags pixels
   whose ratio exceeds **Threshold**.
@@ -72,7 +78,8 @@ its static bin and delay.
   ignores it.
 - **Min tag count** is a persistence filter. A pixel flagged at this many
   delays or more is rejected at every delay. ``0`` keeps independent
-  per-delay flags.
+  per-delay flags. A value above the number of delays is an error, because the
+  filter could not reject anything.
 - **Error model** selects the dynamic-bin error: ``per-pixel`` uses the scatter
   of the pixel ratios in the bin, ``sq-group`` the scatter of the static-bin
   values. It applies with or without rejection. ``sq-group`` is a different
@@ -87,8 +94,16 @@ recalculate.``; preview again before saving.
 ``G2-smooth-bkg`` is available only when the Q-map is the source file itself,
 so that the ROI maps come from its native ``/xpcs/qmap`` group. Its static
 labels must be compact (``1..N``), with ``N`` equal to the size of
-``/xpcs/temporal_mean/scattering_1d``. The scale is fitted from the mean IP
-and IF intensity over all delays.
+``/xpcs/temporal_mean/scattering_1d``, which must have shape ``(N,)`` or
+``(1, N)``. If ``/xpcs/qmap/static_index_mapping`` exists, its size must also
+be ``N``. The scale is fitted from the mean IP and IF intensity over all
+delays.
+
+A static bin whose ``scattering_1d`` entry is not finite, or whose scaled
+reference ``scale * scattering_1d`` is not positive, has no usable reference, so
+its pixels are never flagged. The result is otherwise
+unchanged, and the Viewer logs a warning with the number of populated bins
+skipped.
 
 A threshold that rejects every pixel of a static bin at some delay is an
 error. The preview fails with a message that names the delay index and the
