@@ -8,6 +8,8 @@ Functions:
     plot_twotime: Generate two-time correlation maps
 """
 
+from typing import Final, Literal, get_args
+
 import numpy as np
 import pyqtgraph as pg
 
@@ -147,12 +149,15 @@ def calculate_safe_levels(c2):
     return vmin, vmax
 
 
-G2_STYLES: tuple[str, ...] = ("semilogx", "linear")
+G2Style = Literal["semilogx", "linear"]
+G2_STYLES: tuple[G2Style, ...] = get_args(G2Style)
+DEFAULT_G2_STYLE: Final[G2Style] = G2_STYLES[0]
 
 
 def _check_g2_style(g2_style: str) -> None:
     if g2_style not in G2_STYLES:
-        raise ValueError(f"g2_style must be 'semilogx' or 'linear', got {g2_style!r}")
+        allowed = " or ".join(repr(s) for s in G2_STYLES)
+        raise ValueError(f"g2_style must be {allowed}, got {g2_style!r}")
 
 
 def plot_twotime(
@@ -167,7 +172,7 @@ def plot_twotime(
     autolevel=True,
     correct_diag=False,
     selection=0,
-    g2_style: str = "semilogx",
+    g2_style: G2Style = DEFAULT_G2_STYLE,
 ):
     """Render a two-time correlation map with associated SAXS and G2 panels.
 
@@ -280,7 +285,7 @@ def plot_twotime(
     plot_twotime_g2(hdl, c2_result, g2_style=g2_style)
 
 
-def plot_twotime_g2(hdl, c2_result, g2_style: str = "semilogx") -> None:
+def plot_twotime_g2(hdl, c2_result, g2_style: G2Style = DEFAULT_G2_STYLE) -> None:
     """Plot G2 correlation curves extracted from the two-time correlation matrix.
 
     Displays both the full G2 (averaged over all time sections) and partial

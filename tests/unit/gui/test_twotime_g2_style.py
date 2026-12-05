@@ -72,6 +72,20 @@ def test_invalid_style_raises(style: str) -> None:
     assert plot.calls == []
 
 
+def test_invalid_style_message_lists_the_styles() -> None:
+    with pytest.raises(
+        ValueError, match=r"g2_style must be 'semilogx' or 'linear', got 'loglog'"
+    ):
+        twotime.plot_twotime_g2({"c2g2": _FakePlot()}, _c2_result(), g2_style="loglog")
+
+
+def test_session_default_matches_module_default() -> None:
+    # session_manager keeps the literal to avoid a gui.state -> module import.
+    default = AnalysisParameters().twotime_g2_style
+    assert default == twotime.DEFAULT_G2_STYLE
+    assert default in twotime.G2_STYLES
+
+
 def _first_x(plot: pg.PlotItem) -> float:
     return float(plot.listDataItems()[0].getData()[0][0])
 
