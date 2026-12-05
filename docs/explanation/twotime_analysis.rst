@@ -116,9 +116,11 @@ The visualization applies:
 - Percentile-based color scaling for robust contrast
 - Symmetric colormap centered on the diagonal
 
-Scroll-zoom on the C2, SAXS 2D, q-map and G2 map views stops at about 25 %
-of the view that fits the whole image, so the image cannot be lost by zooming
-out too far. "View All" restores the full image.
+Zoom-out limit (SAXS 2D, q-map, G2 map and two-time C2 views): scroll-wheel
+or right-drag zoom-out stops when the visible range is about four times the
+range that fits the whole image, that is, at a magnification of about one
+quarter of the fit. "View All", panning and typed axis ranges are not limited;
+"View All" restores the fit.
 
 **Diagonal G2 Extraction**
 

@@ -414,6 +414,54 @@ def test_scale_by_passes_through_or_clips_clip(qtbot: Any) -> None:
     assert x_after > x_before
 
 
+def _off_centre(view: Any) -> QtCore.QPointF:
+    (x0, x1), (y0, y1) = vbof(view).viewRange()
+    return QtCore.QPointF(x0 + 0.2 * (x1 - x0), y0 + 0.7 * (y1 - y0))
+
+
+def _fraction(view: Any, p: QtCore.QPointF) -> tuple[float, float]:
+    (x0, x1), (y0, y1) = vbof(view).viewRange()
+    return ((p.x() - x0) / (x1 - x0), (p.y() - y0) / (y1 - y0))
+
+
+def test_clipped_zoom_out_keeps_the_anchor_point(qtbot: Any) -> None:
+    view = make_view(qtbot)  # plain ImageView: no axes relayout mid-gesture
+    set_image(view, np.zeros((100, 100)), autoRange=True)
+    pe()
+    cap_x, cap_y = caps(view)
+    set_spans([view], 0.75)
+    anchor = _off_centre(view)
+    before = _fraction(view, anchor)
+    vbof(view).scaleBy((1.5, 1.5), center=anchor)
+    pe()
+    x_after, y_after = spans(view)
+    assert max(x_after / cap_x, y_after / cap_y) == pytest.approx(1.0, rel=1e-9)
+    assert np.allclose(_fraction(view, anchor), before, rtol=0, atol=1e-9)
+
+
+def test_clipped_zoom_out_forwards_the_center(qtbot: Any) -> None:
+    view = make_view(qtbot)
+    vb = vbof(view)
+    real = vb.scaleBy
+    calls: list[tuple[Any, Any, Any, Any]] = []
+
+    def stub(s: Any = None, center: Any = None, x: Any = None, y: Any = None) -> Any:
+        calls.append((s, center, x, y))
+        return real(s, center, x, y)
+
+    vb.scaleBy = stub  # before set_image: the installer wraps it as the original
+    set_image(view, np.zeros((100, 100)), autoRange=True)
+    pe()
+    set_spans([view], 0.75)
+    anchor = _off_centre(view)
+    calls.clear()
+    vb.scaleBy((1.5, 1.5), center=anchor)
+    assert len(calls) == 1, calls
+    _s, center, x, _y = calls[0]
+    assert x == pytest.approx(1 / 0.75, rel=1e-9)  # the call was clipped
+    assert center is anchor
+
+
 @pytest.mark.parametrize("pair", [(1.5, None), (None, 1.5)])
 def test_scale_by_passes_through_or_clips_masked_clip(
     qtbot: Any, pair: tuple[Any, Any]
