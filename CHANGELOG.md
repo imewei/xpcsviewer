@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Image views: scroll-zoom-out on the two-time C2, SAXS 2D, q-map and G2 map views now stops at about 25% of the view that fits the whole image; "View All" and panning are unaffected
 - Mask Editor: ROI vertex rasteriser ported from pySimpleMask (Apache-2.0); the wheel now ships `NOTICE` and `LICENSE-APACHE-2.0`
 - Q-map: transmission geometry accepts horizontal and vertical detector swing angles (degrees, from the optional `swing_angle_horizontal`/`swing_angle_vertical` metadata keys; the APS 8-ID-I reader supplies them, other readers do not); zero swing leaves TTH, phi, qx, qy, x and y unchanged
 

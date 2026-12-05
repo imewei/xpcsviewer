@@ -377,11 +377,11 @@ class ViewerKernel(FileLocator):
         g2_data = ensure_numpy(xf_obj.get_offseted_g2(normalization).T)
         if g2map_scale == "log":
             g2_data = np.log10(np.clip(g2_data, 1e-10, None))
-        g2map_hdl.setImage(g2_data)
+        set_image(g2map_hdl, g2_data)
         g2map_hdl.setColorMap(pg.colormap.getFromMatplotlib(g2map_cmap))
 
         # Cropped Q-map image
-        qmap_hdl.setImage(ensure_numpy(xf_obj.get_cropped_qmap("dqmap")))
+        set_image(qmap_hdl, ensure_numpy(xf_obj.get_cropped_qmap("dqmap")))
         qmap_hdl.setColorMap(pg.colormap.getFromMatplotlib(qmap_cmap))
 
         # Plot G2 profile for selected Q-bin

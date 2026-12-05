@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import numpy as np
 import pyqtgraph as pg
@@ -214,3 +215,148 @@ def test_saxs2d_real_view_covers_with_off_image_beam_centre(qtbot: Any) -> None:
     assert x1 - x0 >= 550
     assert x0 <= 1e-6
     assert x1 >= 550
+
+
+# --- two-time C2 map and G2 map ------------------------------------------------
+
+
+class _Plain:
+    """Plain ``setImage`` recorder (bare ImageItem stand-in)."""
+
+    def __init__(self) -> None:
+        self.images: list[np.ndarray] = []
+
+    def setImage(self, img: np.ndarray, *args: Any, **kwargs: Any) -> None:
+        self.images.append(img)
+
+
+def _twotime_xfile(c2: np.ndarray, delta_t: float) -> SimpleNamespace:
+    saxs = np.ones((8, 8))
+    return SimpleNamespace(
+        atype=("Twotime",),
+        label="tt",
+        get_twotime_maps=lambda **kw: (np.ones((8, 8)), saxs, None),
+        get_twotime_c2=lambda **kw: {
+            "c2_mat": c2,
+            "delta_t": delta_t,
+            "g2_full": np.ones(5),
+            "g2_partial": np.ones((2, 5)),
+            "acquire_period": 0.1,
+        },
+    )
+
+
+def test_twotime_c2_sets_scale_then_calls_set_image(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from xpcsviewer.module import twotime
+
+    events: list[tuple[Any, ...]] = []
+
+    def fake_set_image(view: Any, img: Any, **kwargs: Any) -> None:
+        events.append(("set_image", view, img, kwargs))
+
+    monkeypatch.setattr("xpcsviewer.module.twotime.set_image", fake_set_image)
+    monkeypatch.setattr(twotime, "plot_twotime_g2", lambda hdl, res: None)
+
+    tt = SimpleNamespace(
+        imageItem=SimpleNamespace(setScale=lambda s: events.append(("setScale", s))),
+        ui=SimpleNamespace(
+            histogram=SimpleNamespace(setHistogramRange=lambda **kw: None)
+        ),
+        setColorMap=lambda cm: None,
+        setLevels=lambda **kw: None,
+        setImage=lambda *a, **k: events.append(("direct",)),
+    )
+    saxs, dqmap = _Plain(), _Plain()
+    hdl = {"saxs": saxs, "dqmap": dqmap, "tt": tt, "c2g2": object()}
+    c2 = np.random.default_rng(0).random((40, 40))
+    twotime.plot_twotime(_twotime_xfile(c2, 0.5), hdl)
+
+    assert [e[0] for e in events] == ["setScale", "set_image"]
+    assert events[0] == ("setScale", 0.5)
+    _, view, img, kwargs = events[1]
+    assert view is tt
+    assert img.shape == (40, 40)
+    assert kwargs == {"autoRange": True}
+    assert len(saxs.images) == 1
+    assert len(dqmap.images) == 1
+
+
+def test_twotime_real_handler_fits_after_scale_change(
+    qtbot: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from xpcsviewer.module import twotime
+    from xpcsviewer.plothandler.pyqtgraph_handler import ImageViewPlotItem
+
+    monkeypatch.setattr(twotime, "plot_twotime_g2", lambda hdl, res: None)
+    tt = ImageViewPlotItem()
+    qtbot.addWidget(tt)
+    tt.resize(400, 400)
+    tt.show()
+    pe()
+    hdl = {"saxs": _Plain(), "dqmap": _Plain(), "tt": tt, "c2g2": object()}
+    rng = np.random.default_rng(2)
+    for n, dt in ((100, 0.1), (500, 1.0)):
+        c2 = rng.random((n, n)) + 1.0
+        twotime.plot_twotime(_twotime_xfile(c2, dt), hdl)
+        pe()
+        # no autoRange() here: the automatic fit from setImage must cover the item
+        (x0, x1), (y0, y1) = tt.view.viewRange()
+        span = n * dt
+        assert x0 <= 1e-6
+        assert y0 <= 1e-6
+        assert x1 >= span - 1e-6
+        assert y1 >= span - 1e-6
+
+
+def test_plot_g2map_uses_set_image_on_both_views(
+    recorder: None, calls: list[Any]
+) -> None:
+    g2 = np.random.default_rng(3).random((7, 4))
+    qmap = np.arange(12).reshape(3, 4)
+    xf = SimpleNamespace(
+        get_offseted_g2=lambda norm: g2,
+        get_cropped_qmap=lambda name: qmap,
+        t_el=np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]),
+        g2=g2,
+        g2_err=g2 * 0.1,
+    )
+    kernel = SimpleNamespace(get_xf_list=lambda rows=None: [xf])
+    fake_a, fake_b = FakeView(), FakeView()
+    ViewerKernel.plot_g2map(
+        kernel,
+        g2map_hdl=fake_a,
+        qmap_hdl=fake_b,
+        g2_hdl=MagicMock(),
+        rows=[0],
+        qbin=0,
+        normalization=None,
+        g2map_cmap="viridis",
+        g2map_scale="linear",
+        qmap_cmap="tab20b",
+    )
+    assert [c[0] for c in calls] == [fake_a, fake_b]
+    assert np.array_equal(calls[0][1], g2.T)
+    assert np.array_equal(calls[1][1], qmap)
+    assert fake_a.direct_set_image == []
+    assert fake_b.direct_set_image == []
+
+
+def test_tall_g2map_view_all_without_gesture(qtbot: Any) -> None:
+    from xpcsviewer.plothandler.view_utils import set_image
+
+    plot = pg.PlotItem(labels={"bottom": "Q-bin index", "left": "Delay index"})
+    view = pg.ImageView(view=plot)
+    view.ui.histogram.hide()
+    view.ui.roiBtn.hide()
+    view.ui.menuBtn.hide()
+    qtbot.addWidget(view)
+    view.resize(465, 600)
+    view.show()
+    pe()
+    set_image(view, np.random.default_rng(4).random((600, 30)))
+    pe()
+    _, (y0, y1) = view.getView().viewRange()
+    assert y0 <= 1e-6
+    assert y1 >= 600 - 1e-6

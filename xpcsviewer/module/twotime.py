@@ -12,6 +12,7 @@ import numpy as np
 import pyqtgraph as pg
 
 from xpcsviewer.backends._conversions import ensure_numpy
+from xpcsviewer.plothandler.view_utils import set_image
 from xpcsviewer.utils.logging_config import get_logger
 
 from ..xpcs_file import MemoryMonitor
@@ -252,7 +253,7 @@ def plot_twotime(
         return
 
     hdl["tt"].imageItem.setScale(delta_t)
-    hdl["tt"].setImage(ensure_numpy(c2_clean), autoRange=True)  # Use cleaned data
+    set_image(hdl["tt"], ensure_numpy(c2_clean), autoRange=True)  # cleaned data
 
     cmap = pg.colormap.getFromMatplotlib(cmap)
     hdl["tt"].setColorMap(cmap)

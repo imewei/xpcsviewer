@@ -116,6 +116,10 @@ The visualization applies:
 - Percentile-based color scaling for robust contrast
 - Symmetric colormap centered on the diagonal
 
+Scroll-zoom on the C2, SAXS 2D, q-map and G2 map views stops at about 25 %
+of the view that fits the whole image, so the image cannot be lost by zooming
+out too far. "View All" restores the full image.
+
 **Diagonal G2 Extraction**
 
 Averaging along diagonals of the two-time matrix produces the standard
