@@ -16,6 +16,7 @@ import pyqtgraph as pg
 from .backends import ensure_numpy
 from .constants import MEMORY_CLEANUP_TIMEOUT_S
 from .file_locator import FileLocator
+from .plothandler.view_utils import set_image
 from .utils.log_utils import log_timing
 from .utils.logging_config import get_logger
 from .xpcs_file import MemoryMonitor, XpcsFile
@@ -376,11 +377,11 @@ class ViewerKernel(FileLocator):
         g2_data = ensure_numpy(xf_obj.get_offseted_g2(normalization).T)
         if g2map_scale == "log":
             g2_data = np.log10(np.clip(g2_data, 1e-10, None))
-        g2map_hdl.setImage(g2_data)
+        set_image(g2map_hdl, g2_data)
         g2map_hdl.setColorMap(pg.colormap.getFromMatplotlib(g2map_cmap))
 
         # Cropped Q-map image
-        qmap_hdl.setImage(ensure_numpy(xf_obj.get_cropped_qmap("dqmap")))
+        set_image(qmap_hdl, ensure_numpy(xf_obj.get_cropped_qmap("dqmap")))
         qmap_hdl.setColorMap(pg.colormap.getFromMatplotlib(qmap_cmap))
 
         # Plot G2 profile for selected Q-bin
@@ -475,11 +476,11 @@ class ViewerKernel(FileLocator):
             if target == "scattering":
                 value = np.log10(xf_list[0].saxs_2d + 1)
                 vmin, vmax = np.percentile(value, (2, 98))
-                hdl.setImage(ensure_numpy(value), levels=(vmin, vmax))
+                set_image(hdl, ensure_numpy(value), levels=(vmin, vmax))
             elif target == "dynamic_roi_map":
-                hdl.setImage(ensure_numpy(xf_list[0].dqmap))
+                set_image(hdl, ensure_numpy(xf_list[0].dqmap))
             elif target == "static_roi_map":
-                hdl.setImage(ensure_numpy(xf_list[0].sqmap))
+                set_image(hdl, ensure_numpy(xf_list[0].sqmap))
             # Apply colormap
             hdl.setColorMap(pg.colormap.getFromMatplotlib(cmap))
 

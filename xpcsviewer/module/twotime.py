@@ -8,10 +8,13 @@ Functions:
     plot_twotime: Generate two-time correlation maps
 """
 
+from typing import Final, Literal, get_args
+
 import numpy as np
 import pyqtgraph as pg
 
 from xpcsviewer.backends._conversions import ensure_numpy
+from xpcsviewer.plothandler.view_utils import set_image
 from xpcsviewer.utils.logging_config import get_logger
 
 from ..xpcs_file import MemoryMonitor
@@ -146,6 +149,17 @@ def calculate_safe_levels(c2):
     return vmin, vmax
 
 
+G2Style = Literal["semilogx", "linear"]
+G2_STYLES: tuple[G2Style, ...] = get_args(G2Style)
+DEFAULT_G2_STYLE: Final[G2Style] = G2_STYLES[0]
+
+
+def _check_g2_style(g2_style: str) -> None:
+    if g2_style not in G2_STYLES:
+        allowed = " or ".join(repr(s) for s in G2_STYLES)
+        raise ValueError(f"g2_style must be {allowed}, got {g2_style!r}")
+
+
 def plot_twotime(
     xfile,
     hdl,
@@ -158,6 +172,7 @@ def plot_twotime(
     autolevel=True,
     correct_diag=False,
     selection=0,
+    g2_style: G2Style = DEFAULT_G2_STYLE,
 ):
     """Render a two-time correlation map with associated SAXS and G2 panels.
 
@@ -178,13 +193,17 @@ def plot_twotime(
         autolevel: If True, auto-compute color levels from the data.
         correct_diag: If True, apply diagonal correction to C2 matrix.
         selection: Q-bin index to display (default 0).
+        g2_style: x-axis style of the g2 trace, ``'semilogx'`` (default) or
+            ``'linear'``; forwarded to :func:`plot_twotime_g2`.
 
     Raises:
         AssertionError: If ``xfile`` does not contain Twotime analysis.
+        ValueError: If ``g2_style`` is not ``'semilogx'`` or ``'linear'``.
 
     Example:
         >>> plot_twotime(xfile, hdl, cmap='viridis', autolevel=True)
     """
+    _check_g2_style(g2_style)  # before any image is redrawn or data read
     assert "Twotime" in xfile.atype, "Not a twotime file"
 
     # Monitor memory before processing large twotime data
@@ -252,7 +271,7 @@ def plot_twotime(
         return
 
     hdl["tt"].imageItem.setScale(delta_t)
-    hdl["tt"].setImage(ensure_numpy(c2_clean), autoRange=True)  # Use cleaned data
+    set_image(hdl["tt"], ensure_numpy(c2_clean), autoRange=True)  # cleaned data
 
     cmap = pg.colormap.getFromMatplotlib(cmap)
     hdl["tt"].setColorMap(cmap)
@@ -263,20 +282,25 @@ def plot_twotime(
         # ✅ FIX: Use safe level calculation that handles NaN/inf values
         vmin, vmax = calculate_safe_levels(c2_clean)
         hdl["tt"].setLevels(min=vmin, max=vmax)
-    plot_twotime_g2(hdl, c2_result)
+    plot_twotime_g2(hdl, c2_result, g2_style=g2_style)
 
 
-def plot_twotime_g2(hdl, c2_result):
+def plot_twotime_g2(hdl, c2_result, g2_style: G2Style = DEFAULT_G2_STYLE) -> None:
     """Plot G2 correlation curves extracted from the two-time correlation matrix.
 
     Displays both the full G2 (averaged over all time sections) and partial
-    G2 curves (individual time sections) on a log-x axis.
+    G2 curves (individual time sections) on a log-x or linear time axis.
 
     Args:
         hdl: Dictionary of PyQtGraph handles; uses ``hdl['c2g2']`` PlotItem.
         c2_result: Dictionary from ``XpcsFile.get_twotime_c2()`` with keys
             ``'g2_full'``, ``'g2_partial'``, and ``'acquire_period'``.
+        g2_style: ``'semilogx'`` (default, log time axis) or ``'linear'``.
+
+    Raises:
+        ValueError: If ``g2_style`` is not ``'semilogx'`` or ``'linear'``.
     """
+    _check_g2_style(g2_style)
     g2_full, g2_partial = c2_result["g2_full"], c2_result["g2_partial"]
 
     hdl["c2g2"].clear()
@@ -303,5 +327,5 @@ def plot_twotime_g2(hdl, c2_result):
             pen=pg.mkPen(color=PG_COLORS[n], width=1),
             name=f"g2_partial_{n}",
         )
-    hdl["c2g2"].setLogMode(x=True, y=False)
+    hdl["c2g2"].setLogMode(x=(g2_style == "semilogx"), y=False)
     hdl["c2g2"].autoRange()

@@ -116,11 +116,22 @@ The visualization applies:
 - Percentile-based color scaling for robust contrast
 - Symmetric colormap centered on the diagonal
 
+Zoom-out limit (SAXS 2D, q-map, G2 map and two-time C2 views): scroll-wheel
+or right-drag zoom-out stops when the visible range is about four times the
+range that fits all the visible content of the view (image and
+overlays such as a beam-centre marker), that is, at a magnification of about one
+quarter of the fit. "View All", panning and typed axis ranges are not limited;
+"View All" restores the fit.
+
 **Diagonal G2 Extraction**
 
 Averaging along diagonals of the two-time matrix produces the standard
 :math:`g_2(\tau)` curve. This is useful for comparing with the directly
 computed G2 data and for verifying stationarity.
+
+The "g2 style" control in the two-time settings group sets the time axis of
+this g2 trace plot. The default, ``semilogx``, uses a logarithmic time axis;
+``linear`` shows the same full and partial curves on a linear time axis.
 
 Computational Considerations
 -----------------------------

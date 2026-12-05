@@ -47,9 +47,11 @@ from .gui.theme.manager import ThemeManager
 from .gui.widgets.command_palette import CommandPalette
 from .gui.widgets.drag_drop_list import DragDropListView
 from .gui.widgets.toast_notification import ToastManager
+from .module.twotime import G2_STYLES
 
 # Import PlotWidgetDev for dynamic tab creation
 from .plothandler import PlotWidgetDev
+from .plothandler.view_utils import set_image
 
 # Local imports
 from .simplemask import SimpleMaskWindow
@@ -169,6 +171,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
     def __init__(self, path=None, label_style=None):
         super().__init__()
         self.setupUi(self)
+        self._init_g2_style_control()
         self.home_dir = home_dir
         self.label_style = label_style
 
@@ -1191,6 +1194,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             g2_show_fit=get_checkbox_state("g2_show_fit", True),
             twotime_selected_q=get_combobox_index("comboBox_twotime_selection", 0),
             twotime_colormap=get_combobox_text("cb_twotime_cmap", "viridis"),
+            twotime_g2_style=get_combobox_text("comboBox_g2_style", G2_STYLES[0]),
             qmap_colormap=get_combobox_text("cb_qmap_cmap", "viridis"),
         )
 
@@ -1275,6 +1279,13 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             idx = self.g2_fitting_function.findText(params.g2_fit_function)
             if idx >= 0:
                 self.g2_fitting_function.setCurrentIndex(idx)
+        if hasattr(self, "comboBox_g2_style"):
+            idx = self.comboBox_g2_style.findText(params.twotime_g2_style)
+            if idx >= 0:
+                # Signals blocked: the style is read at the next two-time plot.
+                self.comboBox_g2_style.blockSignals(True)
+                self.comboBox_g2_style.setCurrentIndex(idx)
+                self.comboBox_g2_style.blockSignals(False)
 
         logger.info("Session restored successfully")
 
@@ -1492,7 +1503,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         levels = result["levels"]
 
         # Convert JAX arrays to NumPy before passing to PyQtGraph (BUG-027)
-        self.pg_saxs.setImage(ensure_numpy(image_data), levels=levels)
+        set_image(self.pg_saxs, ensure_numpy(image_data), levels=levels)
         # Apply colormap if needed
 
     def apply_g2_result(self, result):
@@ -1555,6 +1566,25 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         except Exception as e:
             logger.error(f"Failed to apply G2 result: {e}", exc_info=True)
 
+    def _init_g2_style_control(self) -> None:
+        """Build the two-time g2 style combobox in code (row 2 of gridLayout_2).
+
+        Items are added and the default set before connecting: ``addItems`` on
+        an empty combobox emits ``currentIndexChanged(0)``, which would replot
+        during ``__init__`` before ``self.vk`` exists.
+        """
+        self.label_g2_style = QtWidgets.QLabel("g2 style")
+        self.comboBox_g2_style = QtWidgets.QComboBox()
+        self.comboBox_g2_style.setObjectName("comboBox_twotime_g2_style")
+        self.comboBox_g2_style.addItems(G2_STYLES)
+        self.comboBox_g2_style.setCurrentText(G2_STYLES[0])
+        self.gridLayout_2.addWidget(self.label_g2_style, 2, 0, 1, 1)
+        self.gridLayout_2.addWidget(self.comboBox_g2_style, 2, 1, 1, 2)
+        # Drop the signal's index argument so it never lands in ``dryrun``.
+        self.comboBox_g2_style.currentIndexChanged.connect(
+            lambda *_: self.plot_twotime()
+        )
+
     def apply_twotime_result(self, result):
         """Apply two-time plot result to the GUI."""
         if result is None:
@@ -1578,7 +1608,11 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         fname = getattr(result.get("xfile"), "fname", None)
 
         # Update the two-time plots using lazy loading
-        self.vk.get_module("twotime").plot_twotime_g2(self.mp_2t_hdls, c2_result)
+        self.vk.get_module("twotime").plot_twotime_g2(
+            self.mp_2t_hdls,
+            c2_result,
+            g2_style=self.comboBox_g2_style.currentText(),
+        )
 
         if new_qbin_labels:
             logger.debug(
@@ -1713,7 +1747,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         levels = result["levels"]
 
         # Convert JAX arrays to NumPy before passing to PyQtGraph (BUG-027)
-        self.pg_qmap.setImage(ensure_numpy(image_data), levels=levels)
+        set_image(self.pg_qmap, ensure_numpy(image_data), levels=levels)
 
     def get_selected_rows(self):
         selected_index = self.list_view_target.selectedIndexes()
@@ -2969,6 +3003,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "correct_diag": self.twotime_correct_diag.isChecked(),
             "autolevel": self.checkBox_twotime_autolevel.isChecked(),
             "selection": max(0, current_selection),
+            "g2_style": self.comboBox_g2_style.currentText(),
         }
 
         logger.debug(f"Twotime plot kwargs: {kwargs}")
