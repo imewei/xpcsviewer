@@ -15,11 +15,11 @@ images, and automatic fits must never be clamped.
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Final
 
 import numpy as np
 
-MIN_ZOOM: float = 0.25
+MIN_ZOOM: Final[float] = 0.25
 
 
 def _finite_positive(*values: Any) -> bool:
