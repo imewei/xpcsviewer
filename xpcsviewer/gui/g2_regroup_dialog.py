@@ -28,6 +28,10 @@ from xpcsviewer.module.g2_outliers import (
 from xpcsviewer.threading.async_workers import BaseAsyncWorker
 
 _HDF5_FILTER = "HDF5 files (*.h5 *.hdf *.hdf5);;All files (*)"
+_SMOOTH_RESET_NOTE = (
+    f"{SMOOTH_BKG} needs the source file as the Q-map; "
+    f"the method was reset to {OUTLIER_METHODS[0]}."
+)
 
 
 class _DelayAxis(pg.AxisItem):
@@ -314,7 +318,7 @@ class G2RegroupDialog(QtWidgets.QDialog):
         model = cast("QtGui.QStandardItemModel", method.model())
         model.item(method.findText(smooth)).setEnabled(smooth_ok)
         if not smooth_ok and method.currentText() == smooth:
-            # Silent: the slot would overwrite the Q-map registration status.
+            # Signals blocked: _settings_changed would overwrite the status below.
             method.blockSignals(True)
             method.setCurrentText(OUTLIER_METHODS[0])
             method.blockSignals(False)
@@ -329,6 +333,10 @@ class G2RegroupDialog(QtWidgets.QDialog):
                     self._status.setText(
                         "Settings changed. Select Preview to recalculate."
                     )
+            if not self._status.text():
+                # Explain the reset, but never replace another message;
+                # _choose_map keeps this note beside its registration status.
+                self._status.setText(_SMOOTH_RESET_NOTE)
         enabled = self._outlier_enable.isChecked()
         method.setEnabled(enabled)
         self._outlier_threshold.setEnabled(enabled)
@@ -358,6 +366,7 @@ class G2RegroupDialog(QtWidgets.QDialog):
         self._qmap_label.setText(str(qmap_path))
         self._status.clear()
         self._update_controls()
+        reset_note = self._status.text()  # set only if smooth-bkg was reset
         answer = QtWidgets.QMessageBox.question(
             self,
             "Confirm detector registration",
@@ -371,9 +380,10 @@ class G2RegroupDialog(QtWidgets.QDialog):
             return
         if answer == QtWidgets.QMessageBox.StandardButton.Yes:
             self._qmap_path = qmap_path
-            self._status.setText("Q-map registered. Select Preview to calculate G2.")
+            status = "Q-map registered. Select Preview to calculate G2."
         else:
-            self._status.setText("Choose a Q-map registered to the source detector.")
+            status = "Choose a Q-map registered to the source detector."
+        self._status.setText(f"{status} {reset_note}".rstrip())
         self._update_controls()
 
     @Slot()

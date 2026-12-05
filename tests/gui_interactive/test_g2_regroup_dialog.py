@@ -538,6 +538,39 @@ def test_smooth_fallback_does_not_overwrite_qmap_status(
     )
 
 
+@pytest.mark.parametrize(
+    ("answer", "status_start"),
+    [
+        (QtWidgets.QMessageBox.Yes, "Q-map registered"),
+        (QtWidgets.QMessageBox.No, "Choose a Q-map registered"),
+    ],
+)
+def test_smooth_fallback_explains_the_reset_next_to_the_qmap_status(
+    viewer, input_paths, monkeypatch, answer, status_start
+):
+    dialog = _open_regroup(viewer)
+    _choose_map(dialog, monkeypatch, input_paths[0])
+    _ctl(dialog, "outlier_method").setCurrentText("G2-smooth-bkg")
+    _choose_map(dialog, monkeypatch, input_paths[1], answer=answer)
+    status = dialog._status.text()
+    assert status.startswith(status_start)
+    assert "needs the source file" in status
+    assert "MeanAbsoluteDeviation" in status
+
+
+def test_smooth_fallback_explains_the_reset_when_no_status_is_shown(
+    viewer, input_paths, monkeypatch
+):
+    dialog = _open_regroup(viewer)
+    _choose_map(dialog, monkeypatch, input_paths[0])
+    _ctl(dialog, "outlier_method").setCurrentText("G2-smooth-bkg")
+    dialog._status.clear()
+    _stop_source_resolving(monkeypatch)
+    dialog._update_controls()
+    assert _ctl(dialog, "outlier_method").currentText() == "MeanAbsoluteDeviation"
+    assert "needs the source file" in dialog._status.text()
+
+
 def test_smooth_fallback_after_completion_retires_the_pending_save(
     viewer, input_paths, monkeypatch
 ):
