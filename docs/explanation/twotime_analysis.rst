@@ -118,7 +118,8 @@ The visualization applies:
 
 Zoom-out limit (SAXS 2D, q-map, G2 map and two-time C2 views): scroll-wheel
 or right-drag zoom-out stops when the visible range is about four times the
-range that fits the whole image, that is, at a magnification of about one
+range that fits all the visible content of the view (image and
+overlays such as a beam-centre marker), that is, at a magnification of about one
 quarter of the fit. "View All", panning and typed axis ranges are not limited;
 "View All" restores the fit.
 

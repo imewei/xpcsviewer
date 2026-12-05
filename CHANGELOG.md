@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- Image views: on the SAXS 2D, q-map, G2 map and two-time C2 views, scroll-wheel or right-drag zoom-out stops when the visible range is about four times the range that fits the whole image (magnification about one quarter of the fit); "View All", panning and typed axis ranges are not limited
+- Image views: on the SAXS 2D, q-map, G2 map and two-time C2 views, scroll-wheel or right-drag zoom-out stops when the visible range is about four times the range that fits all the visible content of the view, image and overlays (magnification about one quarter of the fit); "View All", panning and typed axis ranges are not limited
 - Two-time: a "g2 style" control switches the g2 trace plot between a log time axis (`semilogx`, default) and a linear time axis (`linear`)
 - Mask Editor: ROI vertex rasteriser ported from pySimpleMask (Apache-2.0); the wheel now ships `NOTICE` and `LICENSE-APACHE-2.0`
 - Q-map: transmission geometry accepts horizontal and vertical detector swing angles (degrees, from the optional `swing_angle_horizontal`/`swing_angle_vertical` metadata keys; the APS 8-ID-I reader supplies them, other readers do not); zero swing leaves TTH, phi, qx, qy, x and y unchanged
