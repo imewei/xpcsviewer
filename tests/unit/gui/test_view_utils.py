@@ -62,7 +62,8 @@ def ratio(view: Any, fit: tuple[float, float]) -> tuple[float, float]:
     return (s[0] / fit[0], s[1] / fit[1])
 
 
-def in_band(r: tuple[float, float], lo: float = 2.0, hi: float = 4.5) -> bool:
+# Measured end ratios are 3.46-3.70x the fit (cap = 1 / MIN_ZOOM = 4x).
+def in_band(r: tuple[float, float], lo: float = 3.0, hi: float = 4.1) -> bool:
     return all(lo <= v <= hi for v in r)
 
 
@@ -554,6 +555,8 @@ def test_degenerate_inputs_and_errors(qtbot: Any) -> None:
     view = make_view(qtbot)
     with pytest.raises(Exception, match="dimensions"):
         set_image(view, np.zeros(5))
+    # No assertion by design: pytest-qt fails the test on any exception raised
+    # inside a Qt event handler, so surviving these wheel events is the check.
     set_image(view, np.zeros((0, 5)))
     pe()
     zoom_out(view, 3)
@@ -563,6 +566,37 @@ def test_kwargs_reach_set_image(qtbot: Any) -> None:
     view = make_view(qtbot)
     set_image(view, np.random.default_rng(0).random((10, 10)), levels=(0.0, 1.0))
     assert view.getLevels() == pytest.approx((0.0, 1.0))
+
+
+@pytest.mark.parametrize("name", ["childrenBounds", "viewRange"])
+def test_type_error_from_a_view_query_is_not_swallowed(qtbot: Any, name: str) -> None:
+    view = make_view(qtbot)
+    set_image(view, np.zeros((100, 100)), autoRange=True)
+    pe()
+    vb = vbof(view)
+
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise TypeError("from the query itself")
+
+    setattr(vb, name, boom)
+    with pytest.raises(TypeError, match="from the query itself"):
+        vb.scaleBy((1.5, 1.5))
+
+
+def test_set_image_calls_set_image_once_with_kwargs() -> None:
+    calls: list[tuple[Any, dict[str, Any]]] = []
+    vb = type("Stub", (), {"scaleBy": lambda self, *a, **k: None})()
+    stub = type("StubView", (), {})()
+    stub.getView = lambda: vb
+    stub.setImage = lambda img, **kw: calls.append((img, kw))
+    img = np.zeros((3, 3))
+    set_image(stub, img, autoRange=False, levels=(0.0, 1.0))
+    assert len(calls) == 1
+    assert calls[0][0] is img
+    assert calls[0][1] == {"autoRange": False, "levels": (0.0, 1.0)}
+    set_image(stub, img)
+    assert len(calls) == 2
+    assert calls[1][1] == {}
 
 
 def test_works_with_clear_on_image_view_dev(qtbot: Any) -> None:

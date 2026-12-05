@@ -43,12 +43,13 @@ def _install_zoom_floor(vb: Any) -> None:
         factor = sy if sy is not None else sx
         if vb.state["aspectLocked"] != 1 or factor is None or not factor > 1:
             return original(s, center, x, y)
+        bounds, view_range = vb.childrenBounds(), vb.viewRange()
         try:
-            (x0, x1), (y0, y1) = vb.childrenBounds()
+            (x0, x1), (y0, y1) = bounds
             w, h = x1 - x0, y1 - y0
-            (vx0, vx1), (vy0, vy1) = vb.viewRange()
+            (vx0, vx1), (vy0, vy1) = view_range
             span_x, span_y = vx1 - vx0, vy1 - vy0
-        except TypeError:
+        except TypeError:  # an unset bound is None: nothing to measure against
             return original(s, center, x, y)
         width, height = vb.width(), vb.height()
         if not _finite_positive(w, h, width, height, span_x, span_y):
