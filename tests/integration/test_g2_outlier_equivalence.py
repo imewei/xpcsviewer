@@ -545,6 +545,21 @@ def test_smooth_bkg_ignores_gapped_static_index_mapping(tmp_path):
     np.testing.assert_allclose(result.normalized_g2, 1.0, rtol=1e-12)
 
 
+@pytest.mark.parametrize("min_tag_count", [0, 2])
+def test_smooth_bkg_warns_once_about_bins_without_a_reference(
+    tmp_path, cube, maps, caplog, min_tag_count
+):
+    scattering = np.array([1.0, np.nan, 0.9, 1.0])
+    paths = files(tmp_path, cube, *maps, scattering, smooth=True)
+    settings = OutlierSettings(SMOOTH, SMOOTH_THRESHOLD, min_tag_count=min_tag_count)
+
+    with caplog.at_level("WARNING", logger="xpcsviewer.module.g2_outliers"):
+        read_g2_regroup(*paths, outliers=settings)
+
+    warnings = [r for r in caplog.records if "1 populated static bins" in r.message]
+    assert len(warnings) == 1
+
+
 # --- equivalence with rejection off ----------------------------------------------
 
 

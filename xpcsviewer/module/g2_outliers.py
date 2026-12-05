@@ -16,6 +16,10 @@ from typing import Final, Literal, get_args
 
 import numpy as np
 
+from xpcsviewer.utils.logging_config import get_logger
+
+logger = get_logger(__name__)
+
 OutlierMethod = Literal["MeanAbsoluteDeviation", "StandardDeviation", "G2-smooth-bkg"]
 OutlierTarget = Literal["g2-per-pixel", "G2"]
 ErrorModel = Literal["per-pixel", "sq-group"]
@@ -243,11 +247,14 @@ def find_g2_smooth_bkg_outliers(
     scale: float,
     threshold: float = 3.0,
     min_tag_count: int = 0,
+    warn_skipped: bool = True,
 ) -> np.ndarray:
     """Flag pixels where ``G2_channel0 / (scale * scattering_1d[bin]) ** 2 > threshold``.
 
     Pixels outside every bin, or in a bin whose reference is not positive
-    (non-finite or masked ``scattering_1d``), are never flagged.
+    (non-finite, zero, negative or masked ``scattering_1d``), are never flagged.
+    Detection is unchanged by that; with ``warn_skipped`` the number of populated
+    bins left unchecked is logged as a warning.
     """
     sqmap_1d = np.asarray(sqmap_1d).astype(np.intp)
     n_sq = int(sqmap_1d.max())
@@ -259,6 +266,15 @@ def find_g2_smooth_bkg_outliers(
     ipif_smooth = smooth_by_bin[sqmap_1d]
 
     live = ipif_smooth > 0
+    if warn_skipped:
+        counts = np.bincount(sqmap_1d, minlength=n_sq + 1)[1:]
+        skipped = int(np.count_nonzero((counts > 0) & ~(smooth_by_bin[1:] > 0)))
+        if skipped:
+            logger.warning(
+                "G2-smooth-bkg: %d populated static bins have a non-finite or "
+                "non-positive scattering_1d reference and are never flagged",
+                skipped,
+            )
     bad = np.zeros(G2_channel0.shape, dtype=bool)
     bad[:, live] = (G2_channel0[:, live] / ipif_smooth[live] ** 2) > threshold
     return _apply_persistence_filter(bad, min_tag_count)

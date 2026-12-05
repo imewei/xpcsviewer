@@ -416,6 +416,43 @@ def test_find_g2_smooth_bkg_outliers_excludes_missing_bin_pixels():
     assert not bad.any()
 
 
+def test_find_g2_smooth_bkg_outliers_warns_about_skipped_bins(caplog):
+    # Bins 2 (nan) and 3 (zero) are populated without a positive reference;
+    # bin 4 (inf) is empty, so it is not counted.
+    sqmap_1d = np.array([1, 1, 2, 3, 3, 5], dtype=np.uint16)
+    G2_channel0 = np.array([[1.0, 100.0, 1e12, 1e12, 1e12, 1.0]])
+    scattering_1d = np.array([1.0, np.nan, 0.0, np.inf, 1.0])
+    with caplog.at_level("WARNING", logger="xpcsviewer.module.g2_outliers"):
+        bad = find_g2_smooth_bkg_outliers(
+            sqmap_1d, G2_channel0, scattering_1d, scale=1.0, threshold=3.0
+        )
+    assert bad.tolist() == [[False, True, False, False, False, False]]
+    assert "2 populated static bins" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="xpcsviewer.module.g2_outliers"):
+        find_g2_smooth_bkg_outliers(
+            sqmap_1d,
+            G2_channel0,
+            scattering_1d,
+            scale=1.0,
+            threshold=3.0,
+            warn_skipped=False,
+        )
+    assert not caplog.records
+
+
+def test_find_g2_smooth_bkg_outliers_is_silent_when_every_bin_has_a_reference(caplog):
+    with caplog.at_level("WARNING", logger="xpcsviewer.module.g2_outliers"):
+        find_g2_smooth_bkg_outliers(
+            np.ones(2, dtype=np.uint16),
+            np.array([[1.0, 1.0]]),
+            np.array([1.0]),
+            scale=1.0,
+        )
+    assert not caplog.records
+
+
 def test_find_g2_smooth_bkg_outliers_persistence_filter():
     sqmap_1d = np.ones(2, dtype=np.uint16)
     scattering_1d = np.array([1.0])

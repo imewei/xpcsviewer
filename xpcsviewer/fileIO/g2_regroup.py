@@ -196,6 +196,7 @@ def _detect_delay(
     channels: np.ndarray,
     scale: float,
     scattering: np.ndarray | None,
+    warn_skipped: bool = True,
 ) -> np.ndarray:
     """Return the bool ``(n_included,)`` outlier mask for one delay."""
     active = grouping.active_pixels(channels)
@@ -209,6 +210,7 @@ def _detect_delay(
                 scattering,
                 scale,
                 settings.threshold,
+                warn_skipped=warn_skipped,
             )[0]
         if settings.target == "g2-per-pixel":
             values = active[0] / (active[1] * active[2])
@@ -318,8 +320,13 @@ def read_g2_regroup(
                     mean, regrouping.static_dense_ids, scattering
                 )
 
+            first_detection = [True]  # the skipped-bin warning is the same per delay
+
             def detect(channels: np.ndarray) -> np.ndarray:
-                return _detect_delay(regrouping, settings, channels, scale, scattering)
+                warn, first_detection[0] = first_detection[0], False
+                return _detect_delay(
+                    regrouping, settings, channels, scale, scattering, warn
+                )
 
             if settings.min_tag_count > 0:
                 counts = np.zeros(regrouping.static_labels.size, dtype=np.int32)
