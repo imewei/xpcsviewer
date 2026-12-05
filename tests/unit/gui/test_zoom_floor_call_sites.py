@@ -33,7 +33,11 @@ def pe() -> None:
 class FakeView:
     """Stand-in image view: any direct ``setImage`` call is recorded."""
 
-    def __init__(self, image: np.ndarray | None = None) -> None:
+    def __init__(
+        self,
+        image: np.ndarray | None = None,
+        view_range: list[list[float]] | None = None,
+    ) -> None:
         self.image = image
         self.direct_set_image: list[Any] = []
         self.range_calls: list[Any] = []
@@ -41,7 +45,7 @@ class FakeView:
         self.rois: list[Any] = []
         self.colormaps: list[Any] = []
         self.view = SimpleNamespace(
-            viewRange=lambda: [[0, 1], [0, 1]],
+            viewRange=lambda: view_range or [[0, 1], [0, 1]],
             setRange=lambda **kw: self.range_calls.append(kw),
         )
 
@@ -66,6 +70,20 @@ def calls() -> list[tuple[Any, Any, dict[str, Any]]]:
     return []
 
 
+# Every module that imports ``set_image`` by name; patched in one place.
+_SET_IMAGE_SITES = (
+    "xpcsviewer.module.saxs2d",
+    "xpcsviewer.module.twotime",
+    "xpcsviewer.xpcs_viewer",
+    "xpcsviewer.viewer_kernel",
+)
+
+
+def _patch_set_image(monkeypatch: pytest.MonkeyPatch, fake: Any) -> None:
+    for mod in _SET_IMAGE_SITES:
+        monkeypatch.setattr(f"{mod}.set_image", fake)
+
+
 @pytest.fixture
 def recorder(
     monkeypatch: pytest.MonkeyPatch, calls: list[tuple[Any, Any, dict[str, Any]]]
@@ -73,9 +91,7 @@ def recorder(
     def fake(view: Any, img: Any, **kwargs: Any) -> None:
         calls.append((view, img, kwargs))
 
-    for mod in ("xpcsviewer.module.saxs2d", "xpcsviewer.xpcs_viewer"):
-        monkeypatch.setattr(f"{mod}.set_image", fake)
-    monkeypatch.setattr("xpcsviewer.viewer_kernel.set_image", fake)
+    _patch_set_image(monkeypatch, fake)
 
 
 @pytest.mark.usefixtures("recorder")
@@ -105,7 +121,8 @@ def test_saxs2d_plot_uses_set_image(calls: list[Any], autolevel: bool) -> None:
 def test_saxs2d_same_shape_passes_autorange_false_and_restores_range(
     calls: list[Any],
 ) -> None:
-    fake = FakeView(image=np.zeros((6, 10)))
+    saved_range = [[2.5, 7.25], [1.5, 4.75]]  # test-specific, not a default
+    fake = FakeView(image=np.zeros((6, 10)), view_range=saved_range)
     xfile = SimpleNamespace(
         bcx=3.0,
         bcy=4.0,
@@ -119,7 +136,9 @@ def test_saxs2d_same_shape_passes_autorange_false_and_restores_range(
     assert view is fake
     assert kwargs["autoRange"] is False
     assert kwargs["autoLevels"] is False
-    assert fake.range_calls == [{"xRange": [0, 1], "yRange": [0, 1], "padding": 0}]
+    assert fake.range_calls == [
+        {"xRange": [2.5, 7.25], "yRange": [1.5, 4.75], "padding": 0}
+    ]
     assert fake.levels == [(1, 2)]
 
 
@@ -256,8 +275,10 @@ def test_twotime_c2_sets_scale_then_calls_set_image(
     def fake_set_image(view: Any, img: Any, **kwargs: Any) -> None:
         events.append(("set_image", view, img, kwargs))
 
-    monkeypatch.setattr("xpcsviewer.module.twotime.set_image", fake_set_image)
-    monkeypatch.setattr(twotime, "plot_twotime_g2", lambda hdl, res, **kw: None)
+    _patch_set_image(monkeypatch, fake_set_image)
+    monkeypatch.setattr(
+        twotime, "plot_twotime_g2", lambda hdl, res, g2_style="semilogx": None
+    )
 
     tt = SimpleNamespace(
         imageItem=SimpleNamespace(setScale=lambda s: events.append(("setScale", s))),
@@ -289,7 +310,9 @@ def test_twotime_real_handler_fits_after_scale_change(
     from xpcsviewer.module import twotime
     from xpcsviewer.plothandler.pyqtgraph_handler import ImageViewPlotItem
 
-    monkeypatch.setattr(twotime, "plot_twotime_g2", lambda hdl, res, **kw: None)
+    monkeypatch.setattr(
+        twotime, "plot_twotime_g2", lambda hdl, res, g2_style="semilogx": None
+    )
     tt = ImageViewPlotItem()
     qtbot.addWidget(tt)
     tt.resize(400, 400)
@@ -357,6 +380,8 @@ def test_tall_g2map_view_all_without_gesture(qtbot: Any) -> None:
     pe()
     set_image(view, np.random.default_rng(4).random((600, 30)))
     pe()
-    _, (y0, y1) = view.getView().viewRange()
+    (x0, x1), (y0, y1) = view.getView().viewRange()
+    assert x0 <= 1e-6
+    assert x1 >= 30 - 1e-6
     assert y0 <= 1e-6
     assert y1 >= 600 - 1e-6
