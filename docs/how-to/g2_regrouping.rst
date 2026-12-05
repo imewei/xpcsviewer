@@ -49,6 +49,66 @@ bin has zero error. The Viewer rejects the preview at the first delay with
 nonfinite included channels or normalization values, or a nonpositive
 normalization product. Pixels outside the shared map support are ignored.
 
+Outlier rejection
+-----------------
+
+The **Outlier rejection** group box in the dialog leaves flagged pixels out of
+the static-bin means. It is off by default; with rejection off and the default
+``per-pixel`` error model, the result is bit-identical to a regroup without
+this feature. A pixel is flagged when its value lies above an upper bound for
+its static bin and delay.
+
+- **Reject outliers** enables Method, Threshold, Target and Min tag count
+  (Target is off for ``G2-smooth-bkg``). Error model applies with or without
+  rejection.
+- **Method** sets the bound: ``MeanAbsoluteDeviation`` or
+  ``StandardDeviation`` use the per-(static bin, delay) center plus
+  **Threshold** times the spread. ``MeanAbsoluteDeviation`` is the median plus
+  **Threshold** times the raw median absolute deviation, not scaled by 1.4826.
+  ``StandardDeviation`` is the mean plus **Threshold** times the population
+  standard deviation. Zero-valued pixels are left out of the center and spread
+  and are never flagged by the bound itself (a **Min tag count** above 0 can
+  still reject one that is flagged at other delays). A spread of zero is
+  replaced by 1.0.
+  ``G2-smooth-bkg`` compares the numerator G2 channel with the smooth
+  scattering background, ``(scale * scattering_1d) ** 2``, and flags pixels
+  whose ratio exceeds **Threshold**.
+- **Target** chooses the tested quantity, ``g2-per-pixel`` (the normalized
+  pixel ratio) or ``G2`` (the raw numerator channel). ``G2-smooth-bkg``
+  ignores it.
+- **Min tag count** is a persistence filter. A pixel flagged at this many
+  delays or more is rejected at every delay. ``0`` keeps independent
+  per-delay flags. A value above the number of delays is an error, because the
+  filter could not reject anything.
+- **Error model** selects the dynamic-bin error: ``per-pixel`` uses the scatter
+  of the pixel ratios in the bin, ``sq-group`` the scatter of the static-bin
+  values. It applies with or without rejection. ``sq-group`` is a different
+  uncertainty estimate: the g2 curve is unchanged, only the error bars differ.
+  The ``per-pixel`` error is computed over all included pixels, rejected pixels
+  included, whereas the g2 curve excludes the rejected pixels.
+
+The settings are read when you click **Preview**. Editing any control after a
+preview clears the pending save and shows ``Settings changed. Select Preview to
+recalculate.``; preview again before saving.
+
+``G2-smooth-bkg`` is available only when the Q-map is the source file itself,
+so that the ROI maps come from its native ``/xpcs/qmap`` group. Its static
+labels must be compact (``1..N``), with ``N`` equal to the size of
+``/xpcs/temporal_mean/scattering_1d``, which must have shape ``(N,)`` or
+``(1, N)``. If ``/xpcs/qmap/static_index_mapping`` exists, its size must also
+be ``N``. The scale is fitted from the mean IP and IF intensity over all
+delays.
+
+A static bin whose ``scattering_1d`` entry is not finite, or whose scaled
+reference ``scale * scattering_1d`` is not positive, has no usable reference, so
+its pixels are never flagged. The result is otherwise
+unchanged, and the Viewer logs a warning with the number of populated bins
+skipped.
+
+A threshold that rejects every pixel of a static bin at some delay is an
+error. The preview fails with a message that names the delay index and the
+static bin.
+
 Export file layout
 ------------------
 
@@ -74,6 +134,14 @@ is a derived G2 export for downstream analysis. Under
      - G2 as a float64 array with shape ``(delay_count, dynamic_bin_count)``.
    * - ``normalized_g2_err``
      - G2 error as a float64 array with the same shape.
+
+The ``/xpcs/multitau`` group also records the regroup settings as attributes:
+
+- ``error_model``: ``per-pixel`` or ``sq-group``.
+- ``outlier_rejection``: ``on`` or ``off``.
+- When rejection is on: ``outlier_method``, ``outlier_threshold``,
+  ``outlier_min_tag_count``, and ``outlier_target``. ``outlier_target`` is
+  omitted for ``G2-smooth-bkg``.
 
 Columns in both G2 arrays follow ``dynamic_bin_ids``. All delays are exported,
 including zero. The correlation group has ``source_filename`` and
