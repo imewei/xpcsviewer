@@ -95,6 +95,31 @@ def test_saxs2d_plot_uses_set_image(calls: list[Any], autolevel: bool) -> None:
     assert img.shape == (6, 10)
     assert kwargs == {"autoLevels": autolevel, "autoRange": True}
     assert fake.direct_set_image == []
+    assert fake.range_calls == []  # autoRange covers it; nothing to restore
+    assert fake.levels == []
+    assert [r["sl_type"] for r in fake.rois] == ["Center"]
+
+
+@pytest.mark.usefixtures("recorder")
+def test_saxs2d_same_shape_passes_autorange_false_and_restores_range(
+    calls: list[Any],
+) -> None:
+    fake = FakeView(image=np.zeros((6, 10)))
+    xfile = SimpleNamespace(
+        bcx=3.0,
+        bcy=4.0,
+        saxs_2d=np.ones((6, 10)),
+        saxs_2d_log=np.zeros((6, 10)),
+        label="f",
+    )
+    saxs2d.plot(xfile, pg_hdl=fake, autolevel=False, autorange=False, vmin=1, vmax=2)
+    assert len(calls) == 1
+    view, _, kwargs = calls[0]
+    assert view is fake
+    assert kwargs["autoRange"] is False
+    assert kwargs["autoLevels"] is False
+    assert fake.range_calls == [{"xRange": [0, 1], "yRange": [0, 1], "padding": 0}]
+    assert fake.levels == [(1, 2)]
 
 
 def test_apply_saxs_2d_result_uses_set_image(recorder: None, calls: list[Any]) -> None:
@@ -187,5 +212,5 @@ def test_saxs2d_real_view_covers_with_off_image_beam_centre(qtbot: Any) -> None:
     pe()
     (x0, x1), _ = view.view.viewRange()
     assert x1 - x0 >= 550
-    assert x0 <= 0 + 1e-6
+    assert x0 <= 1e-6
     assert x1 >= 550
