@@ -147,6 +147,14 @@ def calculate_safe_levels(c2):
     return vmin, vmax
 
 
+G2_STYLES: tuple[str, ...] = ("semilogx", "linear")
+
+
+def _check_g2_style(g2_style: str) -> None:
+    if g2_style not in G2_STYLES:
+        raise ValueError(f"g2_style must be 'semilogx' or 'linear', got {g2_style!r}")
+
+
 def plot_twotime(
     xfile,
     hdl,
@@ -190,6 +198,7 @@ def plot_twotime(
     Example:
         >>> plot_twotime(xfile, hdl, cmap='viridis', autolevel=True)
     """
+    _check_g2_style(g2_style)  # before any image is redrawn or data read
     assert "Twotime" in xfile.atype, "Not a twotime file"
 
     # Monitor memory before processing large twotime data
@@ -286,8 +295,7 @@ def plot_twotime_g2(hdl, c2_result, g2_style: str = "semilogx") -> None:
     Raises:
         ValueError: If ``g2_style`` is not ``'semilogx'`` or ``'linear'``.
     """
-    if g2_style not in ("semilogx", "linear"):
-        raise ValueError(f"g2_style must be 'semilogx' or 'linear', got {g2_style!r}")
+    _check_g2_style(g2_style)
     g2_full, g2_partial = c2_result["g2_full"], c2_result["g2_partial"]
 
     hdl["c2g2"].clear()

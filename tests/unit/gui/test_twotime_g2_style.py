@@ -121,6 +121,31 @@ def test_plot_twotime_forwards_g2_style(
     assert _first_x(plot) == pytest.approx(x0)
 
 
+@pytest.mark.parametrize("saxs_size", [8, 0], ids=["full_data", "empty_saxs"])
+def test_plot_twotime_rejects_style_before_any_drawing(
+    monkeypatch: pytest.MonkeyPatch, saxs_size: int
+) -> None:
+    events: list[str] = []
+    monkeypatch.setattr(twotime, "set_image", lambda *a, **k: events.append("tt"))
+
+    class _Rec:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def setImage(self, *args: Any, **kwargs: Any) -> None:
+            events.append(self.name)
+
+    def maps(**kw: Any) -> tuple[np.ndarray, np.ndarray, None]:
+        events.append("maps")
+        return np.ones((8, 8)), np.ones((saxs_size, saxs_size)), None
+
+    xfile = SimpleNamespace(atype=("Twotime",), label="tt", get_twotime_maps=maps)
+    hdl = {"saxs": _Rec("saxs"), "dqmap": _Rec("dqmap"), "tt": None, "c2g2": None}
+    with pytest.raises(ValueError, match="g2_style"):
+        twotime.plot_twotime(xfile, hdl, g2_style="loglog")
+    assert events == []
+
+
 def _host(qtbot: Any) -> tuple[SimpleNamespace, list[tuple[Any, ...]]]:
     """Minimal ``self`` for ``_init_g2_style_control``; deliberately has no
     ``vk`` attribute, as during ``XpcsViewer.__init__``."""
