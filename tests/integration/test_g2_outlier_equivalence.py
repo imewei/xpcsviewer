@@ -561,11 +561,11 @@ def test_threshold_that_rejects_nothing_is_bit_identical_to_off(
     assert_same(on, off)
 
 
-def test_min_tag_count_above_delay_count_equals_off(tmp_path, cube, maps):
+def test_min_tag_count_above_delay_count_is_an_error(tmp_path, cube, maps):
     paths = files(tmp_path, cube, *maps)
-    on = read_g2_regroup(*paths, outliers=OutlierSettings(min_tag_count=99))
 
-    assert_same(on, read_g2_regroup(*paths))
+    with pytest.raises(ValueError, match="min_tag_count 99 exceeds"):
+        read_g2_regroup(*paths, outliers=OutlierSettings(min_tag_count=99))
 
 
 @pytest.mark.parametrize(("hot_bin", "label"), [(0, 1), (1, 2)])

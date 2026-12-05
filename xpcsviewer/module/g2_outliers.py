@@ -24,6 +24,7 @@ OUTLIER_METHODS: tuple[OutlierMethod, ...] = get_args(OutlierMethod)
 OUTLIER_TARGETS: tuple[OutlierTarget, ...] = get_args(OutlierTarget)
 ERROR_MODELS: tuple[ErrorModel, ...] = get_args(ErrorModel)
 SMOOTH_BKG: Final = "G2-smooth-bkg"
+PIXEL_METHODS = tuple(m for m in OUTLIER_METHODS if m != SMOOTH_BKG)
 _MAX_TAG_COUNT = int(np.iinfo(np.int32).max)  # flag counts are int32
 
 
@@ -119,7 +120,13 @@ def find_g2_pixel_outliers(
 
     Returns:
         Boolean mask with the shape of ``values``.
+
+    Raises:
+        ValueError: If ``method`` is not a pixel-statistic method
+            (``G2-smooth-bkg`` has its own finder).
     """
+    if method not in PIXEL_METHODS:
+        raise ValueError(f"method must be one of {PIXEL_METHODS}, got {method!r}")
     sqmap = np.asarray(sqmap)
     bad = np.zeros(values.shape, dtype=bool)
 

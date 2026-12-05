@@ -12,6 +12,7 @@ from xpcsviewer.fileIO import g2_regroup, hdf_reader
 from xpcsviewer.fileIO.g2_regroup import read_g2_regroup
 from xpcsviewer.fileIO.hdf_reader import get_analysis_type
 from xpcsviewer.module.g2_outliers import OutlierSettings
+from xpcsviewer.module.g2_regroup import G2Regrouping
 
 pytestmark = pytest.mark.integration
 
@@ -306,6 +307,34 @@ def test_export_records_outlier_settings(tmp_path, source_path, qmap_path):
         assert attrs["outlier_threshold"] == 2.5
         assert attrs["outlier_min_tag_count"] == 3
         assert attrs["outlier_target"] == "G2"
+
+
+@pytest.mark.parametrize("method", ["StandardDeviation", "MeanAbsoluteDeviation"])
+def test_min_tag_count_above_delay_count_is_rejected_before_any_read(
+    source_path, qmap_path, method
+):
+    reads = []
+    with pytest.raises(ValueError, match=r"min_tag_count 4.*3 delays"):
+        read_g2_regroup(
+            source_path,
+            qmap_path,
+            check_cancelled=lambda: reads.append(1),
+            outliers=OutlierSettings(method, 3.0, "G2", 4),
+        )
+    assert not reads
+
+
+def test_min_tag_count_equal_to_delay_count_is_accepted(source_path, qmap_path):
+    settings = OutlierSettings("StandardDeviation", 3.0, "G2", 3)
+    assert read_g2_regroup(source_path, qmap_path, outliers=settings).outliers
+
+
+def test_smooth_bkg_detection_without_scattering_raises_value_error():
+    grouping = G2Regrouping(STATIC_MAP, DYNAMIC_MAP)
+    with pytest.raises(ValueError, match="scattering_1d"):
+        g2_regroup._detect_delay(
+            grouping, OutlierSettings("G2-smooth-bkg"), CHANNELS, 1.0, None
+        )
 
 
 def test_result_rejects_unknown_error_model(source_path, qmap_path):

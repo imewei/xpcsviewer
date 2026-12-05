@@ -201,7 +201,8 @@ def _detect_delay(
     active = grouping.active_pixels(channels)
     with np.errstate(all="ignore"):
         if settings.method == SMOOTH_BKG:
-            assert scattering is not None
+            if scattering is None:
+                raise ValueError("G2-smooth-bkg detection requires scattering_1d")
             return find_g2_smooth_bkg_outliers(
                 grouping.static_dense_ids,
                 active[0][None],
@@ -260,6 +261,12 @@ def read_g2_regroup(
         if cube.ndim != 4 or cube.shape[1] != 3:
             raise ValueError("unnormalized_G2 must have shape (delays, 3, y, x)")
         delay_count = cube.shape[0]
+        if outliers is not None and outliers.min_tag_count > delay_count:
+            # Flag counts are at most delay_count, so nothing could be rejected.
+            raise ValueError(
+                f"min_tag_count {outliers.min_tag_count} exceeds the "
+                f"{delay_count} delays: the persistence filter would reject nothing"
+            )
         delays, seconds, unit = _read_delays(source, delay_count)
         static_map, dynamic_map = _read_roi_maps(
             qmap, cube.shape[-2:], native_only=smooth
@@ -303,7 +310,8 @@ def read_g2_regroup(
                         total[:] = t
 
                 for_each_delay(accumulate)
-                assert scattering is not None
+                if scattering is None:
+                    raise ValueError("G2-smooth-bkg requires scattering_1d")
                 with np.errstate(all="ignore"):
                     mean = (total + comp) / delay_count
                 scale = scale_from_mean_intensity(

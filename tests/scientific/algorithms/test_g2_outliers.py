@@ -163,6 +163,13 @@ def test_min_tag_count_drops_transient_flags_and_spreads_persistent_ones():
     assert not bad[:, :6].any()
 
 
+@pytest.mark.parametrize("method", ["G2-smooth-bkg", "bogus", "standarddeviation"])
+def test_find_pixel_outliers_rejects_a_non_pixel_method(method):
+    sqmap_1d, values = _three_delay_values()
+    with pytest.raises(ValueError, match="method"):
+        find_g2_pixel_outliers(sqmap_1d, values, method=method)
+
+
 def test_min_tag_count_above_delay_count_rejects_nothing():
     sqmap_1d, values = _three_delay_values()
     assert not find_g2_pixel_outliers(
