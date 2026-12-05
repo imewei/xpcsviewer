@@ -159,6 +159,7 @@ def plot_twotime(
     autolevel=True,
     correct_diag=False,
     selection=0,
+    g2_style: str = "semilogx",
 ):
     """Render a two-time correlation map with associated SAXS and G2 panels.
 
@@ -179,9 +180,12 @@ def plot_twotime(
         autolevel: If True, auto-compute color levels from the data.
         correct_diag: If True, apply diagonal correction to C2 matrix.
         selection: Q-bin index to display (default 0).
+        g2_style: x-axis style of the g2 trace, ``'semilogx'`` (default) or
+            ``'linear'``; forwarded to :func:`plot_twotime_g2`.
 
     Raises:
         AssertionError: If ``xfile`` does not contain Twotime analysis.
+        ValueError: If ``g2_style`` is not ``'semilogx'`` or ``'linear'``.
 
     Example:
         >>> plot_twotime(xfile, hdl, cmap='viridis', autolevel=True)
@@ -264,20 +268,26 @@ def plot_twotime(
         # ✅ FIX: Use safe level calculation that handles NaN/inf values
         vmin, vmax = calculate_safe_levels(c2_clean)
         hdl["tt"].setLevels(min=vmin, max=vmax)
-    plot_twotime_g2(hdl, c2_result)
+    plot_twotime_g2(hdl, c2_result, g2_style=g2_style)
 
 
-def plot_twotime_g2(hdl, c2_result):
+def plot_twotime_g2(hdl, c2_result, g2_style: str = "semilogx") -> None:
     """Plot G2 correlation curves extracted from the two-time correlation matrix.
 
     Displays both the full G2 (averaged over all time sections) and partial
-    G2 curves (individual time sections) on a log-x axis.
+    G2 curves (individual time sections) on a log-x or linear time axis.
 
     Args:
         hdl: Dictionary of PyQtGraph handles; uses ``hdl['c2g2']`` PlotItem.
         c2_result: Dictionary from ``XpcsFile.get_twotime_c2()`` with keys
             ``'g2_full'``, ``'g2_partial'``, and ``'acquire_period'``.
+        g2_style: ``'semilogx'`` (default, log time axis) or ``'linear'``.
+
+    Raises:
+        ValueError: If ``g2_style`` is not ``'semilogx'`` or ``'linear'``.
     """
+    if g2_style not in ("semilogx", "linear"):
+        raise ValueError(f"g2_style must be 'semilogx' or 'linear', got {g2_style!r}")
     g2_full, g2_partial = c2_result["g2_full"], c2_result["g2_partial"]
 
     hdl["c2g2"].clear()
@@ -304,5 +314,5 @@ def plot_twotime_g2(hdl, c2_result):
             pen=pg.mkPen(color=PG_COLORS[n], width=1),
             name=f"g2_partial_{n}",
         )
-    hdl["c2g2"].setLogMode(x=True, y=False)
+    hdl["c2g2"].setLogMode(x=(g2_style == "semilogx"), y=False)
     hdl["c2g2"].autoRange()

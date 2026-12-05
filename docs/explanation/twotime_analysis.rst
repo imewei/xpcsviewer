@@ -126,6 +126,10 @@ Averaging along diagonals of the two-time matrix produces the standard
 :math:`g_2(\tau)` curve. This is useful for comparing with the directly
 computed G2 data and for verifying stationarity.
 
+The "g2 style" control in the two-time settings group sets the time axis of
+this g2 trace plot. The default, ``semilogx``, uses a logarithmic time axis;
+``linear`` shows the same full and partial curves on a linear time axis.
+
 Computational Considerations
 -----------------------------
 

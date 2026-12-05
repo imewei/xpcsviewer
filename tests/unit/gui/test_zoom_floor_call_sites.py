@@ -257,7 +257,7 @@ def test_twotime_c2_sets_scale_then_calls_set_image(
         events.append(("set_image", view, img, kwargs))
 
     monkeypatch.setattr("xpcsviewer.module.twotime.set_image", fake_set_image)
-    monkeypatch.setattr(twotime, "plot_twotime_g2", lambda hdl, res: None)
+    monkeypatch.setattr(twotime, "plot_twotime_g2", lambda hdl, res, **kw: None)
 
     tt = SimpleNamespace(
         imageItem=SimpleNamespace(setScale=lambda s: events.append(("setScale", s))),
@@ -289,7 +289,7 @@ def test_twotime_real_handler_fits_after_scale_change(
     from xpcsviewer.module import twotime
     from xpcsviewer.plothandler.pyqtgraph_handler import ImageViewPlotItem
 
-    monkeypatch.setattr(twotime, "plot_twotime_g2", lambda hdl, res: None)
+    monkeypatch.setattr(twotime, "plot_twotime_g2", lambda hdl, res, **kw: None)
     tt = ImageViewPlotItem()
     qtbot.addWidget(tt)
     tt.resize(400, 400)

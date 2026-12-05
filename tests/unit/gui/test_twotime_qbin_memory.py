@@ -19,7 +19,9 @@ class _FakeVk:
         return self._xf_list
 
     def get_module(self, name):
-        return SimpleNamespace(plot_twotime_g2=lambda hdls, c2_result: None)
+        return SimpleNamespace(
+            plot_twotime_g2=lambda hdls, c2_result, g2_style="semilogx": None
+        )
 
 
 class _FakeCombo:
@@ -97,6 +99,7 @@ def _make_viewer_stub(current_fname):
         update_plot=lambda: None,
         _twotime_qbin_memory=OrderedDict(),
         _twotime_last_fname=None,
+        comboBox_g2_style=SimpleNamespace(currentText=lambda: "semilogx"),
     )
     # on_twotime_q_selection_changed calls self._current_twotime_fname();
     # bind the real implementation so the stub exercises real behavior.

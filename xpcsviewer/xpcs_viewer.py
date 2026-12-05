@@ -170,6 +170,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
     def __init__(self, path=None, label_style=None):
         super().__init__()
         self.setupUi(self)
+        self._init_g2_style_control()
         self.home_dir = home_dir
         self.label_style = label_style
 
@@ -1556,6 +1557,24 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         except Exception as e:
             logger.error(f"Failed to apply G2 result: {e}", exc_info=True)
 
+    def _init_g2_style_control(self) -> None:
+        """Build the two-time g2 style combobox in code (row 2 of gridLayout_2).
+
+        Items are added and the default set before connecting: ``addItems`` on
+        an empty combobox emits ``currentIndexChanged(0)``, which would replot
+        during ``__init__`` before ``self.vk`` exists.
+        """
+        self.label_g2_style = QtWidgets.QLabel("g2 style")
+        self.comboBox_g2_style = QtWidgets.QComboBox()
+        self.comboBox_g2_style.addItems(["semilogx", "linear"])
+        self.comboBox_g2_style.setCurrentText("semilogx")
+        self.gridLayout_2.addWidget(self.label_g2_style, 2, 0, 1, 1)
+        self.gridLayout_2.addWidget(self.comboBox_g2_style, 2, 1, 1, 2)
+        # Drop the signal's index argument so it never lands in ``dryrun``.
+        self.comboBox_g2_style.currentIndexChanged.connect(
+            lambda *_: self.plot_twotime()
+        )
+
     def apply_twotime_result(self, result):
         """Apply two-time plot result to the GUI."""
         if result is None:
@@ -1579,7 +1598,11 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         fname = getattr(result.get("xfile"), "fname", None)
 
         # Update the two-time plots using lazy loading
-        self.vk.get_module("twotime").plot_twotime_g2(self.mp_2t_hdls, c2_result)
+        self.vk.get_module("twotime").plot_twotime_g2(
+            self.mp_2t_hdls,
+            c2_result,
+            g2_style=self.comboBox_g2_style.currentText(),
+        )
 
         if new_qbin_labels:
             logger.debug(
@@ -2970,6 +2993,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "correct_diag": self.twotime_correct_diag.isChecked(),
             "autolevel": self.checkBox_twotime_autolevel.isChecked(),
             "selection": max(0, current_selection),
+            "g2_style": self.comboBox_g2_style.currentText(),
         }
 
         logger.debug(f"Twotime plot kwargs: {kwargs}")
