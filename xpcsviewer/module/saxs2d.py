@@ -9,6 +9,7 @@ Functions:
 """
 
 from xpcsviewer.backends._conversions import ensure_numpy
+from xpcsviewer.plothandler.view_utils import set_image
 from xpcsviewer.utils.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -82,7 +83,7 @@ def plot(
         view_range = pg_hdl.view.viewRange()
 
     # Set new image - ensure NumPy at PyQtGraph boundary
-    pg_hdl.setImage(ensure_numpy(img), autoLevels=autolevel, autoRange=do_autorange)
+    set_image(pg_hdl, ensure_numpy(img), autoLevels=autolevel, autoRange=do_autorange)
 
     # Restore view range if we skipped auto-ranging
     if not do_autorange:

@@ -16,6 +16,7 @@ import pyqtgraph as pg
 from .backends import ensure_numpy
 from .constants import MEMORY_CLEANUP_TIMEOUT_S
 from .file_locator import FileLocator
+from .plothandler.view_utils import set_image
 from .utils.log_utils import log_timing
 from .utils.logging_config import get_logger
 from .xpcs_file import MemoryMonitor, XpcsFile
@@ -475,11 +476,11 @@ class ViewerKernel(FileLocator):
             if target == "scattering":
                 value = np.log10(xf_list[0].saxs_2d + 1)
                 vmin, vmax = np.percentile(value, (2, 98))
-                hdl.setImage(ensure_numpy(value), levels=(vmin, vmax))
+                set_image(hdl, ensure_numpy(value), levels=(vmin, vmax))
             elif target == "dynamic_roi_map":
-                hdl.setImage(ensure_numpy(xf_list[0].dqmap))
+                set_image(hdl, ensure_numpy(xf_list[0].dqmap))
             elif target == "static_roi_map":
-                hdl.setImage(ensure_numpy(xf_list[0].sqmap))
+                set_image(hdl, ensure_numpy(xf_list[0].sqmap))
             # Apply colormap
             hdl.setColorMap(pg.colormap.getFromMatplotlib(cmap))
 

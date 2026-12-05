@@ -50,6 +50,7 @@ from .gui.widgets.toast_notification import ToastManager
 
 # Import PlotWidgetDev for dynamic tab creation
 from .plothandler import PlotWidgetDev
+from .plothandler.view_utils import set_image
 
 # Local imports
 from .simplemask import SimpleMaskWindow
@@ -1492,7 +1493,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         levels = result["levels"]
 
         # Convert JAX arrays to NumPy before passing to PyQtGraph (BUG-027)
-        self.pg_saxs.setImage(ensure_numpy(image_data), levels=levels)
+        set_image(self.pg_saxs, ensure_numpy(image_data), levels=levels)
         # Apply colormap if needed
 
     def apply_g2_result(self, result):
@@ -1713,7 +1714,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         levels = result["levels"]
 
         # Convert JAX arrays to NumPy before passing to PyQtGraph (BUG-027)
-        self.pg_qmap.setImage(ensure_numpy(image_data), levels=levels)
+        set_image(self.pg_qmap, ensure_numpy(image_data), levels=levels)
 
     def get_selected_rows(self):
         selected_index = self.list_view_target.selectedIndexes()
