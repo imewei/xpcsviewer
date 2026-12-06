@@ -15,6 +15,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - Add `scikit-image>=0.26.0` dependency (used by the ROI rasteriser)
+- Worker processes: simplemask frame averaging (when a caller does not request a single process), `do_average` and the two-time C2 helpers now start their workers from the fork server on Linux and spawn them elsewhere, and initialised workers exit when the process that owns the pool dies; simplemask and `do_average` size their pool from physical cores and available memory; the viewer's own loading path is unchanged; a script that starts one of these pools needs an `if __name__ == "__main__":` guard on Linux too
 - Mask Editor: a custom frame range outside a single 2-D HDF5 image (start other than 0, or more than one frame) is now an error instead of being ignored
 - Q-map: `q` is now the momentum-transfer magnitude `2*k0*sin(alpha/2)` instead of `k0*sin(alpha)`; `qx`/`qy` keep the `k0*sin(alpha)` projection. Saved zero-swing transmission Q-maps and q-based partitions shift slightly, by about `alpha^2/8` relative (more at wide angle). The interactive viewer's hover q readout (`fileIO/qmap_utils.py`, used via `xpcs_file`) still uses `k0*sin(alpha)` like upstream pyXpcsViewer, so at wide angle (about 1.5% at 20 deg) it no longer equals the SimpleMask partition q; aligning the viewer is a separate decision
 

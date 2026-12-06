@@ -5,7 +5,6 @@ import multiprocessing as mp
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
-from multiprocessing import Pool
 
 # Third-party imports
 import h5py
@@ -16,6 +15,7 @@ from xpcsviewer.utils.logging_config import get_logger
 # Local imports
 from ..fileIO.aps_8idi import key as key_map
 from ..fileIO.hdf_reader import _connection_pool
+from ..utils.process_pool import create_pool
 
 key_map_nexus = key_map["nexus"]
 logger = get_logger(__name__)
@@ -57,7 +57,7 @@ def get_process_pool(num_workers: int | None = None) -> ProcessPoolExecutor:
         if _process_pool is not None:
             _process_pool.shutdown(wait=False)
 
-        _process_pool = ProcessPoolExecutor(max_workers=num_workers)
+        _process_pool = create_pool(num_workers)
         _pool_size = num_workers
         logger.info(f"Created process pool with {num_workers} workers")
 
@@ -343,8 +343,8 @@ def get_all_c2_from_hdf(
         # The parent connection is already closed above so workers can
         # safely open their own handles to the same file.
         args_list = [(full_path, index, max_size, correct_diag) for index in idx_toload]
-        with Pool(min(len(idx_toload), num_workers)) as p:
-            result = p.map(read_single_c2, args_list)
+        with create_pool(min(len(idx_toload), num_workers)) as pool:
+            result = list(pool.map(read_single_c2, args_list))
     else:
         # Use single thread with a fresh connection for optimization
         with _connection_pool.get_connection(full_path, "r") as f:
