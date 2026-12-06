@@ -5,6 +5,7 @@ This module provides optimized HDF5 I/O operations with intelligent caching,
 chunking strategies, and read-ahead mechanisms for XPCS data analysis.
 """
 
+import os
 import threading
 import time
 import weakref
@@ -462,6 +463,17 @@ class ReadAheadCache:
             self.cache.clear()
             logger.info(f"Cleared read-ahead cache, freed {freed_mb:.1f}MB")
 
+    def evict_file(self, file_path: str) -> None:
+        """Drop every cached read of one file."""
+        target = os.path.abspath(file_path)
+        with self._lock:
+            for key in [
+                k
+                for k, entry in self.cache.items()
+                if os.path.abspath(entry.file_path) == target
+            ]:
+                del self.cache[key]
+
     def get_cache_stats(self) -> dict[str, Any]:
         """Get cache statistics."""
         with self._lock:
@@ -777,6 +789,12 @@ def get_enhanced_hdf5_reader() -> EnhancedHDF5Reader:
     if _global_enhanced_reader is None:
         _global_enhanced_reader = EnhancedHDF5Reader()
     return _global_enhanced_reader
+
+
+def evict_cached_file(file_path: str) -> None:
+    """Drop the global reader's cached reads of a replaced file, if it exists."""
+    if _global_enhanced_reader is not None:
+        _global_enhanced_reader.cache.evict_file(file_path)
 
 
 def get_enhanced_reader() -> EnhancedHDF5Reader:

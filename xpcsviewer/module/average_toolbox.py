@@ -21,7 +21,8 @@ from xpcsviewer.utils.logging_config import get_logger
 from xpcsviewer.utils.process_pool import create_pool, worker_count
 
 # Local imports
-from ..fileIO.hdf_reader import put
+from ..fileIO.hdf_reader import evict_file, put
+from ..fileIO.hdf_reader_enhanced import evict_cached_file
 from ..helper.listmodel import ListDataModel
 from ..xpcs_file import MemoryMonitor
 from ..xpcs_file import XpcsFile as XF
@@ -587,6 +588,13 @@ def _write_average(origin_path, save_path, result):
         with contextlib.suppress(OSError):
             os.unlink(tmp_path)
         raise
+    # Readers may still hold the replaced file open or cached; the write itself
+    # succeeded, so a failure here is only logged.
+    try:
+        evict_file(save_path)
+        evict_cached_file(save_path)
+    except Exception:
+        logger.warning("could not drop cached reads of %s", save_path, exc_info=True)
 
 
 def _process_file_for_average(args):

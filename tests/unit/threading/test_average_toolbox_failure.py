@@ -11,6 +11,8 @@ import numpy as np
 import pytest
 
 from xpcsviewer.fileIO.aps_8idi import key as hdf_key
+from xpcsviewer.fileIO.hdf_reader import _connection_pool, batch_read_fields, get
+from xpcsviewer.fileIO.hdf_reader_enhanced import ReadAheadCache
 from xpcsviewer.module import average_toolbox
 from xpcsviewer.module.average_toolbox import AverageToolbox
 from xpcsviewer.xpcs_viewer import XpcsViewer
@@ -297,3 +299,91 @@ def test_do_average_logs_the_configured_window(tmp_path, monkeypatch, caplog):
     skipped = _records(caplog, "skipped")
     assert len(skipped) == 2, skipped
     assert all("1.5000 is outside [0.95, 1.05]" in m for m in skipped), skipped
+
+
+# ---------------------------------------------------------------------------
+# Replacing an output that is already open: readers must see the new file.
+# ---------------------------------------------------------------------------
+
+
+def _pooled_reads(path):
+    """saxs_2d through the pooled get() and the pooled (cached) batch read."""
+    return (
+        get(str(path), ["saxs_2d"], "alias", use_pool=True)["saxs_2d"],
+        batch_read_fields(str(path), ["saxs_2d"], "alias", use_pool=True)["saxs_2d"],
+    )
+
+
+def _open_output(tmp_path):
+    origin = tmp_path / "origin.h5"
+    save_path = tmp_path / "out.h5"
+    for path in (origin, save_path):
+        with h5py.File(path, "w") as f:
+            f[SAXS_2D] = np.zeros((1, 2, 2))
+    for value in _pooled_reads(save_path):
+        np.testing.assert_allclose(value, np.zeros((2, 2)))
+    return origin, save_path, _connection_pool._pool[str(save_path)].file_handle
+
+
+def test_replacing_an_open_output_serves_the_new_data(tmp_path, clean_pool):
+    origin, save_path, old_handle = _open_output(tmp_path)
+
+    average_toolbox._write_average(
+        str(origin), str(save_path), {"saxs_2d": np.ones((1, 2, 2))}
+    )
+
+    for value in _pooled_reads(save_path):
+        np.testing.assert_allclose(value, np.ones((2, 2)))
+    assert not old_handle.id.valid  # the replaced file's handle was closed
+
+
+def test_failed_write_keeps_the_open_output_and_its_handle(
+    tmp_path, clean_pool, monkeypatch
+):
+    origin, save_path, old_handle = _open_output(tmp_path)
+    monkeypatch.setattr(average_toolbox, "put", _failing_put)
+
+    with pytest.raises(OSError, match="disk full"):
+        average_toolbox._write_average(
+            str(origin), str(save_path), {"saxs_2d": np.ones((1, 2, 2))}
+        )
+
+    # nothing was replaced, so nothing is evicted: the same handle still serves
+    assert _connection_pool._pool[str(save_path)].file_handle is old_handle
+    for value in _pooled_reads(save_path):
+        np.testing.assert_allclose(value, np.zeros((2, 2)))
+
+
+def test_eviction_failure_does_not_fail_the_write(
+    tmp_path, clean_pool, monkeypatch, caplog
+):
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+    origin, save_path, _ = _open_output(tmp_path)
+
+    def broken_evict(path):
+        raise RuntimeError("evict broke")
+
+    monkeypatch.setattr(average_toolbox, "evict_file", broken_evict)
+
+    average_toolbox._write_average(
+        str(origin), str(save_path), {"saxs_2d": np.ones((1, 2, 2))}
+    )
+
+    with h5py.File(save_path, "r") as f:
+        np.testing.assert_allclose(f[SAXS_2D][()], np.ones((1, 2, 2)))
+    assert any(
+        "could not drop cached reads" in r.getMessage() and r.exc_info
+        for r in caplog.records
+    )
+
+
+def test_enhanced_reader_cache_drops_only_the_replaced_file(tmp_path):
+    cache = ReadAheadCache()
+    kept, replaced = str(tmp_path / "kept.h5"), str(tmp_path / "out.h5")
+    for path in (kept, replaced):
+        cache.cache_data(path, SAXS_2D, None, np.zeros(3))
+
+    cache.evict_file(replaced)
+
+    assert cache.get_cached_data(replaced, SAXS_2D, None) is None
+    assert cache.get_cached_data(kept, SAXS_2D, None) is not None

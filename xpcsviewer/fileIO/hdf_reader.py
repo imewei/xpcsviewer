@@ -545,6 +545,24 @@ class HDF5ConnectionPool:
         if not from_destructor:
             logger.info("Connection pool cleared")
 
+    def evict_file(self, fname: str) -> None:
+        """Close the pooled handle and drop the cached reads of one file.
+
+        Call after the file at ``fname`` was replaced on disk, so the next read
+        opens the new file instead of the old (still open) inode.
+        """
+        fname = os.path.abspath(fname)
+        with self._pool_lock:
+            connection = self._pool.pop(fname, None)
+            if connection is not None:
+                connection.close()
+                self.stats.record_connection_evicted()
+        with self._read_cache_lock:
+            # batch_read_datasets keys this cache by the path as the caller gave it
+            for key in [k for k in self._read_cache if os.path.abspath(k) == fname]:
+                del self._read_cache[key]
+        self._unhealthy_files.discard(fname)
+
     def get_pool_stats(self) -> dict[str, Any]:
         """Get comprehensive pool statistics."""
         with self._pool_lock:
@@ -1090,6 +1108,11 @@ def clear_connection_pool():
     Clear all connections in the global connection pool.
     """
     _connection_pool.clear_pool()
+
+
+def evict_file(fname: str) -> None:
+    """Close the pooled handle and drop the cached reads of one replaced file."""
+    _connection_pool.evict_file(fname)
 
 
 @log_timing(threshold_ms=1000)
