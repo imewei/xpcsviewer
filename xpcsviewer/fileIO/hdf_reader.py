@@ -828,7 +828,17 @@ def get(
         # Batch read all fields in a single file operation
         for key in fields:
             path = hdf_key[ftype][key] if mode == "alias" else key
-            if path not in hdf_result:
+            try:
+                present = path in hdf_result
+            except (RuntimeError, OSError) as exc:
+                # e.g. a soft-link cycle on the way to the path
+                if key not in optional:
+                    raise
+                if _path_is_absent(hdf_result, path):
+                    ret[key] = None
+                    continue
+                raise ValueError(f"key not readable: {key}:{path}") from exc
+            if not present:
                 if key in optional and _path_is_absent(hdf_result, path):
                     ret[key] = None
                     continue

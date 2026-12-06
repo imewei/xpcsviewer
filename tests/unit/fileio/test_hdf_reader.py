@@ -871,3 +871,41 @@ def test_cached_optional_read_cannot_make_a_required_field_none(tmp_path, clean_
     # same file, same field set: the pooled batch read is served from its cache
     with pytest.raises(ValueError, match="/a/missing"):
         batch_read_fields(fname, fields)
+
+
+# ---------------------------------------------------------------------------
+# Optional field behind a soft-link cycle: unreadable, never a raw RuntimeError.
+# ---------------------------------------------------------------------------
+
+
+def _with_link_loop(f, _path):
+    f["/loop"] = h5py.SoftLink("/loop")
+
+
+ROUTES = {
+    "get-pooled": lambda fname, fields, optional: get(
+        fname, fields, optional=optional, use_pool=True
+    ),
+    "get-direct": lambda fname, fields, optional: get(
+        fname, fields, optional=optional, use_pool=False
+    ),
+    "batch-pooled": lambda fname, fields, optional: batch_read_fields(
+        fname, fields, optional=optional, use_pool=True
+    ),
+    "batch-direct": lambda fname, fields, optional: batch_read_fields(
+        fname, fields, optional=optional, use_pool=False
+    ),
+}
+
+
+@pytest.fixture(params=list(ROUTES))
+def route(request):
+    return ROUTES[request.param]
+
+
+@pytest.mark.parametrize("path", ["/loop/y", "/loop/./y"])
+def test_optional_behind_a_link_loop_is_unreadable(tmp_path, clean_pool, route, path):
+    fname = _h5(tmp_path / "f.h5", _with_link_loop)
+    clear_connection_pool()
+    with pytest.raises(ValueError, match=f"not readable: {path}:{path}"):
+        route(fname, [path], [path])
