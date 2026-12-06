@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import h5py
 import numpy as np
 import pytest
@@ -113,7 +115,7 @@ def _patch_do_average(monkeypatch, create_pool):
 
     monkeypatch.setattr(average_toolbox, "create_pool", fake_create_pool)
     monkeypatch.setattr(average_toolbox, "_process_file_for_average", fake_process)
-    monkeypatch.setattr(average_toolbox, "copyfile", lambda *a, **k: None)
+    monkeypatch.setattr(average_toolbox, "copyfile", lambda src, dst: Path(dst).touch())
     monkeypatch.setattr(average_toolbox, "put", lambda *a, **k: None)
     return map_calls
 

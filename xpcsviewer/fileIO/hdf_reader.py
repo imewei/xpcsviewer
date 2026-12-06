@@ -545,6 +545,24 @@ class HDF5ConnectionPool:
         if not from_destructor:
             logger.info("Connection pool cleared")
 
+    def evict_file(self, fname: str) -> None:
+        """Close the pooled handle and drop the cached reads of one file.
+
+        Call after the file at ``fname`` was replaced on disk, so the next read
+        opens the new file instead of the old (still open) inode.
+        """
+        fname = os.path.abspath(fname)
+        with self._pool_lock:
+            connection = self._pool.pop(fname, None)
+            if connection is not None:
+                connection.close()
+                self.stats.record_connection_evicted()
+        with self._read_cache_lock:
+            # batch_read_datasets keys this cache by the path as the caller gave it
+            for key in [k for k in self._read_cache if os.path.abspath(k) == fname]:
+                del self._read_cache[key]
+        self._unhealthy_files.discard(fname)
+
     def get_pool_stats(self) -> dict[str, Any]:
         """Get comprehensive pool statistics."""
         with self._pool_lock:
@@ -810,7 +828,8 @@ def get(
     :param ret_type: return dictonary if 'dict', list if it is 'list'
     :param use_pool: whether to use connection pool for optimization
     :param optional: requested keys (as given in ``fields``) that read as None when
-        absent from the file; a present but unreadable one still raises ValueError
+        absent from the file; a present but unreadable one still raises ValueError.
+        A required field that cannot be read raises its original error.
     :return: dictionary or dictionary;
     """
     assert mode in ["raw", "alias"], "mode not supported"
@@ -847,8 +866,11 @@ def get(
                 raise ValueError(f"key not found: {key}:{path}")
             try:
                 val = hdf_result.get(path)[()]
-            except Exception as exc:
-                if key in optional and _path_is_absent(hdf_result, path):
+            except (KeyError, TypeError, ValueError, RuntimeError, OSError) as exc:
+                # a required field keeps its original error (e.g. OSError on I/O)
+                if key not in optional:
+                    raise
+                if _path_is_absent(hdf_result, path):
                     ret[key] = None
                     continue
                 raise ValueError(f"key not readable: {key}:{path}") from exc
@@ -1086,6 +1108,11 @@ def clear_connection_pool():
     Clear all connections in the global connection pool.
     """
     _connection_pool.clear_pool()
+
+
+def evict_file(fname: str) -> None:
+    """Close the pooled handle and drop the cached reads of one replaced file."""
+    _connection_pool.evict_file(fname)
 
 
 @log_timing(threshold_ms=1000)

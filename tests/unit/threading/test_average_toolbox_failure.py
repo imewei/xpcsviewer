@@ -1,12 +1,18 @@
 """A failing average job must be released: logged, marked, and signalled."""
 
 import logging
+import os
+import re
 import time
 from unittest.mock import MagicMock
 
+import h5py
 import numpy as np
 import pytest
 
+from xpcsviewer.fileIO.aps_8idi import key as hdf_key
+from xpcsviewer.fileIO.hdf_reader import _connection_pool, batch_read_fields, get
+from xpcsviewer.fileIO.hdf_reader_enhanced import ReadAheadCache
 from xpcsviewer.module import average_toolbox
 from xpcsviewer.module.average_toolbox import AverageToolbox
 from xpcsviewer.xpcs_viewer import XpcsViewer
@@ -59,7 +65,7 @@ def test_failed_job_records_an_end_time(tmp_path, monkeypatch):
 
     toolbox.run()
 
-    assert toolbox.etime != "--:--:--"
+    assert re.fullmatch(r"\d\d:\d\d:\d\d", toolbox.etime), toolbox.etime
 
 
 @pytest.mark.parametrize("status_when_raised", ["wait", "running"])
@@ -145,6 +151,93 @@ def _run_sequential(toolbox, monkeypatch, window=(0.95, 1.05)):
     return mask
 
 
+# ---------------------------------------------------------------------------
+# The result file is written atomically: a failed write keeps the old output.
+# ---------------------------------------------------------------------------
+
+SAXS_2D = hdf_key["nexus"]["saxs_2d"]
+
+
+def _average_job(tmp_path, monkeypatch, save_path):
+    """A two-file job whose files pass the baseline; the first is a real HDF5."""
+    with h5py.File(tmp_path / "f0_0001.h5", "w") as f:
+        f[SAXS_2D] = np.zeros((1, 2, 2))
+    monkeypatch.setattr(
+        average_toolbox, "XF", lambda path, fields=None: _FakeXF(np.ones((5, 1)))
+    )
+    toolbox, events = _make(tmp_path)
+    toolbox.setup(save_path=str(save_path), fields=["saxs_2d"])
+    return toolbox, events
+
+
+def _failing_put(*args, **kwargs):
+    raise OSError("disk full")
+
+
+def test_successful_average_writes_the_result(tmp_path, monkeypatch):
+    save_path = tmp_path / "out.h5"
+    toolbox, events = _average_job(tmp_path, monkeypatch, save_path)
+
+    toolbox.run()
+
+    assert toolbox.status == "finished"
+    assert events["finished"] == 1
+    with h5py.File(save_path, "r") as f:
+        np.testing.assert_allclose(f[SAXS_2D][()], np.ones((1, 2, 2)))
+    assert sorted(os.listdir(tmp_path)) == ["f0_0001.h5", "out.h5"]
+
+
+def test_failed_write_leaves_no_output_file(tmp_path, monkeypatch):
+    save_path = tmp_path / "out.h5"
+    toolbox, events = _average_job(tmp_path, monkeypatch, save_path)
+    monkeypatch.setattr(average_toolbox, "put", _failing_put)
+
+    toolbox.run()
+
+    assert toolbox.status == "failed"
+    assert events["finished"] == 1
+    assert sorted(os.listdir(tmp_path)) == ["f0_0001.h5"]
+
+
+def test_failed_write_keeps_the_previous_output(tmp_path, monkeypatch):
+    save_path = tmp_path / "out.h5"
+    save_path.write_bytes(b"previous average")
+    toolbox, events = _average_job(tmp_path, monkeypatch, save_path)
+    monkeypatch.setattr(average_toolbox, "put", _failing_put)
+
+    toolbox.run()
+
+    assert toolbox.status == "failed"
+    assert events["finished"] == 1
+    assert save_path.read_bytes() == b"previous average"
+    assert sorted(os.listdir(tmp_path)) == ["f0_0001.h5", "out.h5"]
+
+
+def test_standalone_failed_write_keeps_the_previous_output(tmp_path, monkeypatch):
+    with h5py.File(tmp_path / "f0.h5", "w") as f:
+        f[SAXS_2D] = np.zeros((1, 2, 2))
+    save_path = tmp_path / "out.h5"
+    save_path.write_bytes(b"previous average")
+    monkeypatch.setattr(
+        average_toolbox,
+        "_process_file_for_average",
+        lambda args: (True, 1.0, {"saxs_2d": np.ones((2, 2))}, 1.0),
+    )
+    monkeypatch.setattr(average_toolbox, "put", _failing_put)
+
+    with pytest.raises(OSError, match="disk full"):
+        average_toolbox.do_average(
+            ["f0.h5"],
+            work_dir=str(tmp_path),
+            save_path=str(save_path),
+            fields=["saxs_2d"],
+            n_jobs=1,
+        )
+
+    assert save_path.read_bytes() == b"previous average"
+    assert sorted(os.listdir(tmp_path)) == ["f0.h5", "out.h5"]
+
+
 def _records(caplog, needle):
     return [r.getMessage() for r in caplog.records if needle in r.getMessage()]
 
@@ -173,3 +266,124 @@ def test_unreadable_file_log_names_the_error(tmp_path, monkeypatch, caplog):
         failed
     )
     assert not any("skipped" in m for m in failed)
+
+
+def test_unreadable_file_log_carries_the_traceback(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    toolbox, _ = _make(tmp_path)
+    _run_sequential(toolbox, monkeypatch)
+
+    failed = [r for r in caplog.records if "failed processing" in r.getMessage()]
+    assert len(failed) == 1
+    assert "disk exploded" in failed[0].getMessage()
+    assert failed[0].exc_info
+    assert isinstance(failed[0].exc_info[1], OSError)
+
+
+def test_do_average_logs_the_configured_window(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    monkeypatch.setattr(
+        average_toolbox, "XF", lambda path, fields=None: _FakeXF(np.full((5, 1), 1.5))
+    )
+    toolbox, events = _make(tmp_path)
+    toolbox.setup(
+        save_path=str(tmp_path / "out.h5"),
+        avg_blmin=0.95,
+        avg_blmax=1.05,
+        fields=["saxs_2d"],
+    )
+
+    toolbox.run()
+
+    assert toolbox.status == "finished"
+    skipped = _records(caplog, "skipped")
+    assert len(skipped) == 2, skipped
+    assert all("1.5000 is outside [0.95, 1.05]" in m for m in skipped), skipped
+
+
+# ---------------------------------------------------------------------------
+# Replacing an output that is already open: readers must see the new file.
+# ---------------------------------------------------------------------------
+
+
+def _pooled_reads(path):
+    """saxs_2d through the pooled get() and the pooled (cached) batch read."""
+    return (
+        get(str(path), ["saxs_2d"], "alias", use_pool=True)["saxs_2d"],
+        batch_read_fields(str(path), ["saxs_2d"], "alias", use_pool=True)["saxs_2d"],
+    )
+
+
+def _open_output(tmp_path):
+    origin = tmp_path / "origin.h5"
+    save_path = tmp_path / "out.h5"
+    for path in (origin, save_path):
+        with h5py.File(path, "w") as f:
+            f[SAXS_2D] = np.zeros((1, 2, 2))
+    for value in _pooled_reads(save_path):
+        np.testing.assert_allclose(value, np.zeros((2, 2)))
+    return origin, save_path, _connection_pool._pool[str(save_path)].file_handle
+
+
+def test_replacing_an_open_output_serves_the_new_data(tmp_path, clean_pool):
+    origin, save_path, old_handle = _open_output(tmp_path)
+
+    average_toolbox._write_average(
+        str(origin), str(save_path), {"saxs_2d": np.ones((1, 2, 2))}
+    )
+
+    for value in _pooled_reads(save_path):
+        np.testing.assert_allclose(value, np.ones((2, 2)))
+    assert not old_handle.id.valid  # the replaced file's handle was closed
+
+
+def test_failed_write_keeps_the_open_output_and_its_handle(
+    tmp_path, clean_pool, monkeypatch
+):
+    origin, save_path, old_handle = _open_output(tmp_path)
+    monkeypatch.setattr(average_toolbox, "put", _failing_put)
+
+    with pytest.raises(OSError, match="disk full"):
+        average_toolbox._write_average(
+            str(origin), str(save_path), {"saxs_2d": np.ones((1, 2, 2))}
+        )
+
+    # nothing was replaced, so nothing is evicted: the same handle still serves
+    assert _connection_pool._pool[str(save_path)].file_handle is old_handle
+    for value in _pooled_reads(save_path):
+        np.testing.assert_allclose(value, np.zeros((2, 2)))
+
+
+def test_eviction_failure_does_not_fail_the_write(
+    tmp_path, clean_pool, monkeypatch, caplog
+):
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+    origin, save_path, _ = _open_output(tmp_path)
+
+    def broken_evict(path):
+        raise RuntimeError("evict broke")
+
+    monkeypatch.setattr(average_toolbox, "evict_file", broken_evict)
+
+    average_toolbox._write_average(
+        str(origin), str(save_path), {"saxs_2d": np.ones((1, 2, 2))}
+    )
+
+    with h5py.File(save_path, "r") as f:
+        np.testing.assert_allclose(f[SAXS_2D][()], np.ones((1, 2, 2)))
+    assert any(
+        "could not drop cached reads" in r.getMessage() and r.exc_info
+        for r in caplog.records
+    )
+
+
+def test_enhanced_reader_cache_drops_only_the_replaced_file(tmp_path):
+    cache = ReadAheadCache()
+    kept, replaced = str(tmp_path / "kept.h5"), str(tmp_path / "out.h5")
+    for path in (kept, replaced):
+        cache.cache_data(path, SAXS_2D, None, np.zeros(3))
+
+    cache.evict_file(replaced)
+
+    assert cache.get_cached_data(replaced, SAXS_2D, None) is None
+    assert cache.get_cached_data(kept, SAXS_2D, None) is not None
