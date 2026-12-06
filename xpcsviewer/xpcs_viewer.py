@@ -329,6 +329,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.pushButton_6.clicked.connect(self.saxs2d_roi_add)  # ROI Add button
         self.saxs2d_autolevel.stateChanged.connect(self.update_saxs2d_level)
         self.btn_deselect.clicked.connect(self.clear_target_selection)
+        self.list_view_source.doubleClicked.connect(lambda _index: self.add_target())
         self.list_view_target.doubleClicked.connect(self.show_dataset)
         self.btn_select_bkgfile.clicked.connect(self.select_bkgfile)
         self.spinBox_saxs2d_selection.valueChanged.connect(
