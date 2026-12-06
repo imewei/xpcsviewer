@@ -18,6 +18,7 @@ import os
 import re
 import uuid
 import warnings
+from typing import Any
 
 # Third-party imports
 import numpy as np
@@ -75,11 +76,12 @@ from .utils.vectorized_roi import (
 logger = get_logger(__name__)
 
 
-def _scalar_time_step(value, fname) -> float:
+def _scalar_time_step(value: Any, fname: str) -> float:
     """Return a one-element time step as a plain float (hashable for caching)."""
     if np.size(value) != 1:
-        raise ValueError(
-            f"C2 time step in {fname} must be one value, got shape {np.shape(value)}"
+        raise XPCSFileError(
+            f"C2 time step in {fname} must be one value, got shape {np.shape(value)}",
+            file_path=fname,
         )
     return float(np.squeeze(value))
 

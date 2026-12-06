@@ -288,8 +288,10 @@ def test_stored_zero_stride_is_not_replaced_by_one(tmp_path, clean_pool):
 def test_multi_element_or_empty_stride_is_rejected(tmp_path, clean_pool, stride):
     fname = _write_twotime(tmp_path / f"tt_{stride.size}.h5", stride=stride)
 
-    with pytest.raises(ValueError, match=re.escape(fname)):
+    with pytest.raises(XPCSFileError, match=re.escape(fname)) as excinfo:
         XpcsFile.load_data(_twotime_stub(fname))
+
+    assert excinfo.value.context["file_path"] == fname
 
 
 def test_get_twotime_c2_passes_the_c2_time_step(monkeypatch):
