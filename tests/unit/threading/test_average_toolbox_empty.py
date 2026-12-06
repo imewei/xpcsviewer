@@ -201,7 +201,8 @@ def _average(tmp_path, monkeypatch, parallel, mixed):
 
         monkeypatch.setattr(AverageToolbox, name, spy)
     toolbox, _ = _make(tmp_path, n_files=8)
-    h5py.File(tmp_path / "f0_0001.h5", "w").close()  # the metadata template
+    for name in toolbox.model:  # real inputs; the first is the metadata template
+        h5py.File(tmp_path / name, "w").close()
     toolbox.do_average(
         save_path=str(tmp_path / "out.h5"), fields=["g2", "g2_err", "saxs_2d"]
     )

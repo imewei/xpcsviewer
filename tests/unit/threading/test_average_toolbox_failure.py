@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import time
+from concurrent.futures import Future
 from unittest.mock import MagicMock
 
 import h5py
@@ -15,7 +16,7 @@ from xpcsviewer.fileIO.aps_8idi import key as hdf_key
 from xpcsviewer.fileIO.hdf_reader import _connection_pool, batch_read_fields, get
 from xpcsviewer.fileIO.hdf_reader_enhanced import ReadAheadCache
 from xpcsviewer.module import average_toolbox
-from xpcsviewer.module.average_checks import check_baseline
+from xpcsviewer.module.average_checks import check_baseline, same_coord
 from xpcsviewer.module.average_toolbox import AverageToolbox
 from xpcsviewer.xpcs_viewer import XpcsViewer
 
@@ -131,6 +132,10 @@ def _run_sequential(toolbox, monkeypatch, window=(0.95, 1.05)):
         return _FakeXF(np.full((5, 1), 1.5))
 
     monkeypatch.setattr(average_toolbox, "XF", fake_xf)
+    paths = [os.path.join(toolbox.work_dir, name) for name in toolbox.model]
+    for path in paths:
+        open(path, "wb").close()  # real regular inputs (the reader stats them)
+    toolbox._inputs = average_toolbox._resolve_inputs(toolbox.model, paths)
     blmin, blmax = window
     validate = functools.partial(
         check_baseline, avg_window=3, avg_blmin=blmin, avg_blmax=blmax
@@ -161,8 +166,9 @@ SAXS_2D = hdf_key["nexus"]["saxs_2d"]
 
 def _average_job(tmp_path, monkeypatch, save_path):
     """A two-file job whose files pass the baseline; the first is a real HDF5."""
-    with h5py.File(tmp_path / "f0_0001.h5", "w") as f:
-        f[SAXS_2D] = np.zeros((1, 2, 2))
+    for name in ("f0_0001.h5", "f1_0001.h5"):
+        with h5py.File(tmp_path / name, "w") as f:
+            f[SAXS_2D] = np.zeros((1, 2, 2))
     monkeypatch.setattr(
         average_toolbox, "XF", lambda path, fields=None: _FakeXF(np.ones((5, 1)))
     )
@@ -185,7 +191,7 @@ def test_successful_average_writes_the_result(tmp_path, monkeypatch):
     assert events["finished"] == 1
     with h5py.File(save_path, "r") as f:
         np.testing.assert_allclose(f[SAXS_2D][()], np.ones((1, 2, 2)))
-    assert sorted(os.listdir(tmp_path)) == ["f0_0001.h5", "out.h5"]
+    assert sorted(os.listdir(tmp_path)) == ["f0_0001.h5", "f1_0001.h5", "out.h5"]
 
 
 def test_failed_write_leaves_no_output_file(tmp_path, monkeypatch):
@@ -197,7 +203,7 @@ def test_failed_write_leaves_no_output_file(tmp_path, monkeypatch):
 
     assert toolbox.status == "failed"
     assert events["finished"] == 1
-    assert sorted(os.listdir(tmp_path)) == ["f0_0001.h5"]
+    assert sorted(os.listdir(tmp_path)) == ["f0_0001.h5", "f1_0001.h5"]
 
 
 def test_failed_write_keeps_the_previous_output(tmp_path, monkeypatch):
@@ -211,7 +217,7 @@ def test_failed_write_keeps_the_previous_output(tmp_path, monkeypatch):
     assert toolbox.status == "failed"
     assert events["finished"] == 1
     assert save_path.read_bytes() == b"previous average"
-    assert sorted(os.listdir(tmp_path)) == ["f0_0001.h5", "out.h5"]
+    assert sorted(os.listdir(tmp_path)) == ["f0_0001.h5", "f1_0001.h5", "out.h5"]
 
 
 def test_standalone_failed_write_keeps_the_previous_output(tmp_path, monkeypatch):
@@ -289,6 +295,8 @@ def test_do_average_logs_the_configured_window(tmp_path, monkeypatch, caplog):
         average_toolbox, "XF", lambda path, fields=None: _FakeXF(np.full((5, 1), 1.5))
     )
     toolbox, events = _make(tmp_path)
+    for name in toolbox.model:
+        open(tmp_path / name, "wb").close()
     toolbox.setup(
         save_path=str(tmp_path / "out.h5"),
         avg_blmin=0.95,
@@ -728,7 +736,8 @@ def _gui_qbin_job(tmp_path, monkeypatch, caplog, n_files, short, parallel):
     )
     written = _capture_put(monkeypatch)
     toolbox, events = _make(tmp_path, n_files=n_files)
-    h5py.File(tmp_path / toolbox.model[0], "w").close()  # the metadata template
+    for name in toolbox.model:  # real inputs; the first is the metadata template
+        h5py.File(tmp_path / name, "w").close()
     toolbox.setup(
         save_path=str(tmp_path / "out.h5"), avg_qindex=Q_BIN, fields=["saxs_2d"]
     )
@@ -771,25 +780,14 @@ def _standalone_qbin(tmp_path, monkeypatch, caplog, route, short, n_files=4):
     written = _capture_put(monkeypatch)
     pools = []
 
-    class _Executor:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def map(self, fn, it):
-            if route == "fallback":
-                raise RuntimeError("pool broke")
-            return [fn(x) for x in it]
-
     def fake_create_pool(max_workers):
         pools.append(max_workers)
-        return _Executor()
+        return _FakePool(broken=route == "fallback")
 
     monkeypatch.setattr(average_toolbox, "create_pool", fake_create_pool)
     names = [f"f{k}.h5" for k in range(n_files)]
-    h5py.File(tmp_path / names[0], "w").close()  # the metadata template
+    for name in names:  # real inputs; the first is the metadata template
+        h5py.File(tmp_path / name, "w").close()
 
     baseline = average_toolbox.do_average(
         names,
@@ -832,27 +830,16 @@ def test_standalone_rejects_a_file_without_the_q_bin(
 def test_standalone_fallback_after_a_merge_counts_each_file_once(
     tmp_path, monkeypatch, caplog
 ):
-    """The pool's second outcome breaks the merge after the first was summed."""
+    """The pool's second result raises after the first outcome was merged."""
     caplog.set_level(logging.INFO, logger=LOGGER)
     caplog.set_level(logging.INFO, logger=CHECKS_LOGGER)
     monkeypatch.setattr(average_toolbox, "XF", _qbin_xf(short=3))
     written = _capture_put(monkeypatch)
 
-    class _Executor:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def map(self, fn, it):
-            outcomes = [fn(x) for x in it]
-            outcomes[1] = average_toolbox._FileOutcome("accepted", 1.0, 1.0, {})
-            return outcomes
-
-    monkeypatch.setattr(average_toolbox, "create_pool", lambda n: _Executor())
+    monkeypatch.setattr(average_toolbox, "create_pool", lambda n: _FakePool(dies_at=1))
     names = [f"f{k}.h5" for k in range(4)]
-    h5py.File(tmp_path / names[0], "w").close()
+    for name in names:
+        h5py.File(tmp_path / name, "w").close()
 
     baseline = average_toolbox.do_average(
         names,
@@ -866,7 +853,7 @@ def test_standalone_fallback_after_a_merge_counts_each_file_once(
     assert "falling back to serial" in caplog.text
     assert "the valid dataset number is 3 / 4" in caplog.text
     left_out = [r for r in caplog.records if "left out" in r.getMessage()]
-    assert len(left_out) == 1  # the broken merge stopped before file 3
+    assert len(left_out) == 1  # the dead worker stopped the merge before file 3
     assert np.isnan(baseline[3])
     np.testing.assert_array_equal(baseline[:3], np.ones(3))
     np.testing.assert_allclose(written["saxs_2d"], np.full((2, 2), 2.0))
@@ -877,6 +864,14 @@ def test_standalone_fallback_after_a_merge_counts_each_file_once(
     "outcome",
     [
         average_toolbox._FileOutcome("accepted", 1.0, 2.0, {"g2": np.ones(3)}),
+        average_toolbox._FileOutcome(
+            "accepted",
+            1.0,
+            2.0,
+            {"g2": np.ones(3)},
+            coords={"t_el": np.arange(3.0), "map_names": ["q", "phi"], "bcx": None},
+            signature=(1, 2, 3, 4),
+        ),
         average_toolbox._FileOutcome("rejected", float("nan"), reason=NO_BIN),
         average_toolbox._FileOutcome("failed", 0.0, reason="disk exploded"),
     ],
@@ -893,6 +888,10 @@ def test_standalone_outcome_survives_the_process_boundary(outcome):
     )
     np.testing.assert_array_equal(back.baseline, outcome.baseline)
     assert (back.data is None) == (outcome.data is None)
+    assert back.signature == outcome.signature
+    assert (back.coords or {}).keys() == (outcome.coords or {}).keys()
+    for name, value in (outcome.coords or {}).items():
+        assert same_coord(name, back.coords[name], value)
 
 
 def _run_standalone_keeping_inputs(tmp_path, monkeypatch, route, planes):
@@ -901,9 +900,9 @@ def _run_standalone_keeping_inputs(tmp_path, monkeypatch, route, planes):
     ``planes[k]`` is file k's ``saxs_2d`` (float32); ``g2`` is 1 so every file
     passes the baseline. Needs >= 4 planes for the pool routes (do_average pools
     only from 4 files). Returns (kept arrays per file, written result, probe),
-    where ``probe`` counts fake-executor ``map`` calls and ``XF`` constructions.
+    where ``probe`` counts pools created, files submitted and ``XF`` constructions.
     """
-    probe = {"map": 0, "xf": 0}
+    probe = {"pool": 0, "submitted": 0, "xf": 0}
     kept = [
         {"saxs_2d": plane, "g2": np.ones((5, 3), dtype=np.float32)} for plane in planes
     ]
@@ -917,22 +916,20 @@ def _run_standalone_keeping_inputs(tmp_path, monkeypatch, route, planes):
     monkeypatch.setattr(average_toolbox, "XF", _XF)
     written = _capture_put(monkeypatch)
 
-    class _Executor:
-        def __enter__(self):
-            return self
+    class _CountingPool(_FakePool):  # in-process: the arrays are not pickled
+        def submit(self, fn, *args):
+            future = super().submit(fn, *args)
+            probe["submitted"] += 1
+            return future
 
-        def __exit__(self, *exc):
-            return False
+    def fake_create_pool(n):
+        probe["pool"] += 1
+        return _CountingPool(broken=route == "fallback")
 
-        def map(self, fn, it):
-            probe["map"] += 1
-            if route == "fallback":
-                raise RuntimeError("pool broke")
-            return [fn(x) for x in it]  # in-process: the arrays are not pickled
-
-    monkeypatch.setattr(average_toolbox, "create_pool", lambda n: _Executor())
+    monkeypatch.setattr(average_toolbox, "create_pool", fake_create_pool)
     names = [f"f{k}.h5" for k in range(len(planes))]
-    h5py.File(tmp_path / names[0], "w").close()  # the metadata template
+    for name in names:  # real inputs; the first is the metadata template
+        h5py.File(tmp_path / name, "w").close()
 
     average_toolbox.do_average(
         names,
@@ -946,9 +943,10 @@ def _run_standalone_keeping_inputs(tmp_path, monkeypatch, route, planes):
 
 def _assert_route_taken(route, probe, n_files):
     """Pin that the parametrization really ran its route (not silently serial)."""
-    # pool: map ran every file; fallback: map raised, then the serial replay ran
-    # every file; serial: the pool was never reached
-    assert probe["map"] == (0 if route == "serial" else 1)
+    # pool: every file went through the pool; fallback: the pool refused, then
+    # the serial replay ran every file; serial: the pool was never reached
+    assert probe["pool"] == (0 if route == "serial" else 1)
+    assert probe["submitted"] == (n_files if route == "pool" else 0)
     assert probe["xf"] == n_files
 
 
@@ -988,3 +986,809 @@ def test_standalone_float32_accumulator_keeps_float32_rounding(
     _assert_route_taken(route, probe, len(planes))
     assert written["saxs_2d"].dtype == np.float32
     np.testing.assert_array_equal(written["saxs_2d"], np.zeros(1, dtype=np.float32))
+
+
+# ---------------------------------------------------------------------------
+# Mismatched inputs are not averaged together; the reference (first accepted
+# file in input order) is the output's template; merging is all-or-nothing.
+# ---------------------------------------------------------------------------
+
+SAXS_1D = hdf_key["nexus"]["saxs_1d"]
+N8 = 8
+ROUTES = ["gui-seq", "gui-par", "pool", "serial"]
+_DEFAULT_IN = {
+    "g2": np.ones((5, 3)),
+    "saxs_2d": np.ones((2, 2)),
+    "saxs_1d": np.ones(3),
+    "scale": 1.0,
+    "t_el": np.array([1e-6, 2e-6, 4e-6]),
+    "dim": np.arange(3),
+    "units": [b"1/A", b"degree"],
+    "bcx": 10.0,
+}
+
+
+def _write_input(path, **values):
+    """A real HDF5 input. ``/in/*`` is what ``_H5XF`` reads; ``/in/marker`` names
+    the file, so the output (a copy of its template) shows which file that was."""
+    spec = {**_DEFAULT_IN, **values}
+    with h5py.File(path, "w") as f:
+        f["in/marker"] = os.path.basename(path)
+        for key, value in spec.items():
+            f[f"in/{key}"] = value
+    return str(path)
+
+
+class _H5XF:
+    """XpcsFile stand-in that reads its fields and coordinates from the file."""
+
+    opened: list = []
+
+    def __init__(self, path, fields=None):
+        _H5XF.opened.append(path)
+        with h5py.File(path, "r") as f:
+            values = {key: f[f"in/{key}"][()] for key in f["in"]}
+        self.g2 = values["g2"]
+        self.saxs_2d = values["saxs_2d"]
+        self.saxs_1d = {"data_raw": values["saxs_1d"]}
+        self.abs_cross_section_scale = float(values["scale"])
+        self.t_el = values["t_el"]
+        self.bcx = float(values["bcx"])
+        self.map_units = [u.decode() for u in values["units"]]
+        self.qmap = type("QMap", (), {"dynamic_index_mapping": values["dim"]})()
+
+    def clear_cache(self):
+        pass
+
+
+class _Deferred(Future):
+    def __init__(self, pool):
+        super().__init__()
+        self._pool = pool
+
+    def result(self, timeout=None):
+        self._pool.drain()
+        return super().result(timeout)
+
+
+class _FakePool:
+    """In-process stand-in for an executor: ``submit`` defers each call until a
+    result is wanted, then runs every pending call (newest first when
+    ``reverse``). ``broken`` refuses every submit; ``dies_at`` names the call
+    (0-based submit index) whose ``result()`` raises."""
+
+    def __init__(self, broken=False, reverse=False, dies_at=None):
+        self.broken, self.reverse, self.dies_at = broken, reverse, dies_at
+        self.pending, self.ran, self.submitted, self.running = [], [], [], False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def submit(self, fn, *args):
+        if self.broken:
+            raise RuntimeError("pool broke")
+        future = _Deferred(self)
+        self.pending.append((len(self.submitted), future, fn, args))
+        self.submitted.append(args)
+        return future
+
+    def drain(self):
+        jobs, self.pending = self.pending, []
+        for index, future, fn, args in reversed(jobs) if self.reverse else jobs:
+            self.ran.append(index)
+            self.running = True
+            try:
+                if index == self.dies_at:
+                    raise RuntimeError("worker died")
+                future.set_result(fn(*args))
+            except Exception as err:
+                future.set_exception(err)
+            finally:
+                self.running = False
+
+
+def _no_memory_pressure(monkeypatch):
+    monkeypatch.setattr(
+        average_toolbox.MemoryMonitor,
+        "is_memory_pressure_high",
+        staticmethod(lambda *a, **k: False),
+    )
+
+
+def _run(route, tmp_path, monkeypatch, names, fields=("saxs_2d",), pool=None):
+    """Average ``names`` (in tmp_path) through ``route``.
+
+    Returns ``(published, rejected)``: whether the job published, and the
+    ``{name: reason}`` of every file left out, in the order they were noted.
+    """
+    out = tmp_path / "out.h5"
+    noted = {}
+    real_note = average_toolbox.note_rejection
+
+    def spy(rejected, name, why):
+        noted[str(name)] = why
+        real_note(rejected, name, why)
+
+    monkeypatch.setattr(average_toolbox, "note_rejection", spy)
+    _no_memory_pressure(monkeypatch)
+    pool = pool or _FakePool()
+    if route.startswith("gui"):
+        monkeypatch.setattr(
+            average_toolbox.multiprocessing,
+            "cpu_count",
+            lambda: 4 if route == "gui-par" else 1,
+        )
+        monkeypatch.setattr(average_toolbox, "ThreadPoolExecutor", lambda **k: pool)
+        toolbox = AverageToolbox(work_dir=str(tmp_path), flist=names, jid=JID)
+        toolbox.setup(save_path=str(out), fields=list(fields))
+        toolbox.run()
+        assert (toolbox.status == "failed") or toolbox.rejected == noted
+        if route == "gui-par" and toolbox.status != "failed":
+            assert pool.submitted, "the parallel route did not run"
+        return toolbox.status == "finished" and out.exists(), noted
+    monkeypatch.setattr(average_toolbox, "create_pool", lambda n: pool)
+    try:
+        average_toolbox.do_average(
+            names,
+            work_dir=str(tmp_path),
+            save_path=str(out),
+            fields=list(fields),
+            n_jobs=1 if route == "serial" else 2,
+        )
+    except Exception as err:
+        noted["<job>"] = str(err)
+        return False, noted
+    if route == "pool":
+        assert pool.submitted, "the pool route did not run"
+    return out.exists(), noted
+
+
+def _inputs(tmp_path, monkeypatch, n=N8, **per_file):
+    """``n`` real inputs ``f{k}.h5``; ``per_file[k]`` overrides file k's values."""
+    monkeypatch.setattr(average_toolbox, "XF", _H5XF)
+    names = [f"f{k}.h5" for k in range(n)]
+    for k, name in enumerate(names):
+        values = {
+            "saxs_2d": np.full((2, 2), float(k + 1)),
+            "saxs_1d": np.full(3, k + 1.0),
+        }
+        values.update(per_file.get(f"f{k}", {}))
+        _write_input(tmp_path / name, **values)
+    return names
+
+
+def _out(tmp_path, key):
+    with h5py.File(tmp_path / "out.h5", "r") as f:
+        value = f[key][()]
+    return value.decode() if isinstance(value, bytes) else value
+
+
+def _assert_out(tmp_path, key, value):
+    """Every element of the output's ``key`` is ``value`` (the GUI and the
+    standalone routes store the averaged arrays with different leading axes)."""
+    out = _out(tmp_path, key)
+    np.testing.assert_allclose(out, np.full(out.shape, value))
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize(
+    "coord, value",
+    [
+        ("t_el", np.array([1e-6, 2e-6, 8e-6])),
+        ("dim", np.array([0, 2, 1])),  # dynamic_index_mapping, via the qmap
+        ("units", [b"1/nm", b"degree"]),  # map_units
+        ("bcx", 11.0),
+    ],
+)
+def test_a_file_whose_coordinate_differs_is_left_out(
+    tmp_path, monkeypatch, route, coord, value
+):
+    names = _inputs(tmp_path, monkeypatch, f3={coord: value})
+
+    published, rejected = _run(route, tmp_path, monkeypatch, names, ("saxs_2d", "g2"))
+
+    name = {"dim": "dynamic_index_mapping", "units": "map_units"}.get(coord, coord)
+    assert published
+    assert list(rejected) == ["f3.h5"]
+    assert f"coordinate {name} " in rejected["f3.h5"]
+    expected = np.mean([k + 1 for k in range(N8) if k != 3])
+    _assert_out(tmp_path, SAXS_2D, expected)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_nan_and_roundoff_in_coordinates_do_not_reject(tmp_path, monkeypatch, route):
+    t_el = np.array([1e-6, np.nan, 4e-6])
+    per_file = {f"f{k}": {"t_el": t_el * (1 + 1e-9 * k)} for k in range(N8)}
+    names = _inputs(tmp_path, monkeypatch, **per_file)
+
+    published, rejected = _run(route, tmp_path, monkeypatch, names, ("saxs_2d", "g2"))
+
+    assert published
+    assert rejected == {}
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize(
+    "g2, reason",
+    [(np.full((5, 3), 1.5), "baseline"), (np.ones((5, 0)), "has no Q bin 0")],
+    ids=["baseline", "no-q-bin"],
+)
+def test_first_file_failing_the_baseline_hands_the_template_to_the_next(
+    tmp_path, monkeypatch, route, g2, reason
+):
+    """f0 fails the baseline (or lacks the Q bin) and carries other coordinates:
+    f1 is the reference, so later files are checked against f1 and the output
+    is a copy of f1."""
+    names = _inputs(
+        tmp_path,
+        monkeypatch,
+        f0={"g2": g2, "t_el": np.array([9.0, 9.0, 9.0])},
+    )
+
+    published, rejected = _run(
+        route, tmp_path, monkeypatch, names, ("saxs_2d", "saxs_1d", "g2")
+    )
+
+    assert published
+    assert list(rejected) == ["f0.h5"] and rejected["f0.h5"].startswith(reason)
+    assert _out(tmp_path, "in/marker") == "f1.h5"
+    np.testing.assert_array_equal(_out(tmp_path, "in/t_el"), _DEFAULT_IN["t_el"])
+    accepted = [k + 1.0 for k in range(1, N8)]
+    _assert_out(tmp_path, SAXS_2D, np.mean(accepted))
+    _assert_out(tmp_path, SAXS_1D, np.mean(accepted))
+
+
+def _bad_entry(tmp_path, kind):
+    if kind == "missing-parent":
+        return "missing/../f0.h5"
+    if kind == "directory":
+        (tmp_path / "f0.h5").mkdir()
+        return "f0.h5"
+    os.mkfifo(tmp_path / "f0.h5")
+    return "f0.h5"
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "missing-parent",
+        "directory",
+        pytest.param(
+            "fifo",
+            marks=pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO"),
+        ),
+    ],
+)
+def test_bad_first_input_fails_alone_and_the_next_file_is_the_template(
+    tmp_path, monkeypatch, caplog, route, kind
+):
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    names = _inputs(tmp_path, monkeypatch)[1:]
+    os.unlink(tmp_path / "f0.h5")
+    bad = _bad_entry(tmp_path, kind)
+
+    published, rejected = _run(route, tmp_path, monkeypatch, [bad, *names])
+
+    assert published
+    assert list(rejected) == [bad]
+    assert any(
+        f"file {bad} failed processing" in r.getMessage() for r in caplog.records
+    )
+    assert _out(tmp_path, "in/marker") == "f1.h5"
+    expected = np.mean([k + 1 for k in range(1, N8)])
+    _assert_out(tmp_path, SAXS_2D, expected)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("bad", [0, 3])
+def test_non_numeric_second_field_leaves_the_file_out_whole(
+    tmp_path, monkeypatch, route, bad
+):
+    names = _inputs(
+        tmp_path,
+        monkeypatch,
+        **{f"f{bad}": {"saxs_2d": np.array([[b"a", b"b"], [b"c", b"d"]])}},
+    )
+
+    published, rejected = _run(
+        route, tmp_path, monkeypatch, names, ("saxs_1d", "saxs_2d")
+    )
+
+    accepted = [k + 1.0 for k in range(N8) if k != bad]
+    assert published
+    assert list(rejected) == [f"f{bad}.h5"]
+    assert "saxs_2d" in rejected[f"f{bad}.h5"]
+    _assert_out(tmp_path, SAXS_1D, np.mean(accepted))
+    _assert_out(tmp_path, SAXS_2D, np.mean(accepted))
+    assert _out(tmp_path, "in/marker") == ("f1.h5" if bad == 0 else "f0.h5")
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_failing_addition_on_the_second_field_leaves_the_file_out_whole(
+    tmp_path, monkeypatch, route
+):
+    big = np.full((2, 2), 1e308)
+    names = _inputs(tmp_path, monkeypatch, f2={"saxs_2d": big}, f3={"saxs_2d": big})
+
+    with np.errstate(over="raise"):
+        published, rejected = _run(
+            route, tmp_path, monkeypatch, names, ("saxs_1d", "saxs_2d")
+        )
+
+    assert published
+    assert list(rejected) == ["f3.h5"]
+    assert "saxs_2d" in rejected["f3.h5"]
+    accepted = [k + 1.0 for k in range(N8) if k != 3]
+    _assert_out(tmp_path, SAXS_1D, np.mean(accepted))
+
+
+@pytest.mark.parametrize("route", ["gui-seq", "gui-par"])
+def test_gui_boolean_inputs_still_average(tmp_path, monkeypatch, route):
+    per_file = {f"f{k}": {"saxs_2d": np.array([k % 2 == 0])} for k in range(N8)}
+    names = _inputs(tmp_path, monkeypatch, **per_file)
+
+    published, rejected = _run(route, tmp_path, monkeypatch, names)
+
+    assert published and rejected == {}
+    _assert_out(tmp_path, SAXS_2D, 0.5)
+
+
+@pytest.mark.parametrize("route", ["pool", "serial"])
+def test_standalone_complex_inputs_still_average(tmp_path, monkeypatch, route):
+    values = [2 + 4j, 4 + 2j]
+    per_file = {f"f{k}": {"saxs_2d": np.array([values[k % 2]])} for k in range(4)}
+    names = _inputs(tmp_path, monkeypatch, n=4, **per_file)
+
+    published, rejected = _run(route, tmp_path, monkeypatch, names)
+
+    assert published and rejected == {}
+    _assert_out(tmp_path, SAXS_2D, 3 + 3j)
+
+
+@pytest.mark.parametrize("route", ["gui-par", "pool"])
+def test_reference_is_first_in_input_order_when_work_finishes_in_reverse(
+    tmp_path, monkeypatch, route
+):
+    """f0 and f1 disagree on t_el: f0 (first in the list) is the reference."""
+    names = _inputs(tmp_path, monkeypatch, f1={"t_el": np.array([7.0, 8.0, 9.0])})
+    pool = _FakePool(reverse=True)
+
+    published, rejected = _run(
+        route, tmp_path, monkeypatch, names, ("saxs_2d", "g2"), pool
+    )
+
+    assert pool.ran[0] != 0  # really completed out of order
+    assert published
+    assert list(rejected) == ["f1.h5"]
+    assert _out(tmp_path, "in/marker") == "f0.h5"
+
+
+def _replace_with_another_file(path):
+    tmp = f"{path}.new"
+    _write_input(tmp, saxs_2d=np.full((2, 2), 99.0))
+    os.replace(tmp, path)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("when", ["before-acceptance", "after-acceptance", "at-copy"])
+def test_reference_replaced_during_the_job_fails_it_without_output(
+    tmp_path, monkeypatch, route, when
+):
+    names = _inputs(tmp_path, monkeypatch)
+    ref = str(tmp_path / "f0.h5")
+    real_accept = average_toolbox.accept_coords
+    real_check = average_toolbox.check_output_not_input
+    calls = {"accept": 0, "writing": False}
+
+    def accept(*args):
+        calls["accept"] += 1
+        if when == "before-acceptance" and calls["accept"] == 1:
+            _replace_with_another_file(ref)
+        why = real_accept(*args)
+        if when == "after-acceptance" and calls["accept"] == 1:
+            _replace_with_another_file(ref)
+        return why
+
+    real_write = average_toolbox._write_average
+
+    def write(*args, **kwargs):
+        calls["writing"] = True
+        return real_write(*args, **kwargs)
+
+    def check(*args):
+        real_check(*args)
+        if when == "at-copy" and calls["writing"] and calls["writing"] != "done":
+            calls["writing"] = "done"
+            _replace_with_another_file(ref)
+
+    monkeypatch.setattr(average_toolbox, "accept_coords", accept)
+    monkeypatch.setattr(average_toolbox, "_write_average", write)
+    monkeypatch.setattr(average_toolbox, "check_output_not_input", check)
+
+    published, rejected = _run(route, tmp_path, monkeypatch, names)
+
+    assert not published
+    assert not (tmp_path / "out.h5").exists()
+    assert not [n for n in os.listdir(tmp_path) if n.endswith(".tmp")]
+    if "<job>" in rejected:
+        assert "reference file changed during averaging" in rejected["<job>"]
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_file_changed_while_being_read_is_left_out(tmp_path, monkeypatch, route):
+    names = _inputs(tmp_path, monkeypatch)
+
+    class _ChangingXF(_H5XF):
+        def __init__(self, path, fields=None):
+            super().__init__(path, fields)
+            if os.path.basename(path) == "f0.h5" and not hasattr(_ChangingXF, "done"):
+                _ChangingXF.done = True
+                _replace_with_another_file(path)
+
+    monkeypatch.setattr(average_toolbox, "XF", _ChangingXF)
+
+    published, rejected = _run(route, tmp_path, monkeypatch, names)
+
+    assert published
+    assert rejected == {"f0.h5": "changed while being read"}
+    assert _out(tmp_path, "in/marker") == "f1.h5"
+
+
+# --- the template copy reads one descriptor and checks its identity ---------
+
+
+def _identity(path):
+    st = os.stat(path)
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def test_template_copy_of_a_regular_file_with_its_identity(tmp_path):
+    origin, save_path = _template(tmp_path), tmp_path / "out.h5"
+
+    assert average_toolbox._write_average(
+        str(origin), str(save_path), RESULT, template_signature=_identity(origin)
+    )
+
+    with h5py.File(save_path, "r") as f:
+        np.testing.assert_allclose(f[SAXS_2D][()], np.ones((1, 2, 2)))
+
+
+def test_template_whose_identity_changed_fails_without_output(tmp_path):
+    origin, save_path = _template(tmp_path), tmp_path / "out.h5"
+    stale = _identity(origin)
+    _replace_with_another_file(origin)
+
+    with pytest.raises(RuntimeError, match="reference file changed during averaging"):
+        average_toolbox._write_average(
+            str(origin), str(save_path), RESULT, template_signature=stale
+        )
+
+    assert sorted(os.listdir(tmp_path)) == ["origin.h5"]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO")
+def test_fifo_template_is_refused_without_blocking(tmp_path):
+    import threading
+
+    fifo, save_path = tmp_path / "origin.h5", tmp_path / "out.h5"
+    os.mkfifo(fifo)
+    errors = []
+
+    def write():
+        try:
+            average_toolbox._write_average(str(fifo), str(save_path), RESULT)
+        except Exception as err:
+            errors.append(err)
+
+    worker = threading.Thread(target=write, daemon=True)
+    worker.start()
+    worker.join(timeout=10)
+    if worker.is_alive():  # unblock the reader so the test process can exit
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+    assert not worker.is_alive(), "opening the FIFO blocked"
+    assert errors and "not a regular file" in str(errors[0])
+    assert sorted(os.listdir(tmp_path)) == ["origin.h5"]
+
+
+# --- the reader resolves each operand once: read, stamp and copy agree ------
+
+
+@pytest.mark.parametrize("route", ["gui-seq", "serial"])
+def test_symlinked_parent_operand_is_the_file_read_stamped_and_copied(
+    tmp_path, monkeypatch, clean_pool, route
+):
+    """``a/via -> b/inside``; ``a/via/../source.h5`` is ``b/source.h5`` on disk
+    (lexically it would be ``a/source.h5``). The pooled read, the identity and
+    the template copy must all be ``b/source.h5``."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    (b / "inside").mkdir(parents=True)
+    a.mkdir()
+    (a / "via").symlink_to(b / "inside", target_is_directory=True)
+    for where, value in ((a, 1.0), (b, 5.0)):
+        _write_input(where / "source.h5", saxs_2d=np.full((2, 2), value))
+        with h5py.File(where / "source.h5", "a") as f:
+            f[SAXS_2D] = np.full((1, 2, 2), value)
+
+    class _PooledXF(_H5XF):
+        def __init__(self, path, fields=None):
+            super().__init__(path, fields)
+            self.saxs_2d = get(path, ["saxs_2d"], "alias", use_pool=True)["saxs_2d"]
+
+    monkeypatch.setattr(average_toolbox, "XF", _PooledXF)
+    _H5XF.opened = []
+    names = ["via/../source.h5"]
+    _no_memory_pressure(monkeypatch)
+    out = tmp_path / "out.h5"
+    if route == "serial":
+        average_toolbox.do_average(
+            names, work_dir=str(a), save_path=str(out), fields=["saxs_2d"], n_jobs=1
+        )
+    else:
+        monkeypatch.setattr(average_toolbox.multiprocessing, "cpu_count", lambda: 1)
+        toolbox = AverageToolbox(work_dir=str(a), flist=names, jid=JID)
+        toolbox.setup(save_path=str(out), fields=["saxs_2d"])
+        toolbox.run()
+        assert toolbox.status == "finished"
+
+    assert _H5XF.opened == [os.path.join(os.path.realpath(b), "source.h5")]
+    with h5py.File(out, "r") as f:
+        assert f["in/marker"][()].decode() == "source.h5"
+        np.testing.assert_allclose(f["in/saxs_2d"][()], np.full((2, 2), 5.0))
+        np.testing.assert_allclose(f[SAXS_2D][()], np.full(f[SAXS_2D].shape, 5.0))
+
+
+# --- outstanding outcomes are bounded by a file-count window ----------------
+
+
+@pytest.mark.parametrize("route", ["gui-par", "pool"])
+def test_outstanding_files_never_exceed_the_window(tmp_path, monkeypatch, route):
+    """f0 blocks; later files admitted in the first window finish meanwhile. No
+    further file is admitted until the blocked head is consumed, and the files
+    read but not yet merged never exceed ``window_files``."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    n = 40
+    names = _inputs(tmp_path, monkeypatch, n=n)
+    release, lock = threading.Event(), threading.Lock()
+    count = {"started": 0, "done": 0, "merged": 0, "peak": 0}
+    windows = []
+
+    class _BlockingXF(_H5XF):
+        def __init__(self, path, fields=None):
+            with lock:
+                count["started"] += 1
+                count["peak"] = max(count["peak"], count["started"] - count["merged"])
+            if os.path.basename(path) == "f0.h5":
+                assert release.wait(30), "the head was never released"
+            super().__init__(path, fields)
+            with lock:
+                count["done"] += 1
+
+    real_accept = average_toolbox.accept_coords
+
+    def accept(*args):
+        with lock:
+            count["merged"] += 1
+        return real_accept(*args)
+
+    real_consume = average_toolbox._consume_in_order
+
+    def spy_consume(submit, jobs, consume, window):
+        windows.append(window)
+        return real_consume(submit, jobs, consume, window)
+
+    monkeypatch.setattr(average_toolbox, "XF", _BlockingXF)
+    monkeypatch.setattr(average_toolbox, "accept_coords", accept)
+    monkeypatch.setattr(average_toolbox, "_consume_in_order", spy_consume)
+    monkeypatch.setattr(average_toolbox, "_BATCH_FILES", 1)
+    seen = {}
+
+    def releaser():
+        # wait only for the work admitted with the head, then free the head
+        deadline = time.monotonic() + 30
+        while not windows or count["done"] < windows[0] - 1:
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.01)
+        time.sleep(0.2)  # a wrongly admitted file would start now
+        seen["started"] = count["started"]
+        release.set()
+
+    helper = threading.Thread(target=releaser, daemon=True)
+    helper.start()
+    pool = ThreadPoolExecutor(max_workers=2) if route == "pool" else None
+    if route == "pool":
+        monkeypatch.setattr(average_toolbox, "create_pool", lambda n: pool)
+    _no_memory_pressure(monkeypatch)
+    out = tmp_path / "out.h5"
+    if route == "pool":
+        average_toolbox.do_average(
+            names,
+            work_dir=str(tmp_path),
+            save_path=str(out),
+            fields=["saxs_2d"],
+            n_jobs=2,
+        )
+    else:
+        monkeypatch.setattr(average_toolbox.multiprocessing, "cpu_count", lambda: 4)
+        toolbox = AverageToolbox(work_dir=str(tmp_path), flist=names, jid=JID)
+        toolbox.setup(save_path=str(out), fields=["saxs_2d"])
+        toolbox.run()
+        assert toolbox.status == "finished"
+        assert toolbox.n_accepted == n
+    helper.join(5)
+
+    window = windows[0]
+    assert window < n  # the test admits more files than one window
+    assert seen["started"] == window  # nothing beyond the first window while blocked
+    assert count["peak"] <= window
+    assert count["merged"] == n
+    _assert_out(tmp_path, SAXS_2D, np.mean(np.arange(1, n + 1)))
+
+
+# --- a failed GUI batch is left out and the job goes on ----------------------
+
+
+def test_gui_batch_that_raises_is_left_out_and_the_job_finishes(tmp_path, monkeypatch):
+    names = _inputs(tmp_path, monkeypatch)
+    real_batch = AverageToolbox._process_batch
+
+    def batch(self, batch_indices, *args):
+        if 3 in batch_indices:
+            raise RuntimeError("worker crashed")
+        return real_batch(self, batch_indices, *args)
+
+    monkeypatch.setattr(AverageToolbox, "_process_batch", batch)
+
+    published, rejected = _run("gui-par", tmp_path, monkeypatch, names)
+
+    assert published
+    assert rejected == {"f3.h5": "batch failed"}
+    expected = np.mean([k + 1 for k in range(N8) if k != 3])
+    _assert_out(tmp_path, SAXS_2D, expected)
+
+
+# --- the reference is reset with the accumulators ---------------------------
+
+
+def test_standalone_fallback_replay_resets_the_reference(tmp_path, monkeypatch):
+    """f0 is accepted in the pool pass, a worker dies, and the replay rejects
+    f0 (its baseline changed): the template must then be f1, not f0."""
+    names = _inputs(tmp_path, monkeypatch, n=4)
+    reads = {"f0": 0}
+
+    class _SecondReadFailsXF(_H5XF):
+        def __init__(self, path, fields=None):
+            super().__init__(path, fields)
+            if os.path.basename(path) == "f0.h5":
+                reads["f0"] += 1
+                if reads["f0"] > 1:
+                    self.g2 = np.full((5, 3), 1.5)
+
+    monkeypatch.setattr(average_toolbox, "XF", _SecondReadFailsXF)
+
+    published, rejected = _run(
+        "pool", tmp_path, monkeypatch, names, pool=_FakePool(dies_at=1)
+    )
+
+    assert reads["f0"] == 2  # read by the pool pass, then by the replay
+    assert published
+    assert list(rejected) == ["f0.h5"]
+    assert _out(tmp_path, "in/marker") == "f1.h5"
+    _assert_out(tmp_path, SAXS_2D, np.mean([2.0, 3.0, 4.0]))
+
+
+@pytest.mark.parametrize("route", ["gui-seq", "gui-par"])
+def test_gui_job_starts_from_an_empty_reference(tmp_path, monkeypatch, route):
+    """A reference left on the job object (an earlier run) is not reused."""
+    names = _inputs(tmp_path, monkeypatch)
+    stale = _write_input(tmp_path / "stale.h5", t_el=np.array([9.0, 9.0, 9.0]))
+    real_init = AverageToolbox.__init__
+
+    def init(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        self._ref = {
+            "path": stale,
+            "coords": {"t_el": np.array([9.0, 9.0, 9.0])},
+            "signature": None,
+        }
+
+    monkeypatch.setattr(AverageToolbox, "__init__", init)
+
+    published, rejected = _run(route, tmp_path, monkeypatch, names, ("saxs_2d", "g2"))
+
+    assert published and rejected == {}
+    assert _out(tmp_path, "in/marker") == "f0.h5"
+
+
+# --- real XpcsFile inputs: coordinates resolve, the real process pool runs ---
+
+NEXUS = hdf_key["nexus"]
+
+
+def _nexus_input(path, t0=1e-3, saxs=1.0):
+    """A small NeXus file a real ``XpcsFile`` loads (multitau + qmap)."""
+    with h5py.File(path, "w") as f:
+        for name in ("mask", "dqmap", "sqmap"):
+            f[NEXUS[name]] = np.ones((8, 8), dtype=np.int32)
+        for name in ("dqlist", "sqlist"):
+            f[NEXUS[name]] = np.array([0.01, 0.02, 0.03])
+        for name in ("dplist", "splist"):
+            f[NEXUS[name]] = np.array([0.0])
+        for name in ("dynamic_index_mapping", "static_index_mapping"):
+            f[NEXUS[name]] = np.arange(3)
+        for name in ("dynamic_num_pts", "static_num_pts"):
+            f[NEXUS[name]] = np.array([3, 1])
+        f[NEXUS["map_names"]] = [b"q", b"phi"]
+        f[NEXUS["map_units"]] = [b"1/A", b"degree"]
+        for name, value in (
+            ("bcx", 4.0),
+            ("bcy", 4.0),
+            ("X_energy", 10.0),
+            ("pixel_size", 75e-6),
+            ("det_dist", 5.0),
+        ):
+            f[NEXUS[name]] = value
+        f[NEXUS["g2"]] = np.ones((5, 3))
+        f[NEXUS["g2_err"]] = np.full((5, 3), 0.01)
+        f[NEXUS["tau"]] = np.arange(1, 6, dtype=float)
+        for name, value in (("t0", t0), ("t1", t0), ("stride_frame", 1)):
+            f[NEXUS[name]] = value
+        f[NEXUS["avg_frame"]] = 1
+        f[NEXUS["saxs_2d"]] = np.full((1, 8, 8), saxs)
+        f[NEXUS["saxs_1d"]] = np.ones((1, 3))
+        f[NEXUS["Int_t"]] = np.ones((2, 3))
+        f[NEXUS["Iqp"]] = np.ones((2, 3))
+    return str(path)
+
+
+def test_real_xpcs_file_exposes_every_compared_coordinate(tmp_path, clean_pool):
+    from xpcsviewer.module.average_checks import coords_of
+    from xpcsviewer.xpcs_file import XpcsFile
+
+    fields = ["saxs_2d", "saxs_1d", "g2", "g2_err"]
+    xf = XpcsFile(_nexus_input(tmp_path / "f0.h5"), fields=fields)
+
+    coords = coords_of(xf, fields)
+
+    assert getattr(xf.qmap, "is_loaded", False)  # the file's qmap, not a fallback
+    assert [name for name, value in coords.items() if value is None] == []
+    np.testing.assert_allclose(coords["t_el"], 1e-3 * np.arange(1, 6))
+
+
+@pytest.mark.parametrize("route", ["gui-seq", "process-pool"])
+def test_real_files_with_another_delay_axis_are_left_out(
+    tmp_path, monkeypatch, caplog, clean_pool, route
+):
+    """Real XpcsFile reads; on ``process-pool`` the real process pool runs it."""
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    caplog.set_level(logging.INFO, logger=CHECKS_LOGGER)
+    names = [f"f{k}.h5" for k in range(4)]
+    for k, name in enumerate(names):
+        _nexus_input(tmp_path / name, t0=2e-3 if k == 2 else 1e-3, saxs=k + 1.0)
+    out = tmp_path / "out.h5"
+    fields = ["saxs_2d", "g2"]
+    if route == "process-pool":
+        average_toolbox.do_average(
+            names, work_dir=str(tmp_path), save_path=str(out), fields=fields, n_jobs=2
+        )
+        assert "Using parallel processing with 2 workers" in caplog.text
+        assert "falling back to serial" not in caplog.text
+    else:
+        _no_memory_pressure(monkeypatch)
+        monkeypatch.setattr(average_toolbox.multiprocessing, "cpu_count", lambda: 1)
+        toolbox = AverageToolbox(work_dir=str(tmp_path), flist=names, jid=JID)
+        toolbox.setup(save_path=str(out), fields=fields)
+        toolbox.run()
+        assert toolbox.status == "finished"
+        assert list(toolbox.rejected) == ["f2.h5"]
+
+    assert "average: f2.h5 left out: coordinate t_el does not match" in caplog.text
+    with h5py.File(out, "r") as f:
+        saxs = f[SAXS_2D][()]
+    np.testing.assert_allclose(saxs, np.full(saxs.shape, np.mean([1.0, 2.0, 4.0])))

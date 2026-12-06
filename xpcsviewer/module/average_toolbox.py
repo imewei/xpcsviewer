@@ -6,7 +6,8 @@ import stat
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
 from shutil import copyfileobj
@@ -31,14 +32,26 @@ from ..helper.listmodel import ListDataModel
 from ..xpcs_file import MemoryMonitor
 from ..xpcs_file import XpcsFile as XF
 from .average_checks import (
+    accept_coords,
     assert_destinations_local,
     check_baseline,
     check_output_not_input,
+    coords_of,
     fresh_file_mode,
     note_rejection,
+    resolve_entry,
 )
 
 logger = get_logger(__name__)
+
+# GUI parallel route: files per batch, capped whatever the job size
+_BATCH_FILES = 4
+# files read but not yet merged, per worker (bounds memory on long jobs)
+_WINDOW_PER_WORKER = 2
+# O_NONBLOCK (POSIX) lets a FIFO template be refused instead of blocking the open
+_TEMPLATE_FLAGS = (
+    os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+)
 
 
 class WorkerSignal(QObject):
@@ -89,12 +102,14 @@ class AverageToolbox(QtCore.QRunnable):
         self._progress = "0%"
         # axis to show the baseline;
         self.ax = None
-        # use one file as templelate
-        self.origin_path = os.path.join(self.work_dir, self.model[0])
 
         self.is_killed = threading.Event()
         self.n_accepted = 0
         self.rejected: dict[str, str] = {}  # file name -> why it was left out
+        # per input: its resolved operand, or the failed outcome when it has none
+        self._inputs: list = []
+        # the reference (first accepted) file: path, coords, signature; template
+        self._ref: dict = {}
 
     def kill(self):
         self.is_killed.set()
@@ -147,11 +162,16 @@ class AverageToolbox(QtCore.QRunnable):
         input_paths = [
             os.path.join(self.work_dir, self.model[i]) for i in range(len(self.model))
         ]
-        check_output_not_input(save_path, input_paths)
+        self._inputs = _resolve_inputs(self.model, input_paths)
+        # the names as given (their abspath and current resolution) and the
+        # operands actually read
+        guarded = [*input_paths, *(p for p in self._inputs if isinstance(p, str))]
+        check_output_not_input(save_path, guarded)
         self.stime = time.strftime("%H:%M:%S")
         self.status = "running"
         self.n_accepted = 0
         self.rejected.clear()
+        self._ref = {}
         logger.info("average job %s starts", self.jid)
         tot_num = len(self.model)
         steps = (tot_num + chunk_size - 1) // chunk_size
@@ -243,10 +263,17 @@ class AverageToolbox(QtCore.QRunnable):
         )
 
         logger.info(f"create file: {save_path}")
-        _write_average(self.origin_path, save_path, result, input_paths=input_paths)
+        _write_average(
+            self._ref["path"],
+            save_path,
+            result,
+            input_paths=guarded,
+            template_signature=self._ref.get("signature"),
+        )
 
         # Final cleanup to release memory
         del result
+        self._ref = {}  # the reference's coordinates are no longer needed
         try:
             from ..threading.cleanup_optimized import smart_gc_collect
 
@@ -312,55 +339,35 @@ class AverageToolbox(QtCore.QRunnable):
                     self._progress = f"{curr_percentage}%"
 
                 fname = self.model[m]
-                why = None
-                try:
-                    xf = XF(os.path.join(self.work_dir, fname), fields=fields)
-                    flag, val, why = validate_g2_baseline(xf.g2, avg_qindex)
+                outcome = self._inputs[m]
+                if not isinstance(outcome, _FileOutcome):
+                    outcome = _read_input(
+                        fname, outcome, fields, validate_g2_baseline, avg_qindex
+                    )
+                val = outcome.baseline
+                if outcome.status != "failed":
                     self.baseline[self.ptr] = val
                     self.ptr += 1
-                except Exception as e:
-                    logger.exception(f"file {fname} failed processing: {e}")
-                    flag, val = False, 0
-
-                if why is not None:
-                    if why.startswith("baseline"):
-                        blmin, blmax = baseline_window
-                        logger.warning(
-                            f"file {fname} skipped: g2 baseline {val:.4f} "
-                            f"is outside [{blmin}, {blmax}]"
-                        )
-                    note_rejection(self.rejected, fname, why)
-
-                if flag:
-                    # Gather this file's fields, then include all-or-nothing so
-                    # mask[m] reflects whether EVERY field was summed (consistent
-                    # per-key normalization).
-                    file_data = {}
-                    for key in fields:
-                        if key != "saxs_1d":
-                            file_data[key] = getattr(xf, key)
-                        else:
-                            file_data[key] = getattr(xf, "saxs_1d")["data_raw"]
-                    shapes_ok = all(
-                        result[key] is None or result[key].shape == file_data[key].shape
-                        for key in fields
+                if outcome.status == "rejected" and outcome.reason.startswith(
+                    "baseline"
+                ):
+                    blmin, blmax = baseline_window
+                    logger.warning(
+                        f"file {fname} skipped: g2 baseline {val:.4f} "
+                        f"is outside [{blmin}, {blmax}]"
                     )
-                    if shapes_ok:
-                        for key in fields:
-                            if result[key] is None:
-                                # float64 so an integer-typed first file
-                                # cannot truncate or reject later additions
-                                result[key] = np.array(file_data[key], dtype=np.float64)
-                            else:
-                                result[key] += file_data[key]
-                        mask[m] = 1
-                    else:
-                        logger.info(f"data shape does not match, skipping {fname}")
-
-                # Clear the XpcsFile to release memory immediately
-                if "xf" in locals():
-                    xf.clear_cache()
-                    del xf
+                if _merge_outcome(
+                    result,
+                    self._ref,
+                    fields,
+                    fname,
+                    self._inputs[m],
+                    outcome,
+                    self.rejected,
+                    _float64_copy,
+                ):
+                    mask[m] = 1
+                del outcome
 
                 # Periodic memory cleanup every 10 files (gen0 only for speed)
                 if m % 10 == 0:
@@ -395,149 +402,101 @@ class AverageToolbox(QtCore.QRunnable):
     def _process_files_parallel(
         self, tot_num, fields, validate_g2_baseline, avg_qindex, result, mask, t0
     ):
-        """Parallel file processing using ThreadPoolExecutor"""
-        # Create batches for processing
-        batch_size = max(1, tot_num // (multiprocessing.cpu_count() * 2))
-        batches = []
-        for i in range(0, tot_num, batch_size):
-            end = min(i + batch_size, tot_num)
-            batches.append(list(range(i, end)))
+        """Parallel file processing using ThreadPoolExecutor.
 
-        completed_files = 0
-        prev_percentage = 0
-
-        # Process files in batches
+        Workers read; the calling thread merges in input order (so the first
+        accepted file in the list, not thread timing, is the reference). At most
+        ``window`` files are read but not yet merged.
+        """
+        # capped, so a long job does not grow its batches (and the window)
+        batch_size = max(
+            1, min(_BATCH_FILES, tot_num // (multiprocessing.cpu_count() * 2))
+        )
+        batches = [
+            list(range(i, min(i + batch_size, tot_num)))
+            for i in range(0, tot_num, batch_size)
+        ]
         # Cap at 4 workers: h5py holds the GIL during reads so extra threads
         # add context-switch overhead rather than I/O concurrency.
-        with ThreadPoolExecutor(max_workers=min(len(batches), 4)) as executor:
-            # Submit batch jobs
-            future_to_batch = {}
-            for batch_indices in batches:
-                if self.is_killed.is_set():
-                    return
-                future = executor.submit(
+        n_workers = min(len(batches), 4)
+        window = _WINDOW_PER_WORKER * n_workers * batch_size
+        progress = {"files": 0, "percent": 0}
+
+        def consume(batch_indices, future):
+            try:
+                outcomes = future.result()
+            except Exception as e:
+                logger.error(f"Batch processing failed: {e}")
+                outcomes = None
+            if self.is_killed.is_set():
+                logger.info("the averaging instance has been killed.")
+                self._progress = "killed"
+                self.status = "killed"
+                return False
+            if outcomes is None:
+                # mark the files invalid at their own index; the job goes on
+                for m in batch_indices:
+                    self.baseline[m] = 0
+                    note_rejection(self.rejected, self.model[m], "batch failed")
+                    self.signals.values.emit((self.jid, 0))
+            else:
+                for m, outcome in zip(batch_indices, outcomes, strict=True):
+                    self.baseline[m] = outcome.baseline
+                    if _merge_outcome(
+                        result,
+                        self._ref,
+                        fields,
+                        self.model[m],
+                        self._inputs[m],
+                        outcome,
+                        self.rejected,
+                        _float64_copy,
+                    ):
+                        mask[m] = 1
+                    self.signals.values.emit((self.jid, outcome.baseline))
+            del outcomes
+
+            progress["files"] += len(batch_indices)
+            curr_percentage = int(progress["files"] * 100 / tot_num)
+            if curr_percentage >= progress["percent"]:
+                progress["percent"] = curr_percentage
+                dt = (time.perf_counter() - t0) / progress["files"]
+                self.eta = dt * (tot_num - progress["files"])
+                self._progress = f"{curr_percentage}%"
+            return True
+
+        with ThreadPoolExecutor(max_workers=n_workers) as executor:
+            _consume_in_order(
+                lambda batch_indices: executor.submit(
                     self._process_batch,
                     batch_indices,
                     fields,
                     validate_g2_baseline,
                     avg_qindex,
-                )
-                future_to_batch[future] = batch_indices
-
-            # Merge in submission (file) order so the first file in the list,
-            # not thread timing, sets the accepted shape, as in sequential.
-            for future in future_to_batch:
-                if self.is_killed.is_set():
-                    logger.info("the averaging instance has been killed.")
-                    self._progress = "killed"
-                    self.status = "killed"
-                    return
-
-                batch_indices = future_to_batch[future]
-                try:
-                    batch_results, batch_baselines, batch_reasons = future.result()
-
-                    # Merge batch results into main result
-                    for m, (file_result, baseline_val, why) in zip(
-                        batch_indices,
-                        zip(
-                            batch_results, batch_baselines, batch_reasons, strict=False
-                        ),
-                        strict=False,
-                    ):
-                        self.baseline[m] = baseline_val
-                        if why is not None:
-                            note_rejection(self.rejected, self.model[m], why)
-
-                        # All-or-nothing, as in the sequential path, so mask[m]
-                        # means every field of file m was summed.
-                        if file_result is not None:
-                            if all(
-                                result[key] is None
-                                or result[key].shape == file_result[key].shape
-                                for key in fields
-                            ):
-                                for key in fields:
-                                    if result[key] is None:
-                                        result[key] = np.array(
-                                            file_result[key], dtype=np.float64
-                                        )
-                                    else:
-                                        result[key] += file_result[key]
-                                # counted only after every field was summed
-                                mask[m] = 1
-                            else:
-                                logger.info(
-                                    "data shape does not match, skipping %s",
-                                    self.model[m],
-                                )
-
-                        self.signals.values.emit((self.jid, baseline_val))
-
-                    completed_files += len(batch_indices)
-                    curr_percentage = int(completed_files * 100 / tot_num)
-
-                    if curr_percentage >= prev_percentage:
-                        prev_percentage = curr_percentage
-                        dt = (time.perf_counter() - t0) / completed_files
-                        eta = dt * (tot_num - completed_files)
-                        self.eta = eta
-                        self._progress = f"{curr_percentage}%"
-
-                except Exception as e:
-                    logger.error(f"Batch processing failed: {e}")
-                    # Handle batch failure - mark files as invalid at their
-                    # original index so ordering matches the successful path.
-                    for _m in batch_indices:
-                        self.baseline[_m] = 0
-                        self.signals.values.emit((self.jid, 0))
+                ),
+                ((batch, len(batch)) for batch in batches),
+                consume,
+                window,
+            )
 
         # Set ptr to tot_num after all batches complete so update_plot slices
         # self.baseline[:self.ptr] correctly regardless of completion order.
         self.ptr = tot_num
 
     def _process_batch(self, batch_indices, fields, validate_g2_baseline, avg_qindex):
-        """Process a batch of files"""
-        batch_results = []
-        batch_baselines = []
-        batch_reasons = []  # why a file was rejected, decided on the merge thread
-
+        """Read a batch of files: one ``_FileOutcome`` per index, in order."""
+        outcomes = []
         for m in batch_indices:
-            # DEFECT 1: check kill flag once per file so long batches can be
-            # interrupted without waiting for the entire batch to finish.
+            # check the kill flag once per file so a long batch can be interrupted
             if self.is_killed.is_set():
-                return None, [], []
-
-            fname = self.model[m]
-            try:
-                xf = XF(os.path.join(self.work_dir, fname), fields=fields)
-                flag, val, why = validate_g2_baseline(xf.g2, avg_qindex)
-
-                file_result = None
-                if flag:
-                    file_result = {}
-                    for key in fields:
-                        if key != "saxs_1d":
-                            file_result[key] = getattr(xf, key)
-                        else:
-                            file_result[key] = getattr(xf, "saxs_1d")["data_raw"]
-
-                # DEFECT 4: release XpcsFile memory immediately, mirroring the
-                # sequential path cleanup at lines 338-341.
-                xf.clear_cache()
-                del xf
-                # appended together so the three lists stay aligned on a failure
-                batch_results.append(file_result)
-                batch_baselines.append(val)
-                batch_reasons.append(why)
-
-            except Exception as e:
-                logger.error(f"file {fname} is damaged or failed to load, skip: {e}")
-                batch_results.append(None)
-                batch_baselines.append(0)
-                batch_reasons.append(None)
-
-        return batch_results, batch_baselines, batch_reasons
+                break
+            outcome = self._inputs[m]
+            if not isinstance(outcome, _FileOutcome):
+                outcome = _read_input(
+                    self.model[m], outcome, fields, validate_g2_baseline, avg_qindex
+                )
+            outcomes.append(outcome)
+        return outcomes
 
     def initialize_plot(self, hdl):
         hdl.clear()
@@ -594,7 +553,13 @@ class AverageToolbox(QtCore.QRunnable):
 
 
 def _write_average(
-    template_path, save_path, result, input_paths=(), publish_gate=None
+    template_path,
+    save_path,
+    result,
+    input_paths=(),
+    publish_gate=None,
+    *,
+    template_signature=None,
 ) -> bool:
     """Write the averaged result to ``save_path``, or leave ``save_path`` untouched.
 
@@ -610,6 +575,12 @@ def _write_average(
     ``publish_gate(publish)``, when given, decides whether ``publish`` runs and
     returns ``False`` to refuse it. Returns ``True`` once the output is published,
     ``False`` when the gate refused (the staged file is removed).
+
+    The template is opened once and must be a regular file. With
+    ``template_signature`` (``(st_dev, st_ino, st_size, st_mtime_ns)`` recorded
+    when the reference was read), the open descriptor must still match it before
+    and after the copy, else the write fails: the template would not be the
+    file whose coordinates were accepted.
     """
     check_output_not_input(save_path, input_paths)
     tmp_path = f"{save_path}.{uuid.uuid4().hex}.tmp"
@@ -624,10 +595,13 @@ def _write_average(
         os.replace(tmp_path, save_path)
 
     try:
-        # O_EXCL at 0600 before the first byte: the copy is never readable by others
-        fd = os.open(tmp_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "wb") as dst, open(template_path, "rb") as src:
-            copyfileobj(src, dst, 1 << 20)
+        with os.fdopen(os.open(template_path, _TEMPLATE_FLAGS), "rb") as src:
+            _check_template(src.fileno(), template_path, template_signature)
+            # O_EXCL at 0600 before the first byte: never readable by others
+            fd = os.open(tmp_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "wb") as dst:
+                copyfileobj(src, dst, 1 << 20)
+            _check_template(src.fileno(), template_path, template_signature)
         assert_destinations_local(tmp_path, [hdf_key["nexus"][k] for k in result])
         put(tmp_path, result, ftype="nexus", mode="alias")
         if publish_gate is None:
@@ -650,12 +624,26 @@ def _write_average(
     return True
 
 
+def _identity(st) -> tuple:
+    """What identifies one version of a file: device, inode, size, mtime."""
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _check_template(fd, template_path, signature) -> None:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"template {template_path} is not a regular file")
+    if signature is not None and _identity(st) != tuple(signature):
+        raise RuntimeError(f"reference file changed during averaging: {template_path}")
+
+
 @dataclass(frozen=True)
 class _FileOutcome:
-    """One file's result from ``_process_file_for_average`` (picklable).
+    """One file's read result (picklable: it crosses the process pool).
 
-    ``status`` is ``"accepted"`` (``data`` holds the fields to sum),
-    ``"rejected"`` or ``"failed"`` (``reason`` says why).
+    ``status`` is ``"accepted"`` (``data`` holds the fields to sum, ``coords``
+    the coordinates they depend on, ``signature`` the file's identity while it
+    was read), ``"rejected"`` or ``"failed"`` (``reason`` says why).
     """
 
     status: str
@@ -663,38 +651,170 @@ class _FileOutcome:
     scale: float = 1.0
     data: dict | None = None
     reason: str | None = None
+    coords: dict | None = None
+    signature: tuple | None = None
+
+
+def _resolve_inputs(names, paths) -> list:
+    """Each input's operand (``resolve_entry``), or its ``failed`` outcome.
+
+    A name that cannot be resolved fails alone; the job goes on without it.
+    """
+    inputs: list = []
+    for name, path in zip(names, paths, strict=True):
+        try:
+            inputs.append(resolve_entry(path))
+        except OSError as e:
+            logger.error(f"file {name} failed processing: {e}")
+            inputs.append(_FileOutcome("failed", 0.0, reason=f"cannot resolve: {e}"))
+    return inputs
+
+
+def _read_input(name, operand, fields, check, avg_qindex, standalone=False):
+    """Read one input into a ``_FileOutcome``; never raises.
+
+    ``operand`` must be a regular file (a FIFO would block the HDF5 open). Its
+    identity is taken before and after the read; a file that changed meanwhile
+    is rejected. ``standalone`` weights ``saxs_1d`` by the file's absolute
+    cross-section scale and keeps the XpcsFile cache (the module-level route).
+    """
+    try:
+        st = os.stat(operand)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"{operand} is not a regular file")
+        xf = XF(operand, fields=fields)
+        flag, val, why = check(xf.g2, avg_qindex)
+        if flag:
+            data = {}
+            for key in fields:
+                if key != "saxs_1d":
+                    data[key] = getattr(xf, key)
+                else:
+                    data[key] = getattr(xf, "saxs_1d")["data_raw"]
+            scale = 1.0
+            if standalone and "saxs_1d" in fields:
+                if xf.abs_cross_section_scale is not None:
+                    scale = xf.abs_cross_section_scale
+                data["saxs_1d"] = data["saxs_1d"] * scale
+            outcome = _FileOutcome(
+                "accepted",
+                val,
+                scale,
+                data,
+                coords=coords_of(xf, fields),
+                signature=_identity(st),
+            )
+        else:
+            outcome = _FileOutcome("rejected", val, reason=why)
+        if not standalone:
+            xf.clear_cache()  # release the XpcsFile's memory right away
+        del xf
+        if _identity(os.stat(operand)) != _identity(st):
+            return _FileOutcome("rejected", val, reason="changed while being read")
+        return outcome
+    except Exception as e:
+        logger.exception(f"file {name} failed processing: {e}")
+        return _FileOutcome("failed", 0.0, reason=str(e))
+
+
+def _float64_copy(data):
+    # GUI routes: float64, so an integer first file cannot truncate later sums
+    return np.array(data, dtype=np.float64)
+
+
+def _owned_copy(data):
+    # standalone: owned (never aliases an input) and in the first file's dtype
+    return np.array(data, copy=True)
+
+
+def _candidates(result, fields, data, first):
+    """Every field's completed sum, on copies: ``(None, sums)`` or ``(why, None)``.
+
+    The live accumulators in ``result`` are not touched. Non-numeric data and
+    shape mismatches are refused before anything is added.
+    """
+    key = None
+    try:
+        values = {key: np.asarray(data[key]) for key in fields}
+        for key, value in values.items():
+            if value.dtype.kind not in "biufc":
+                return f"{key} is not numeric ({value.dtype})", None
+        for key, value in values.items():
+            acc = result[key]
+            if acc is not None and acc.shape != value.shape:
+                return f"{key} shape {value.shape} does not match {acc.shape}", None
+        sums = {}
+        for key, value in values.items():
+            if result[key] is None:
+                sums[key] = first(value)
+            else:
+                sums[key] = result[key].copy()
+                sums[key] += value  # the same in-place addition as before
+        return None, sums
+    except Exception as e:
+        return f"{key} could not be added: {e}", None
+
+
+def _merge_outcome(result, ref, fields, name, operand, outcome, rejected, first):
+    """Fold one file into ``result`` all-or-nothing; ``True`` when it was accepted.
+
+    Candidate sums are prepared on copies, then the coordinates are checked
+    against the reference (the first accepted file sets it); only when every
+    check passed are the sums swapped in. Otherwise ``result`` and ``ref`` are
+    unchanged and the reason is recorded in ``rejected``.
+    """
+    why = outcome.reason or outcome.status
+    if outcome.status == "accepted":
+        why, sums = _candidates(result, fields, outcome.data, first)
+        if why is None:
+            why = accept_coords(ref, operand, outcome.coords)
+        if why is None:
+            ref.setdefault("signature", outcome.signature)
+            result.update(sums)
+            return True
+    note_rejection(rejected, name, why)
+    return False
+
+
+def _consume_in_order(submit, jobs, consume, window):
+    """Run ``jobs`` and hand each future to ``consume`` in input order.
+
+    ``jobs`` yields ``(job, n_files)``; ``submit(job)`` returns a future;
+    ``consume(job, future)`` returns ``False`` to stop. At most ``window`` files
+    are submitted but not yet consumed: a job is admitted only after the head
+    was consumed, never on completion, so finished results cannot pile up.
+    """
+    pending: deque = deque()
+    in_flight = 0
+    for job, n_files in jobs:
+        while pending and in_flight + n_files > window:
+            in_flight -= pending[0][2]
+            head_job, head, _ = pending.popleft()
+            if not consume(head_job, head):
+                return
+            del head
+        pending.append((job, submit(job), n_files))
+        in_flight += n_files
+    while pending:
+        head_job, head, _ = pending.popleft()
+        if not consume(head_job, head):
+            return
+        del head
+
+
+def _done(outcome) -> Future:
+    future: Future = Future()
+    future.set_result(outcome)
+    return future
 
 
 def _process_file_for_average(args):
-    """Helper function for parallel file processing in do_average"""
-    fname, work_dir, fields, avg_window, avg_qindex, avg_blmin, avg_blmax = args
-
-    try:
-        xf = XF(os.path.join(work_dir, fname), fields=fields)
-        flag, val, why = check_baseline(
-            xf.g2, avg_qindex, avg_window, avg_blmin, avg_blmax
-        )
-
-        if flag:
-            result = {}
-            for key in fields:
-                if key != "saxs_1d":
-                    result[key] = getattr(xf, key)
-                else:
-                    data = getattr(xf, "saxs_1d")["data_raw"]
-                    scale = xf.abs_cross_section_scale
-                    if scale is None:
-                        scale = 1.0
-                    result[key] = data * scale
-
-            scale = xf.abs_cross_section_scale if "saxs_1d" in fields else 1.0
-            return _FileOutcome(
-                "accepted", val, scale if scale is not None else 1.0, result
-            )
-        return _FileOutcome("rejected", val, reason=why)
-    except Exception as ec:
-        logger.error(f"file {fname} is damaged, skip: {ec!s}")
-        return _FileOutcome("failed", 0.0, reason=str(ec))
+    """Read one file for the module-level ``do_average`` (runs in the pool)."""
+    fname, operand, fields, avg_window, avg_qindex, avg_blmin, avg_blmax = args
+    check = partial(
+        check_baseline, avg_window=avg_window, avg_blmin=avg_blmin, avg_blmax=avg_blmax
+    )
+    return _read_input(fname, operand, fields, check, avg_qindex, standalone=True)
 
 
 def do_average(
@@ -741,7 +861,10 @@ def do_average(
     if save_path is None and tot_num:
         save_path = "AVG" + os.path.basename(flist[0])
     input_paths = [os.path.join(work_dir, name) for name in flist]
-    check_output_not_input(save_path, input_paths)
+    inputs = _resolve_inputs(flist, input_paths)
+    # the names as given (their abspath and current resolution) and the operands
+    guarded = [*input_paths, *(p for p in inputs if isinstance(p, str))]
+    check_output_not_input(save_path, guarded)
 
     # Monitor memory before starting
     initial_memory_mb, _ = MemoryMonitor.get_memory_usage()
@@ -752,7 +875,9 @@ def do_average(
     abs_cs_scale_tot = 0.0
     baseline = np.zeros(tot_num, dtype=np.float32)
     mask = np.zeros(tot_num, dtype=np.int64)
+    # no job object here: what note_rejection records is only read via the log
     rejected: dict[str, str] = {}
+    ref: dict = {}  # the reference (first accepted) file, the output's template
 
     result = {}
     for key in fields:
@@ -761,33 +886,28 @@ def do_average(
     def merge(m, outcome):
         nonlocal abs_cs_scale_tot
         baseline[m] = outcome.baseline
-        if outcome.status == "rejected":
-            note_rejection(rejected, flist[m], outcome.reason)
-        if outcome.status != "accepted":
-            return
-        file_result = outcome.data
-        # All-or-nothing: include this file only if every field is
-        # shape-compatible, so per-key normalization stays consistent.
-        shapes_ok = all(
-            result[key] is None or result[key].shape == file_result[key].shape
-            for key in fields
-        )
-        if not shapes_ok:
-            logger.info(f"data shape does not match, skipping {flist[m]}")
-            return
-        mask[m] = 1
-        for key in fields:
-            data = file_result[key]
-            if key == "saxs_1d":
+        if _merge_outcome(
+            result, ref, fields, flist[m], inputs[m], outcome, rejected, _owned_copy
+        ):
+            mask[m] = 1
+            if "saxs_1d" in fields:
                 abs_cs_scale_tot += outcome.scale
-            if result[key] is None:
-                # owned, dtype-preserving copy: `+=` must not write into an input
-                result[key] = np.array(data, copy=True)
-            else:
-                result[key] += data
 
-    def args_for(fname):
-        return (fname, work_dir, fields, avg_window, avg_qindex, avg_blmin, avg_blmax)
+    def args_for(m):
+        return (
+            flist[m],
+            inputs[m],
+            fields,
+            avg_window,
+            avg_qindex,
+            avg_blmin,
+            avg_blmax,
+        )
+
+    def read(m):
+        if isinstance(inputs[m], _FileOutcome):
+            return inputs[m]
+        return _process_file_for_average(args_for(m))
 
     # Determine number of workers
     if n_jobs is None:
@@ -798,18 +918,27 @@ def do_average(
         logger.info(f"Using parallel processing with {n_jobs} workers")
 
         try:
-            with create_pool(n_jobs) as executor:
-                results_parallel = list(
-                    tqdm(
-                        executor.map(_process_file_for_average, map(args_for, flist)),
-                        total=tot_num,
-                        desc="Processing files",
-                    )
-                )
+            with (
+                create_pool(n_jobs) as executor,
+                tqdm(total=tot_num, desc="Processing files") as bar,
+            ):
 
-            # Process results from parallel execution
-            for m, outcome in enumerate(results_parallel):
-                merge(m, outcome)
+                def submit(m):
+                    if isinstance(inputs[m], _FileOutcome):
+                        return _done(inputs[m])
+                    return executor.submit(_process_file_for_average, args_for(m))
+
+                def consume(m, future):
+                    merge(m, future.result())
+                    bar.update(1)
+                    return True
+
+                _consume_in_order(
+                    submit,
+                    ((m, 1) for m in range(tot_num)),
+                    consume,
+                    _WINDOW_PER_WORKER * n_jobs,
+                )
 
         except Exception as e:
             logger.warning(f"Parallel processing failed, falling back to serial: {e}")
@@ -819,13 +948,14 @@ def do_average(
             baseline[:] = 0
             abs_cs_scale_tot = 0.0
             rejected.clear()
+            ref.clear()
             for m in trange(tot_num):
-                merge(m, _process_file_for_average(args_for(flist[m])))
+                merge(m, read(m))
     else:
         # Sequential processing for small datasets
         logger.info("Using sequential processing")
         for m in trange(tot_num):
-            merge(m, _process_file_for_average(args_for(flist[m])))
+            merge(m, read(m))
 
     if np.sum(mask) == 0:
         logger.info("no dataset is valid; check the baseline criteria.")
@@ -854,9 +984,14 @@ def do_average(
         f"(final: {final_memory_mb:.1f}MB)"
     )
 
-    original_file = os.path.join(work_dir, flist[0])
     logger.info(f"create file: {save_path}")
-    _write_average(original_file, save_path, result, input_paths=input_paths)
+    _write_average(
+        ref["path"],
+        save_path,
+        result,
+        input_paths=guarded,
+        template_signature=ref.get("signature"),
+    )
 
     # Final cleanup
     result.clear()  # release the averaged arrays (merge still refers to the dict)

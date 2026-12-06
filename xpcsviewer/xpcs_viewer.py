@@ -3340,6 +3340,12 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 self.statusbar.showMessage(
                     "Averaging finished: no valid dataset; no output written", 8000
                 )
+            elif worker.status == "finished" and worker.rejected:
+                self.statusbar.showMessage(
+                    f"Averaging finished: {worker.n_accepted} of "
+                    f"{len(worker.model)} files used; see the log",
+                    8000,
+                )
 
     def start_avg_job(self):
         if self.vk is None:

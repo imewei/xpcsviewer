@@ -41,7 +41,8 @@ def test_integer_first_file_does_not_truncate_or_inflate_count(
         flist=[f"f{i}_0001.h5" for i in range(N_FILES)],
         jid=1,
     )
-    h5py.File(tmp_path / "f0_0001.h5", "w").close()  # the metadata template
+    for name in toolbox.model:  # real inputs; the first is the metadata template
+        h5py.File(tmp_path / name, "w").close()
     toolbox.do_average(save_path=str(tmp_path / "out.h5"), fields=["saxs_1d"])
 
     assert toolbox.status == "finished"

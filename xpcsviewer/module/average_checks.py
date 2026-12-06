@@ -133,3 +133,119 @@ def _check_key(f: h5py.File, staged_path: str, key: str, names: list[str]) -> No
                 f"destination {key} resolves outside the staged file at {name!r}"
             )
         node = obj
+
+
+# Coordinates each averaged field depends on (fix 4). A later file must match the
+# reference file on every one of them.
+#   g2, g2_err      dynamic: delays, Q/phi lists, index mapping, layout, axis
+#                   names and units
+#   G2, IP, IF      dynamic + detector (unnormalised per-pixel sums)
+#   saxs_1d         static: Q/phi lists, index mapping, layout, names and units
+#   saxs_2d         detector geometry and pixel maps
+#   anything else   all of them
+_DYNAMIC = (
+    "t_el",
+    "dqlist",
+    "dplist",
+    "dynamic_index_mapping",
+    "dynamic_num_pts",
+    "map_names",
+    "map_units",
+)
+_STATIC = (
+    "sqlist",
+    "splist",
+    "static_index_mapping",
+    "static_num_pts",
+    "map_names",
+    "map_units",
+)
+_DETECTOR = (
+    "bcx",
+    "bcy",
+    "det_dist",
+    "pixel_size",
+    "X_energy",
+    "mask",
+    "dqmap",
+    "sqmap",
+)
+_FIELD_COORDS = {
+    "g2": _DYNAMIC,
+    "g2_err": _DYNAMIC,
+    "G2": _DYNAMIC + _DETECTOR,
+    "IP": _DYNAMIC + _DETECTOR,
+    "IF": _DYNAMIC + _DETECTOR,
+    "saxs_1d": _STATIC,
+    "saxs_2d": _DETECTOR,
+}
+# identities (index mappings, pixel maps, counts, names, units) compare exactly;
+# continuous values (delays, Q, angles, geometry) within a relative tolerance
+_EXACT = frozenset(
+    {
+        "dynamic_index_mapping",
+        "static_index_mapping",
+        "dynamic_num_pts",
+        "static_num_pts",
+        "map_names",
+        "map_units",
+        "mask",
+        "dqmap",
+        "sqmap",
+    }
+)
+_RTOL = 1e-6
+
+
+def coords_of(xf, fields) -> dict:
+    """Every coordinate the ``fields`` depend on, read from ``xf`` or ``xf.qmap``.
+
+    ``dynamic_index_mapping`` and ``static_index_mapping`` exist only on the
+    qmap (``XpcsFile.__getattr__`` does not forward them). A name that resolves
+    nowhere is ``None``.
+    """
+    names: list[str] = []
+    for field in fields:
+        names += _FIELD_COORDS.get(field, _DYNAMIC + _STATIC + _DETECTOR)
+    coords = {}
+    for name in dict.fromkeys(names):
+        value = getattr(xf, name, None)
+        if value is None:
+            value = getattr(getattr(xf, "qmap", None), name, None)
+        coords[name] = value
+    return coords
+
+
+def same_coord(name: str, a, b) -> bool:
+    """True when coordinate ``name`` has the same value in both files.
+
+    Shapes are compared first (never broadcast). Floats compare with
+    ``rtol=1e-6, atol=0`` and ``NaN`` equal to ``NaN``; identities, integers,
+    names and units compare exactly. A value present in only one file differs.
+    """
+    if a is None or b is None:
+        return a is None and b is None
+    a, b = np.asarray(a), np.asarray(b)
+    if a.shape != b.shape:
+        return False
+    if name not in _EXACT and a.dtype.kind in "fc" and b.dtype.kind in "fc":
+        return bool(np.allclose(a, b, rtol=_RTOL, atol=0, equal_nan=True))
+    return bool(np.array_equal(a, b))
+
+
+def accept_coords(ref: dict, path: str, coords: dict) -> str | None:
+    """Accept ``coords`` against the reference, or say which coordinate differs.
+
+    The first call fills ``ref`` with ``path`` and ``coords`` (that file becomes
+    the reference) and accepts. Later calls return ``None`` when every
+    coordinate matches, else a reason naming the first mismatching one.
+    """
+    coords = coords or {}
+    if not ref:
+        ref.update(path=path, coords=coords)
+        return None
+    ref_coords = ref["coords"]
+    for name in dict.fromkeys([*ref_coords, *coords]):
+        if not same_coord(name, ref_coords.get(name), coords.get(name)):
+            return f"coordinate {name} does not match the reference {ref['path']}"
+    return None

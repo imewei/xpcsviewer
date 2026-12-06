@@ -10,12 +10,15 @@ import pytest
 from xpcsviewer.fileIO.aps_8idi import key as hdf_key
 from xpcsviewer.module import average_toolbox
 from xpcsviewer.module.average_checks import (
+    accept_coords,
     assert_destinations_local,
     check_baseline,
     check_output_not_input,
+    coords_of,
     fresh_file_mode,
     note_rejection,
     resolve_entry,
+    same_coord,
 )
 
 SAXS_2D = hdf_key["nexus"]["saxs_2d"]
@@ -299,3 +302,194 @@ def test_note_rejection_records_and_logs(caplog):
             "average: a.h5 left out: has no Q bin 2 (the file has 1 Q bins)",
         )
     ]
+
+
+# ---------------------------------------------------------------------------
+# Coordinates: a later file must match the reference on every coordinate.
+# ---------------------------------------------------------------------------
+
+_DYN = {
+    "t_el": np.array([1e-6, 2e-6, 4e-6]),
+    "dqlist": np.array([0.001, 0.002, np.nan]),
+    "dplist": np.array([0.0, 90.0]),
+    "dynamic_index_mapping": np.array([0, 1, 2]),
+    "dynamic_num_pts": np.array([3, 1]),
+    "map_names": ["q", "phi"],
+    "map_units": ["1/A", "degree"],
+}
+
+
+class _XF:
+    """Attribute-faithful XpcsFile stand-in: unknown names raise AttributeError.
+
+    ``dynamic_index_mapping`` and ``static_index_mapping`` live only on ``qmap``,
+    as on a real ``XpcsFile`` (they are not in ``XpcsFile._QMAP_KEYS``).
+    """
+
+    _ON_QMAP = ("dynamic_index_mapping", "static_index_mapping")
+
+    def __init__(self, qmap=None, **values):
+        self.qmap = qmap
+        for name, value in values.items():
+            if name in self._ON_QMAP:
+                setattr(self.qmap, name, value)
+            else:
+                setattr(self, name, value)
+
+    def __getattr__(self, name):
+        raise AttributeError(name)
+
+
+def _dyn(**changes):
+    coords = {
+        name: np.array(v) if name != "map_names" else v for name, v in _DYN.items()
+    }
+    coords.update(changes)
+    return coords
+
+
+def test_identical_coordinates_are_accepted():
+    ref = {}
+    assert accept_coords(ref, "a.h5", _dyn()) is None
+    assert ref["path"] == "a.h5"
+    assert accept_coords(ref, "b.h5", _dyn()) is None
+
+
+def test_nan_in_the_same_positions_and_roundoff_are_accepted():
+    ref = {}
+    accept_coords(ref, "a.h5", _dyn())
+    later = _dyn(
+        t_el=_DYN["t_el"] * (1 + 1e-9), dqlist=np.array([0.001, 0.002, np.nan])
+    )
+    assert accept_coords(ref, "b.h5", later) is None
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("t_el", np.array([1e-6, 2e-6, 8e-6])),
+        ("dqlist", np.array([0.001, 0.003, np.nan])),
+        ("dqlist", np.array([0.001, 0.002, 0.003])),  # NaN only in one file
+        ("map_units", ["1/nm", "degree"]),
+        ("dynamic_index_mapping", np.array([0, 2, 1])),
+        ("t_el", np.array([1e-6, 2e-6])),  # another length: never broadcast
+        ("t_el", None),  # resolves in only one file
+    ],
+)
+def test_a_differing_coordinate_is_rejected_by_name(name, value):
+    ref = {}
+    accept_coords(ref, "a.h5", _dyn())
+
+    why = accept_coords(ref, "b.h5", _dyn(**{name: value}))
+
+    assert why is not None and name in why
+    assert ref["path"] == "a.h5"  # the reference is unchanged
+
+
+def test_relative_difference_above_the_tolerance_is_rejected():
+    assert not same_coord("t_el", np.array([1.0]), np.array([1.0 + 1e-5]))
+    assert same_coord("t_el", np.array([1.0]), np.array([1.0 + 1e-9]))
+
+
+def test_index_mappings_compare_exactly():
+    assert not same_coord("dqmap", np.array([1.0, 2.0]), np.array([1.0, 2.0 + 1e-9]))
+
+
+def test_shapes_are_compared_before_values():
+    assert not same_coord("bcx", np.array([1.0]), np.array([1.0, 1.0]))
+    assert not same_coord("mask", np.ones((2, 2)), np.ones((1, 2, 2)))
+
+
+def test_a_coordinate_absent_from_both_files_matches():
+    assert same_coord("t_el", None, None)
+    assert not same_coord("t_el", None, np.array([1.0]))
+
+
+def test_detector_beam_centre_is_compared():
+    ref = {}
+    accept_coords(ref, "a.h5", {"bcx": 512.0, "bcy": 300.0})
+    why = accept_coords(ref, "b.h5", {"bcx": 513.0, "bcy": 300.0})
+    assert why is not None and "bcx" in why
+
+
+def test_coords_of_picks_the_coordinates_of_each_field():
+    xf = _XF(qmap=type("Q", (), {})(), t_el=np.ones(2), bcx=1.0, sqlist=np.ones(2))
+
+    assert set(coords_of(xf, ["g2"])) == {
+        "t_el",
+        "dqlist",
+        "dplist",
+        "dynamic_index_mapping",
+        "dynamic_num_pts",
+        "map_names",
+        "map_units",
+    }
+    assert set(coords_of(xf, ["saxs_2d"])) == {
+        "bcx",
+        "bcy",
+        "det_dist",
+        "pixel_size",
+        "X_energy",
+        "mask",
+        "dqmap",
+        "sqmap",
+    }
+    assert "static_index_mapping" in coords_of(xf, ["saxs_1d"])
+    g2_names = set(coords_of(xf, ["G2"]))
+    assert {"t_el", "bcx"} <= g2_names and "sqlist" not in g2_names
+    assert {"t_el", "bcx", "sqlist"} <= set(coords_of(xf, ["something_else"]))
+
+
+def test_coords_of_falls_back_to_the_qmap():
+    qmap = type("Q", (), {})()
+    xf = _XF(qmap=qmap, dynamic_index_mapping=np.array([3, 4]))
+    assert getattr(xf, "dynamic_index_mapping", None) is None  # as on XpcsFile
+
+    coords = coords_of(xf, ["g2"])
+
+    np.testing.assert_array_equal(coords["dynamic_index_mapping"], [3, 4])
+    assert coords["t_el"] is None
+
+
+def test_coords_of_tolerates_a_file_without_a_qmap():
+    class _Bare:
+        t_el = np.ones(2)
+
+    assert coords_of(_Bare(), ["g2"])["dynamic_index_mapping"] is None
+
+
+def _qmap_file(path, mapping):
+    from xpcsviewer.fileIO.qmap_utils import QMap
+
+    nexus = hdf_key["nexus"]
+    with h5py.File(path, "w") as f:
+        for name in ("mask", "dqmap", "sqmap"):
+            f[nexus[name]] = np.ones((4, 4), dtype=np.int32)
+        if mapping is not None:
+            f[nexus["dynamic_index_mapping"]] = mapping
+    return _XF(qmap=QMap(str(path)))
+
+
+def test_stored_index_mapping_differing_from_another_is_rejected(tmp_path):
+    a = _qmap_file(tmp_path / "a.h5", np.arange(10))
+    b = _qmap_file(tmp_path / "b.h5", np.arange(10)[::-1].copy())
+    ref = {}
+    accept_coords(ref, "a.h5", coords_of(a, ["g2"]))
+
+    why = accept_coords(ref, "b.h5", coords_of(b, ["g2"]))
+
+    assert why is not None and "dynamic_index_mapping" in why
+
+
+def test_limitation_stored_mapping_equal_to_the_qmap_default_matches_an_absent_one(
+    tmp_path,
+):
+    """Known limitation (spec): QMap fills an absent mapping with its default
+    (``np.arange(10)``), so a file that stores exactly that default cannot be told
+    apart from one that stores nothing. Detecting placeholder maps is a non-goal."""
+    stored = _qmap_file(tmp_path / "a.h5", np.arange(10))
+    absent = _qmap_file(tmp_path / "b.h5", None)
+    ref = {}
+    accept_coords(ref, "a.h5", coords_of(stored, ["g2"]))
+
+    assert accept_coords(ref, "b.h5", coords_of(absent, ["g2"])) is None
