@@ -216,6 +216,10 @@ class XpcsFile:
     XpcsFile is a class that wraps an Xpcs analysis hdf file;
     """
 
+    # Installed from the file at load; both read None when the file lacks them.
+    t1: float | None
+    start_time: str | None
+
     _QMAP_KEYS = frozenset(
         {
             "sqlist",
