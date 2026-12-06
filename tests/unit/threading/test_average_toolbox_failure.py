@@ -263,3 +263,15 @@ def test_unreadable_file_log_names_the_error(tmp_path, monkeypatch, caplog):
         failed
     )
     assert not any("skipped" in m for m in failed)
+
+
+def test_unreadable_file_log_carries_the_traceback(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    toolbox, _ = _make(tmp_path)
+    _run_sequential(toolbox, monkeypatch)
+
+    failed = [r for r in caplog.records if "failed processing" in r.getMessage()]
+    assert len(failed) == 1
+    assert "disk exploded" in failed[0].getMessage()
+    assert failed[0].exc_info
+    assert isinstance(failed[0].exc_info[1], OSError)

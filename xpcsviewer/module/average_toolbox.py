@@ -4,7 +4,6 @@ import multiprocessing
 import os
 import threading
 import time
-import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from shutil import copyfile
@@ -308,8 +307,7 @@ class AverageToolbox(QtCore.QRunnable):
                     self.ptr += 1
                     baseline_ok = True
                 except Exception as e:
-                    logger.error(f"file {fname} failed processing: {e}")
-                    traceback.print_exc()
+                    logger.exception(f"file {fname} failed processing: {e}")
                     flag, val = False, 0
 
                 if baseline_ok and not flag:
