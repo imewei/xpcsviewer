@@ -899,14 +899,18 @@ def _run_standalone_keeping_inputs(tmp_path, monkeypatch, route, planes):
     """Run the module-level do_average over fake files whose arrays the test keeps.
 
     ``planes[k]`` is file k's ``saxs_2d`` (float32); ``g2`` is 1 so every file
-    passes the baseline. Returns (kept arrays per file, written result).
+    passes the baseline. Needs >= 4 planes for the pool routes (do_average pools
+    only from 4 files). Returns (kept arrays per file, written result, probe),
+    where ``probe`` counts fake-executor ``map`` calls and ``XF`` constructions.
     """
+    probe = {"map": 0, "xf": 0}
     kept = [
         {"saxs_2d": plane, "g2": np.ones((5, 3), dtype=np.float32)} for plane in planes
     ]
 
     class _XF:
         def __init__(self, path, fields=None):
+            probe["xf"] += 1
             for key, array in kept[_file_index(path)].items():
                 setattr(self, key, array)  # the very arrays the test holds
 
@@ -921,6 +925,7 @@ def _run_standalone_keeping_inputs(tmp_path, monkeypatch, route, planes):
             return False
 
         def map(self, fn, it):
+            probe["map"] += 1
             if route == "fallback":
                 raise RuntimeError("pool broke")
             return [fn(x) for x in it]  # in-process: the arrays are not pickled
@@ -936,18 +941,29 @@ def _run_standalone_keeping_inputs(tmp_path, monkeypatch, route, planes):
         fields=["saxs_2d", "g2"],
         n_jobs=1 if route == "serial" else 2,
     )
-    return kept, written
+    return kept, written, probe
+
+
+def _assert_route_taken(route, probe, n_files):
+    """Pin that the parametrization really ran its route (not silently serial)."""
+    # pool: map ran every file; fallback: map raised, then the serial replay ran
+    # every file; serial: the pool was never reached
+    assert probe["map"] == (0 if route == "serial" else 1)
+    assert probe["xf"] == n_files
 
 
 @pytest.mark.parametrize("route", ["pool", "fallback", "serial"])
 def test_standalone_average_leaves_its_input_arrays_unchanged(
     tmp_path, monkeypatch, route
 ):
-    planes = [np.full((2, 2), v, dtype=np.float32) for v in (1.0, 2.0, 6.0)]
+    planes = [np.full((2, 2), v, dtype=np.float32) for v in (1.0, 2.0, 6.0, 3.0)]
     before = [p.copy() for p in planes]
 
-    kept, written = _run_standalone_keeping_inputs(tmp_path, monkeypatch, route, planes)
+    kept, written, probe = _run_standalone_keeping_inputs(
+        tmp_path, monkeypatch, route, planes
+    )
 
+    _assert_route_taken(route, probe, len(planes))
     for k, plane in enumerate(planes):
         np.testing.assert_array_equal(plane, before[k])
         np.testing.assert_array_equal(kept[k]["g2"], np.ones((5, 3), dtype=np.float32))
@@ -962,9 +978,13 @@ def test_standalone_float32_accumulator_keeps_float32_rounding(
     tmp_path, monkeypatch, route
 ):
     """The copy is dtype-preserving: float32 [2**24, 1, -2**24] still sums to 0.0."""
-    planes = [np.full(1, v, dtype=np.float32) for v in (2.0**24, 1.0, -(2.0**24))]
+    values = (2.0**24, 1.0, -(2.0**24), 0.0)  # float32 sum is 0.0, a float64 one 1.0
+    planes = [np.full(1, v, dtype=np.float32) for v in values]
 
-    _, written = _run_standalone_keeping_inputs(tmp_path, monkeypatch, route, planes)
+    _, written, probe = _run_standalone_keeping_inputs(
+        tmp_path, monkeypatch, route, planes
+    )
 
+    _assert_route_taken(route, probe, len(planes))
     assert written["saxs_2d"].dtype == np.float32
     np.testing.assert_array_equal(written["saxs_2d"], np.zeros(1, dtype=np.float32))
