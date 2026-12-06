@@ -95,7 +95,7 @@ def _draw_stability(hdl, plot_type):
     )
 
 
-def _draw_from_data(hdl, plot_type):
+def _draw_from_data(hdl, plot_type, labels=Q_LABELS):
     """The GUI's actual render path (pre-fetched data from the async worker)."""
     tel, g2, err = _arrays()
     g2mod.pg_plot_from_data(
@@ -104,7 +104,7 @@ def _draw_from_data(hdl, plot_type):
         tel=[tel] * N_FILES,
         g2=[g2] * N_FILES,
         g2_err=[err] * N_FILES,
-        labels=Q_LABELS,
+        labels=labels,
         num_figs=N_FILES if plot_type == "single" else 1,
         y_auto=True,
         t_auto=True,
@@ -164,3 +164,16 @@ def test_single_layout_curves_are_labelled_with_their_q_value(case):
     assert len(legends) == len(expected)
     assert all(legends), "every panel's legend must be non-empty"
     assert legends == expected
+
+
+@pytest.mark.parametrize(
+    ("labels", "expected"),
+    [(None, [[], []]), (Q_LABELS[:1], [Q_LABELS[0], []])],
+    ids=["none", "too-short"],
+)
+def test_from_data_single_without_labels(labels, expected):
+    hdl = _Hdl()
+
+    _draw_from_data(hdl, "single", labels=labels)
+
+    assert _legends(hdl) == expected

@@ -65,9 +65,12 @@ def test_double_click_matches_the_add_button(viewer):
     assert expected and viewer.vk.calls == expected
 
 
-def test_double_click_with_nothing_selected_does_nothing(viewer):
+def test_double_click_with_nothing_selected_does_nothing(viewer, capfd):
     viewer.list_view_source.clearSelection()
+    capfd.readouterr()
 
     viewer.list_view_source.doubleClicked.emit(QtCore.QModelIndex())
 
     assert viewer.vk.calls == []
+    # PySide6 prints a slot's exception to stderr instead of raising it
+    assert "Traceback" not in capfd.readouterr().err

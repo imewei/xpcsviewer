@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import time
 from unittest.mock import MagicMock
 
@@ -62,7 +63,7 @@ def test_failed_job_records_an_end_time(tmp_path, monkeypatch):
 
     toolbox.run()
 
-    assert toolbox.etime != "--:--:--"
+    assert re.fullmatch(r"\d\d:\d\d:\d\d", toolbox.etime), toolbox.etime
 
 
 @pytest.mark.parametrize("status_when_raised", ["wait", "running"])
@@ -275,3 +276,24 @@ def test_unreadable_file_log_carries_the_traceback(tmp_path, monkeypatch, caplog
     assert "disk exploded" in failed[0].getMessage()
     assert failed[0].exc_info
     assert isinstance(failed[0].exc_info[1], OSError)
+
+
+def test_do_average_logs_the_configured_window(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    monkeypatch.setattr(
+        average_toolbox, "XF", lambda path, fields=None: _FakeXF(np.full((5, 1), 1.5))
+    )
+    toolbox, events = _make(tmp_path)
+    toolbox.setup(
+        save_path=str(tmp_path / "out.h5"),
+        avg_blmin=0.95,
+        avg_blmax=1.05,
+        fields=["saxs_2d"],
+    )
+
+    toolbox.run()
+
+    assert toolbox.status == "finished"
+    skipped = _records(caplog, "skipped")
+    assert len(skipped) == 2, skipped
+    assert all("1.5000 is outside [0.95, 1.05]" in m for m in skipped), skipped

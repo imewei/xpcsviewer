@@ -12,6 +12,7 @@ import h5py
 import numpy as np
 import pytest
 
+from xpcsviewer.fileIO.aps_8idi import key as hdf_key
 from xpcsviewer.fileIO.hdf_reader import (
     ConnectionStats,
     HDF5ConnectionPool,
@@ -1005,3 +1006,18 @@ def test_optional_leaf_memory_error_propagates_unchanged(
     with pytest.raises(MemoryError) as excinfo:
         _route(name)(fname, ["/a/x"], ["/a/x"])
     assert excinfo.value is error
+
+
+# ---------------------------------------------------------------------------
+# In alias mode an optional field is named by its alias, not by its HDF5 path.
+# ---------------------------------------------------------------------------
+
+
+def test_optional_is_matched_by_alias_not_path(tmp_path, clean_pool, route):
+    fname = _h5(tmp_path / "f.h5")
+    t1_path = hdf_key["nexus"]["t1"]
+    clear_connection_pool()
+
+    assert route(fname, ["t1"], ["t1"], mode="alias") == {"t1": None}
+    with pytest.raises(ValueError, match="t1"):
+        route(fname, ["t1"], [t1_path], mode="alias")

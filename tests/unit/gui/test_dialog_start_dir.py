@@ -106,6 +106,35 @@ def test_cancelled_save_name_dialog_keeps_the_field(viewer, dialogs):
     assert viewer.avg_save_name.text() == "previous_name"
 
 
+def test_set_average_save_name_stores_basename(viewer, monkeypatch, tmp_path):
+    picked = str(tmp_path / "sub" / "x.h5")
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getSaveFileName",
+        staticmethod(lambda *a, **k: (picked, "")),
+    )
+    viewer.avg_save_name.setText("previous_name")
+
+    viewer.set_average_save_name()
+
+    assert viewer.avg_save_name.text() == "x.h5"
+
+
+def test_set_average_save_path_sets_field(viewer, monkeypatch, tmp_path):
+    picked = tmp_path / "averages"
+    picked.mkdir()
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getExistingDirectory",
+        staticmethod(lambda *a, **k: str(picked)),
+    )
+    viewer.avg_save_path.setText("/previous/path")
+
+    viewer.set_average_save_path()
+
+    assert viewer.avg_save_path.text() == str(picked)
+
+
 def test_cancelled_load_dialog_keeps_the_loaded_folder(viewer, dialogs, tmp_path):
     vk = Mock()
     viewer.vk = vk
