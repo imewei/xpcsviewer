@@ -9,7 +9,7 @@ Functions:
     plot: Generate intensity vs time plots with PyQtGraph.
 """
 
-import contextlib
+import weakref
 
 import numpy as np
 import pyqtgraph as pg
@@ -68,6 +68,37 @@ def smooth_data(fc, window=1, sampling=1):
         x = x[::sampling]
 
     return x, y
+
+
+def _link_region_to_zoom(lr: pg.LinearRegionItem, tz: pg.PlotItem) -> None:
+    """Keep the region selector ``lr`` and the zoom plot ``tz`` in step.
+
+    The slots hold both items through weak references only: strong references
+    in the closures would keep the plot items alive after ``pg_hdl.clear()``.
+    """
+    lr_ref, tz_ref = weakref.ref(lr), weakref.ref(tz)
+
+    def update_plot(*_):
+        lr, tz = lr_ref(), tz_ref()
+        if lr is None or tz is None:
+            return
+        try:
+            tz.setXRange(*lr.getRegion(), padding=0)
+        except RuntimeError:  # the Qt object behind a wrapper was deleted
+            return
+
+    def update_region(*_):
+        lr, tz = lr_ref(), tz_ref()
+        if lr is None or tz is None:
+            return
+        try:
+            lr.setRegion(tz.getViewBox().viewRange()[0])
+        except RuntimeError:
+            return
+
+    lr.sigRegionChanged.connect(update_plot)
+    tz.sigXRangeChanged.connect(update_region)
+    update_plot()
 
 
 def plot(xf_list, pg_hdl, enable_zoom=True, xlabel="Frame Index", **kwargs):
@@ -191,18 +222,7 @@ def plot(xf_list, pg_hdl, enable_zoom=True, xlabel="Frame Index", **kwargs):
 
     # Setup zoom callbacks
     if enable_zoom and lr is not None:
-
-        def update_plot():
-            with contextlib.suppress(Exception):
-                tz.setXRange(*lr.getRegion(), padding=0)
-
-        def update_region():
-            with contextlib.suppress(Exception):
-                lr.setRegion(tz.getViewBox().viewRange()[0])
-
-        lr.sigRegionChanged.connect(update_plot)
-        tz.sigXRangeChanged.connect(update_region)
-        update_plot()
+        _link_region_to_zoom(lr, tz)
 
     tz.setLabel("bottom", xlabel)
     tz.setLabel("left", "Intensity (cts / pixel)")
