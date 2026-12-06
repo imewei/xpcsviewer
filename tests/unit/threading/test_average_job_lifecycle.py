@@ -4,6 +4,7 @@ import logging
 import os
 import sys
 import threading
+import warnings
 from unittest.mock import MagicMock
 
 import h5py
@@ -394,6 +395,18 @@ def test_a_job_that_never_started_is_dropped(tmp_path):
 
     assert waiting.status == "wait"
     assert kernel._detached_avg_workers == []
+
+
+def test_replacing_a_job_that_never_started_raises_no_warning(tmp_path):
+    """Nothing connected its ``values`` signal, so nothing is disconnected."""
+    kernel = ViewerKernel(str(tmp_path))
+    waiting = _submit(kernel, tmp_path, "a", 1.0, tmp_path / "x.h5")
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _submit(kernel, tmp_path, "b", 2.0, tmp_path / "y.h5")
+
+    assert waiting.status == "wait"
 
 
 @pytest.mark.parametrize("symlink", [False, pytest.param(True, marks=posix_only)])

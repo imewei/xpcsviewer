@@ -945,8 +945,9 @@ class ViewerKernel(FileLocator):
         if kill:
             worker.kill()
         self.avg_worker_active.pop(worker.jid, None)
-        with contextlib.suppress(RuntimeError, TypeError):
-            worker.signals.values.disconnect()
+        if worker.status != "wait":  # a job that never started has no connection
+            with contextlib.suppress(RuntimeError, TypeError):
+                worker.signals.values.disconnect()
         if worker.status in ("queued", "running"):
             self._detached_avg_workers.append(worker)
 
