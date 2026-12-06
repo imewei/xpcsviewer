@@ -1,5 +1,6 @@
 """A failing average job must be released: logged, marked, and signalled."""
 
+import functools
 import logging
 import os
 import re
@@ -14,6 +15,7 @@ from xpcsviewer.fileIO.aps_8idi import key as hdf_key
 from xpcsviewer.fileIO.hdf_reader import _connection_pool, batch_read_fields, get
 from xpcsviewer.fileIO.hdf_reader_enhanced import ReadAheadCache
 from xpcsviewer.module import average_toolbox
+from xpcsviewer.module.average_checks import check_baseline
 from xpcsviewer.module.average_toolbox import AverageToolbox
 from xpcsviewer.xpcs_viewer import XpcsViewer
 
@@ -130,10 +132,9 @@ def _run_sequential(toolbox, monkeypatch, window=(0.95, 1.05)):
 
     monkeypatch.setattr(average_toolbox, "XF", fake_xf)
     blmin, blmax = window
-
-    def validate(g2, q_idx):
-        val = float(np.mean(g2[-3:, q_idx]))
-        return blmax >= val >= blmin, val
+    validate = functools.partial(
+        check_baseline, avg_window=3, avg_blmin=blmin, avg_blmax=blmax
+    )
 
     mask = np.zeros(2, dtype=np.int64)
     toolbox._process_files_sequential(
@@ -221,7 +222,9 @@ def test_standalone_failed_write_keeps_the_previous_output(tmp_path, monkeypatch
     monkeypatch.setattr(
         average_toolbox,
         "_process_file_for_average",
-        lambda args: (True, 1.0, {"saxs_2d": np.ones((2, 2))}, 1.0),
+        lambda args: average_toolbox._FileOutcome(
+            "accepted", 1.0, 1.0, {"saxs_2d": np.ones((2, 2))}
+        ),
     )
     monkeypatch.setattr(average_toolbox, "put", _failing_put)
 
@@ -469,9 +472,13 @@ def test_standalone_refuses_an_output_that_became_an_input_during_put(
         average_toolbox,
         "_process_file_for_average",
         lambda args: (
-            (True, 1.0, {"saxs_2d": np.ones((2, 2))}, 1.0)
+            average_toolbox._FileOutcome(
+                "accepted", 1.0, 1.0, {"saxs_2d": np.ones((2, 2))}
+            )
             if args[0] == "f0.h5"
-            else (False, 1.5, None, 1.0)
+            else average_toolbox._FileOutcome(
+                "rejected", 1.5, reason="baseline 1.5 is outside [0.95, 1.05]"
+            )
         ),
     )
     save_path = tmp_path / "out.h5"
@@ -663,3 +670,226 @@ def test_failing_put_leaves_every_file_byte_identical(tmp_path, monkeypatch):
 
 def _direct_link_elsewhere(f, external):
     f["xpcs/own_dataset"] = np.zeros(2)  # saxs_2d's parent stays an ordinary group
+
+
+# ---------------------------------------------------------------------------
+# A file lacking the chosen Q bin is rejected on every route (never bin 0).
+# ---------------------------------------------------------------------------
+
+CHECKS_LOGGER = "xpcsviewer.module.average_checks"
+Q_BIN = 2
+NO_BIN = f"has no Q bin {Q_BIN} (the file has 1 Q bins)"
+
+
+def _file_index(path):
+    return int(os.path.basename(path)[1:].split("_")[0].split(".")[0])
+
+
+def _qbin_xf(short):
+    """Fake XpcsFile: g2 == 1 (inside the window); file ``short`` has 1 Q bin.
+
+    Field values are ``index + 1`` and the SAXS scale is ``index + 1``, so the
+    averaged numbers show which files were counted and how often.
+    """
+
+    class _XF:
+        def __init__(self, path, fields=None):
+            k = _file_index(path)
+            self.g2 = np.ones((5, 1 if k == short else 3))
+            self.saxs_2d = np.full((2, 2), float(k + 1))
+            self.saxs_1d = {"data_raw": np.full(3, float(k + 1))}
+            self.abs_cross_section_scale = float(k + 1)
+
+        def clear_cache(self):
+            pass
+
+    return _XF
+
+
+def _capture_put(monkeypatch):
+    written = {}
+    monkeypatch.setattr(
+        average_toolbox, "put", lambda path, result, **k: written.update(result)
+    )
+    return written
+
+
+def _gui_qbin_job(tmp_path, monkeypatch, caplog, n_files, short, parallel):
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    caplog.set_level(logging.INFO, logger=CHECKS_LOGGER)
+    monkeypatch.setattr(average_toolbox, "XF", _qbin_xf(short))
+    monkeypatch.setattr(
+        average_toolbox.multiprocessing, "cpu_count", lambda: 4 if parallel else 1
+    )
+    monkeypatch.setattr(
+        average_toolbox.MemoryMonitor,
+        "is_memory_pressure_high",
+        staticmethod(lambda *a, **k: False),
+    )
+    written = _capture_put(monkeypatch)
+    toolbox, events = _make(tmp_path, n_files=n_files)
+    h5py.File(tmp_path / toolbox.model[0], "w").close()  # the metadata template
+    toolbox.setup(
+        save_path=str(tmp_path / "out.h5"), avg_qindex=Q_BIN, fields=["saxs_2d"]
+    )
+    toolbox.rejected["stale"] = "from an earlier job"
+
+    toolbox.run()
+
+    route = "parallel" if parallel else "sequential"
+    assert f"Using {route} processing" in caplog.text
+    return toolbox, written
+
+
+@pytest.mark.parametrize(
+    "n_files, short, parallel",
+    [(3, 0, False), (3, 1, False), (8, 0, True), (8, 5, True)],
+)
+def test_gui_job_rejects_a_file_without_the_q_bin(
+    tmp_path, monkeypatch, caplog, n_files, short, parallel
+):
+    toolbox, written = _gui_qbin_job(
+        tmp_path, monkeypatch, caplog, n_files, short, parallel
+    )
+    name = toolbox.model[short]
+    accepted = [k for k in range(n_files) if k != short]
+
+    assert toolbox.status == "finished"
+    assert toolbox.n_accepted == n_files - 1
+    assert toolbox.rejected == {name: NO_BIN}
+    expected = np.mean([k + 1 for k in accepted])
+    np.testing.assert_allclose(written["saxs_2d"], np.full((1, 2, 2), expected))
+    assert f"average: {name} left out: {NO_BIN}" in caplog.text
+    assert not _records(caplog, "skipped")  # never tested on another bin
+
+
+def _standalone_qbin(tmp_path, monkeypatch, caplog, route, short, n_files=4):
+    """Run the module-level do_average through ``route``; return its outputs."""
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    caplog.set_level(logging.INFO, logger=CHECKS_LOGGER)
+    monkeypatch.setattr(average_toolbox, "XF", _qbin_xf(short))
+    written = _capture_put(monkeypatch)
+    pools = []
+
+    class _Executor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def map(self, fn, it):
+            if route == "fallback":
+                raise RuntimeError("pool broke")
+            return [fn(x) for x in it]
+
+    def fake_create_pool(max_workers):
+        pools.append(max_workers)
+        return _Executor()
+
+    monkeypatch.setattr(average_toolbox, "create_pool", fake_create_pool)
+    names = [f"f{k}.h5" for k in range(n_files)]
+    h5py.File(tmp_path / names[0], "w").close()  # the metadata template
+
+    baseline = average_toolbox.do_average(
+        names,
+        work_dir=str(tmp_path),
+        save_path=str(tmp_path / "out.h5"),
+        avg_qindex=Q_BIN,
+        fields=["saxs_2d", "saxs_1d"],
+        n_jobs=1 if route == "serial" else 2,
+    )
+
+    if route == "serial":
+        assert pools == []
+        assert "Using sequential processing" in caplog.text
+    else:
+        assert pools == [2]
+    assert ("falling back to serial" in caplog.text) == (route == "fallback")
+    return names, baseline, written
+
+
+@pytest.mark.parametrize("short", [0, 2])
+@pytest.mark.parametrize("route", ["pool", "fallback", "serial"])
+def test_standalone_rejects_a_file_without_the_q_bin(
+    tmp_path, monkeypatch, caplog, route, short
+):
+    names, baseline, written = _standalone_qbin(
+        tmp_path, monkeypatch, caplog, route, short
+    )
+    accepted = [k + 1 for k in range(len(names)) if k != short]
+
+    assert np.isnan(baseline[short])
+    np.testing.assert_array_equal(np.delete(baseline, short), np.ones(3))
+    assert f"average: {names[short]} left out: {NO_BIN}" in caplog.text
+    assert "the valid dataset number is 3 / 4" in caplog.text
+    np.testing.assert_allclose(written["saxs_2d"], np.full((2, 2), np.mean(accepted)))
+    # saxs_1d is weighted by each accepted file's scale (index + 1)
+    weighted = sum(v * v for v in accepted) / sum(accepted)
+    np.testing.assert_allclose(written["saxs_1d"], np.full(3, weighted))
+
+
+def test_standalone_fallback_after_a_merge_counts_each_file_once(
+    tmp_path, monkeypatch, caplog
+):
+    """The pool's second outcome breaks the merge after the first was summed."""
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    caplog.set_level(logging.INFO, logger=CHECKS_LOGGER)
+    monkeypatch.setattr(average_toolbox, "XF", _qbin_xf(short=3))
+    written = _capture_put(monkeypatch)
+
+    class _Executor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def map(self, fn, it):
+            outcomes = [fn(x) for x in it]
+            outcomes[1] = average_toolbox._FileOutcome("accepted", 1.0, 1.0, {})
+            return outcomes
+
+    monkeypatch.setattr(average_toolbox, "create_pool", lambda n: _Executor())
+    names = [f"f{k}.h5" for k in range(4)]
+    h5py.File(tmp_path / names[0], "w").close()
+
+    baseline = average_toolbox.do_average(
+        names,
+        work_dir=str(tmp_path),
+        save_path=str(tmp_path / "out.h5"),
+        avg_qindex=Q_BIN,
+        fields=["saxs_2d", "saxs_1d"],
+        n_jobs=2,
+    )
+
+    assert "falling back to serial" in caplog.text
+    assert "the valid dataset number is 3 / 4" in caplog.text
+    left_out = [r for r in caplog.records if "left out" in r.getMessage()]
+    assert len(left_out) == 1  # the broken merge stopped before file 3
+    assert np.isnan(baseline[3])
+    np.testing.assert_array_equal(baseline[:3], np.ones(3))
+    np.testing.assert_allclose(written["saxs_2d"], np.full((2, 2), 2.0))
+    np.testing.assert_allclose(written["saxs_1d"], np.full(3, 14 / 6))
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        average_toolbox._FileOutcome("accepted", 1.0, 2.0, {"g2": np.ones(3)}),
+        average_toolbox._FileOutcome("rejected", float("nan"), reason=NO_BIN),
+        average_toolbox._FileOutcome("failed", 0.0, reason="disk exploded"),
+    ],
+)
+def test_standalone_outcome_survives_the_process_boundary(outcome):
+    import pickle
+
+    back = pickle.loads(pickle.dumps(outcome))
+
+    assert (back.status, back.scale, back.reason) == (
+        outcome.status,
+        outcome.scale,
+        outcome.reason,
+    )
+    np.testing.assert_array_equal(back.baseline, outcome.baseline)
+    assert (back.data is None) == (outcome.data is None)

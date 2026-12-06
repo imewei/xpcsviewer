@@ -105,7 +105,9 @@ def _patch_do_average(monkeypatch, create_pool):
         # The serial fallback calls this outside map(); fail instead of masking.
         if not state["in_map"]:
             raise AssertionError("_process_file_for_average ran outside the pool")
-        return True, 1.0, {key: np.ones(2) for key in _FIELDS}, 1.0
+        return average_toolbox._FileOutcome(
+            "accepted", 1.0, 1.0, {key: np.ones(2) for key in _FIELDS}
+        )
 
     def fake_create_pool(max_workers):
         create_pool.append(max_workers)

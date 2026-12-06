@@ -1,5 +1,6 @@
 """The averaging output must never be one of its own input files."""
 
+import logging
 import os
 
 import h5py
@@ -10,8 +11,10 @@ from xpcsviewer.fileIO.aps_8idi import key as hdf_key
 from xpcsviewer.module import average_toolbox
 from xpcsviewer.module.average_checks import (
     assert_destinations_local,
+    check_baseline,
     check_output_not_input,
     fresh_file_mode,
+    note_rejection,
     resolve_entry,
 )
 
@@ -224,3 +227,75 @@ def test_fresh_file_mode_is_what_a_new_file_gets(tmp_path):
     finally:
         os.umask(old)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["independent"]
+
+
+# ---------------------------------------------------------------------------
+# One baseline test for every route; a file lacking the Q bin is rejected.
+# ---------------------------------------------------------------------------
+
+
+def test_baseline_inside_the_window_is_accepted():
+    g2 = np.ones((5, 3))
+    g2[:, 1] = 1.02
+    ok, value, why = check_baseline(g2, 1, 3, 0.95, 1.05)
+    assert ok and why is None
+    assert type(value) is float
+    assert value == pytest.approx(1.02)
+
+
+@pytest.mark.parametrize("edge", [0.95, 1.05])
+def test_baseline_at_a_window_edge_is_accepted(edge):
+    ok, value, why = check_baseline(np.full((5, 2), edge), 1, 1, 0.95, 1.05)
+    assert (ok, value, why) == (True, edge, None)
+
+
+@pytest.mark.parametrize("outside", [0.9499, 1.1])
+def test_baseline_outside_the_window_is_rejected(outside):
+    ok, value, why = check_baseline(np.full((5, 2), outside), 0, 3, 0.95, 1.05)
+    assert not ok
+    assert value == pytest.approx(outside)
+    assert why == f"baseline {outside} is outside [0.95, 1.05]"
+
+
+def test_baseline_uses_only_the_last_window_rows():
+    g2 = np.full((5, 1), 100.0)
+    g2[-3:] = 1.0
+    assert check_baseline(g2, 0, 3, 0.95, 1.05)[0]
+    assert not check_baseline(g2, 0, 4, 0.95, 1.05)[0]
+
+
+@pytest.mark.parametrize("q_idx", [3, 4, -1])
+def test_a_missing_q_bin_is_rejected_not_tested_on_another_bin(q_idx):
+    ok, value, why = check_baseline(np.ones((5, 3)), q_idx, 3, 0.95, 1.05)
+    assert not ok
+    assert np.isnan(value)
+    assert why == f"has no Q bin {q_idx} (the file has 3 Q bins)"
+
+
+def test_float32_baseline_equal_to_the_limit_is_accepted():
+    g2 = np.full((5, 1), 0.95, dtype=np.float32)
+    mean = np.mean(g2[-4:, 0])
+    # premise: the float32 mean is the limit in float32, below it in float64
+    assert mean == np.float32(0.95)
+    assert float(mean) < 0.95
+
+    ok, value, why = check_baseline(g2, 0, 4, 0.95, 1.05)
+
+    assert (ok, why) == (True, None)
+    assert value == float(np.float32(0.95))
+
+
+def test_note_rejection_records_and_logs(caplog):
+    caplog.set_level(logging.INFO, logger="xpcsviewer.module.average_checks")
+    rejected = {}
+
+    note_rejection(rejected, "a.h5", "has no Q bin 2 (the file has 1 Q bins)")
+
+    assert rejected == {"a.h5": "has no Q bin 2 (the file has 1 Q bins)"}
+    records = [r for r in caplog.records if "left out" in r.getMessage()]
+    assert [(r.levelno, r.getMessage()) for r in records] == [
+        (
+            logging.WARNING,
+            "average: a.h5 left out: has no Q bin 2 (the file has 1 Q bins)",
+        )
+    ]

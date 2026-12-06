@@ -7,7 +7,12 @@ import uuid
 from collections.abc import Iterable
 
 import h5py
+import numpy as np
 from h5py import h5l
+
+from xpcsviewer.utils.logging_config import get_logger
+
+logger = get_logger(__name__)
 
 
 def resolve_entry(path: str) -> str:
@@ -20,6 +25,36 @@ def resolve_entry(path: str) -> str:
     """
     parent = os.path.realpath(os.path.dirname(path) or ".", strict=True)
     return os.path.join(parent, os.path.basename(path))
+
+
+def check_baseline(
+    g2_data, q_idx: int, avg_window: int, avg_blmin: float, avg_blmax: float
+) -> tuple[bool, float, str | None]:
+    """Test one file's g2 baseline at Q bin ``q_idx`` (zero-based, own Q list).
+
+    Returns ``(accepted, baseline, reason)``. A file without bin ``q_idx`` is
+    rejected, never tested on another bin. The window is compared in the
+    array's own dtype (a float32 mean equal to a limit passes); only the
+    returned value is cast to ``float``.
+    """
+    n_bins = g2_data.shape[1]
+    if not 0 <= q_idx < n_bins:
+        return (
+            False,
+            float("nan"),
+            f"has no Q bin {q_idx} (the file has {n_bins} Q bins)",
+        )
+    baseline = np.mean(g2_data[-avg_window:, q_idx])
+    if avg_blmin <= baseline <= avg_blmax:
+        return True, float(baseline), None
+    reason = f"baseline {float(baseline):.4g} is outside [{avg_blmin}, {avg_blmax}]"
+    return False, float(baseline), reason
+
+
+def note_rejection(rejected: dict[str, str], name, why: str) -> None:
+    """Log that ``name`` is left out of the average and record ``why``."""
+    logger.warning("average: %s left out: %s", name, why)
+    rejected[str(name)] = why
 
 
 def _same_file(a: str, b: str) -> bool:

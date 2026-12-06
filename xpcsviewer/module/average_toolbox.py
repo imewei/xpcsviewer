@@ -7,6 +7,8 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from functools import partial
 from shutil import copyfileobj
 
 # Third-party imports
@@ -30,8 +32,10 @@ from ..xpcs_file import MemoryMonitor
 from ..xpcs_file import XpcsFile as XF
 from .average_checks import (
     assert_destinations_local,
+    check_baseline,
     check_output_not_input,
     fresh_file_mode,
+    note_rejection,
 )
 
 logger = get_logger(__name__)
@@ -90,6 +94,7 @@ class AverageToolbox(QtCore.QRunnable):
 
         self.is_killed = threading.Event()
         self.n_accepted = 0
+        self.rejected: dict[str, str] = {}  # file name -> why it was left out
 
     def kill(self):
         self.is_killed.set()
@@ -146,22 +151,18 @@ class AverageToolbox(QtCore.QRunnable):
         self.stime = time.strftime("%H:%M:%S")
         self.status = "running"
         self.n_accepted = 0
+        self.rejected.clear()
         logger.info("average job %s starts", self.jid)
         tot_num = len(self.model)
         steps = (tot_num + chunk_size - 1) // chunk_size
         mask = np.zeros(tot_num, dtype=np.int64)
 
-        def validate_g2_baseline(g2_data, q_idx):
-            if q_idx >= g2_data.shape[1]:
-                idx = 0
-                logger.info("q_index is out of range; using 0 instead")
-            else:
-                idx = q_idx
-
-            g2_baseline = np.mean(g2_data[-avg_window:, idx])
-            if avg_blmax >= g2_baseline >= avg_blmin:
-                return True, g2_baseline
-            return False, g2_baseline
+        validate_g2_baseline = partial(
+            check_baseline,
+            avg_window=avg_window,
+            avg_blmin=avg_blmin,
+            avg_blmax=avg_blmax,
+        )
 
         result = {}
         for key in fields:
@@ -311,23 +312,24 @@ class AverageToolbox(QtCore.QRunnable):
                     self._progress = f"{curr_percentage}%"
 
                 fname = self.model[m]
-                baseline_ok = False
+                why = None
                 try:
                     xf = XF(os.path.join(self.work_dir, fname), fields=fields)
-                    flag, val = validate_g2_baseline(xf.g2, avg_qindex)
+                    flag, val, why = validate_g2_baseline(xf.g2, avg_qindex)
                     self.baseline[self.ptr] = val
                     self.ptr += 1
-                    baseline_ok = True
                 except Exception as e:
                     logger.exception(f"file {fname} failed processing: {e}")
                     flag, val = False, 0
 
-                if baseline_ok and not flag:
-                    blmin, blmax = baseline_window
-                    logger.warning(
-                        f"file {fname} skipped: g2 baseline {val:.4f} "
-                        f"is outside [{blmin}, {blmax}]"
-                    )
+                if why is not None:
+                    if why.startswith("baseline"):
+                        blmin, blmax = baseline_window
+                        logger.warning(
+                            f"file {fname} skipped: g2 baseline {val:.4f} "
+                            f"is outside [{blmin}, {blmax}]"
+                        )
+                    note_rejection(self.rejected, fname, why)
 
                 if flag:
                     # Gather this file's fields, then include all-or-nothing so
@@ -433,15 +435,19 @@ class AverageToolbox(QtCore.QRunnable):
 
                 batch_indices = future_to_batch[future]
                 try:
-                    batch_results, batch_baselines = future.result()
+                    batch_results, batch_baselines, batch_reasons = future.result()
 
                     # Merge batch results into main result
-                    for m, (file_result, baseline_val) in zip(
+                    for m, (file_result, baseline_val, why) in zip(
                         batch_indices,
-                        zip(batch_results, batch_baselines, strict=False),
+                        zip(
+                            batch_results, batch_baselines, batch_reasons, strict=False
+                        ),
                         strict=False,
                     ):
                         self.baseline[m] = baseline_val
+                        if why is not None:
+                            note_rejection(self.rejected, self.model[m], why)
 
                         # All-or-nothing, as in the sequential path, so mask[m]
                         # means every field of file m was summed.
@@ -494,19 +500,20 @@ class AverageToolbox(QtCore.QRunnable):
         """Process a batch of files"""
         batch_results = []
         batch_baselines = []
+        batch_reasons = []  # why a file was rejected, decided on the merge thread
 
         for m in batch_indices:
             # DEFECT 1: check kill flag once per file so long batches can be
             # interrupted without waiting for the entire batch to finish.
             if self.is_killed.is_set():
-                return None, []
+                return None, [], []
 
             fname = self.model[m]
             try:
                 xf = XF(os.path.join(self.work_dir, fname), fields=fields)
-                flag, val = validate_g2_baseline(xf.g2, avg_qindex)
-                batch_baselines.append(val)
+                flag, val, why = validate_g2_baseline(xf.g2, avg_qindex)
 
+                file_result = None
                 if flag:
                     file_result = {}
                     for key in fields:
@@ -514,21 +521,23 @@ class AverageToolbox(QtCore.QRunnable):
                             file_result[key] = getattr(xf, key)
                         else:
                             file_result[key] = getattr(xf, "saxs_1d")["data_raw"]
-                    batch_results.append(file_result)
-                else:
-                    batch_results.append(None)
 
                 # DEFECT 4: release XpcsFile memory immediately, mirroring the
                 # sequential path cleanup at lines 338-341.
                 xf.clear_cache()
                 del xf
+                # appended together so the three lists stay aligned on a failure
+                batch_results.append(file_result)
+                batch_baselines.append(val)
+                batch_reasons.append(why)
 
             except Exception as e:
                 logger.error(f"file {fname} is damaged or failed to load, skip: {e}")
                 batch_results.append(None)
                 batch_baselines.append(0)
+                batch_reasons.append(None)
 
-        return batch_results, batch_baselines
+        return batch_results, batch_baselines, batch_reasons
 
     def initialize_plot(self, hdl):
         hdl.clear()
@@ -641,18 +650,30 @@ def _write_average(
     return True
 
 
+@dataclass(frozen=True)
+class _FileOutcome:
+    """One file's result from ``_process_file_for_average`` (picklable).
+
+    ``status`` is ``"accepted"`` (``data`` holds the fields to sum),
+    ``"rejected"`` or ``"failed"`` (``reason`` says why).
+    """
+
+    status: str
+    baseline: float
+    scale: float = 1.0
+    data: dict | None = None
+    reason: str | None = None
+
+
 def _process_file_for_average(args):
     """Helper function for parallel file processing in do_average"""
     fname, work_dir, fields, avg_window, avg_qindex, avg_blmin, avg_blmax = args
 
-    def validate_g2_baseline(g2_data, q_idx):
-        idx = 0 if q_idx >= g2_data.shape[1] else q_idx
-        g2_baseline = np.mean(g2_data[-avg_window:, idx])
-        return avg_blmax >= g2_baseline >= avg_blmin, g2_baseline
-
     try:
         xf = XF(os.path.join(work_dir, fname), fields=fields)
-        flag, val = validate_g2_baseline(xf.g2, avg_qindex)
+        flag, val, why = check_baseline(
+            xf.g2, avg_qindex, avg_window, avg_blmin, avg_blmax
+        )
 
         if flag:
             result = {}
@@ -667,11 +688,13 @@ def _process_file_for_average(args):
                     result[key] = data * scale
 
             scale = xf.abs_cross_section_scale if "saxs_1d" in fields else 1.0
-            return True, val, result, scale if scale is not None else 1.0
-        return False, val, None, 1.0
+            return _FileOutcome(
+                "accepted", val, scale if scale is not None else 1.0, result
+            )
+        return _FileOutcome("rejected", val, reason=why)
     except Exception as ec:
         logger.error(f"file {fname} is damaged, skip: {ec!s}")
-        return False, 0, None, 1.0
+        return _FileOutcome("failed", 0.0, reason=str(ec))
 
 
 def do_average(
@@ -729,10 +752,41 @@ def do_average(
     abs_cs_scale_tot = 0.0
     baseline = np.zeros(tot_num, dtype=np.float32)
     mask = np.zeros(tot_num, dtype=np.int64)
+    rejected: dict[str, str] = {}
 
     result = {}
     for key in fields:
         result[key] = None
+
+    def merge(m, outcome):
+        nonlocal abs_cs_scale_tot
+        baseline[m] = outcome.baseline
+        if outcome.status == "rejected":
+            note_rejection(rejected, flist[m], outcome.reason)
+        if outcome.status != "accepted":
+            return
+        file_result = outcome.data
+        # All-or-nothing: include this file only if every field is
+        # shape-compatible, so per-key normalization stays consistent.
+        shapes_ok = all(
+            result[key] is None or result[key].shape == file_result[key].shape
+            for key in fields
+        )
+        if not shapes_ok:
+            logger.info(f"data shape does not match, skipping {flist[m]}")
+            return
+        mask[m] = 1
+        for key in fields:
+            data = file_result[key]
+            if key == "saxs_1d":
+                abs_cs_scale_tot += outcome.scale
+            if result[key] is None:
+                result[key] = data
+            else:
+                result[key] += data
+
+    def args_for(fname):
+        return (fname, work_dir, fields, avg_window, avg_qindex, avg_blmin, avg_blmax)
 
     # Determine number of workers
     if n_jobs is None:
@@ -742,120 +796,35 @@ def do_average(
     if tot_num >= 4 and n_jobs > 1:
         logger.info(f"Using parallel processing with {n_jobs} workers")
 
-        # Prepare arguments for parallel processing
-        args_list = [
-            (fname, work_dir, fields, avg_window, avg_qindex, avg_blmin, avg_blmax)
-            for fname in flist
-        ]
-
         try:
             with create_pool(n_jobs) as executor:
                 results_parallel = list(
                     tqdm(
-                        executor.map(_process_file_for_average, args_list),
+                        executor.map(_process_file_for_average, map(args_for, flist)),
                         total=tot_num,
                         desc="Processing files",
                     )
                 )
 
             # Process results from parallel execution
-            for m, (flag, val, file_result, scale) in enumerate(results_parallel):
-                baseline[m] = val
-
-                if flag and file_result is not None:
-                    # All-or-nothing: include this file only if every field is
-                    # shape-compatible, so per-key normalization stays consistent.
-                    shapes_ok = all(
-                        result[key] is None
-                        or result[key].shape == file_result[key].shape
-                        for key in fields
-                    )
-                    if shapes_ok:
-                        mask[m] = 1
-                        for key in fields:
-                            data = file_result[key]
-                            if key == "saxs_1d":
-                                abs_cs_scale_tot += scale
-                            if result[key] is None:
-                                result[key] = data
-                            else:
-                                result[key] += data
-                    else:
-                        logger.info(f"data shape does not match, skipping {flist[m]}")
+            for m, outcome in enumerate(results_parallel):
+                merge(m, outcome)
 
         except Exception as e:
             logger.warning(f"Parallel processing failed, falling back to serial: {e}")
-            # Fall back to sequential processing
+            # The replay starts from scratch: drop what a broken merge summed.
+            result.update(dict.fromkeys(fields))
+            mask[:] = 0
+            baseline[:] = 0
+            abs_cs_scale_tot = 0.0
+            rejected.clear()
             for m in trange(tot_num):
-                flag, val, file_result, scale = _process_file_for_average(
-                    (
-                        flist[m],
-                        work_dir,
-                        fields,
-                        avg_window,
-                        avg_qindex,
-                        avg_blmin,
-                        avg_blmax,
-                    )
-                )
-                baseline[m] = val
-
-                if flag and file_result is not None:
-                    # All-or-nothing: include this file only if every field is
-                    # shape-compatible, so per-key normalization stays consistent.
-                    shapes_ok = all(
-                        result[key] is None
-                        or result[key].shape == file_result[key].shape
-                        for key in fields
-                    )
-                    if shapes_ok:
-                        mask[m] = 1
-                        for key in fields:
-                            data = file_result[key]
-                            if key == "saxs_1d":
-                                abs_cs_scale_tot += scale
-                            if result[key] is None:
-                                result[key] = data
-                            else:
-                                result[key] += data
-                    else:
-                        logger.info(f"data shape does not match, skipping {flist[m]}")
+                merge(m, _process_file_for_average(args_for(flist[m])))
     else:
         # Sequential processing for small datasets
         logger.info("Using sequential processing")
         for m in trange(tot_num):
-            flag, val, file_result, scale = _process_file_for_average(
-                (
-                    flist[m],
-                    work_dir,
-                    fields,
-                    avg_window,
-                    avg_qindex,
-                    avg_blmin,
-                    avg_blmax,
-                )
-            )
-            baseline[m] = val
-
-            if flag and file_result is not None:
-                # All-or-nothing: include this file only if every field is
-                # shape-compatible, so per-key normalization stays consistent.
-                shapes_ok = all(
-                    result[key] is None or result[key].shape == file_result[key].shape
-                    for key in fields
-                )
-                if shapes_ok:
-                    mask[m] = 1
-                    for key in fields:
-                        data = file_result[key]
-                        if key == "saxs_1d":
-                            abs_cs_scale_tot += scale
-                        if result[key] is None:
-                            result[key] = data
-                        else:
-                            result[key] += data
-                else:
-                    logger.info(f"data shape does not match, skipping {flist[m]}")
+            merge(m, _process_file_for_average(args_for(flist[m])))
 
     if np.sum(mask) == 0:
         logger.info("no dataset is valid; check the baseline criteria.")
@@ -889,7 +858,7 @@ def do_average(
     _write_average(original_file, save_path, result, input_paths=input_paths)
 
     # Final cleanup
-    del result
+    result.clear()  # release the averaged arrays (merge still refers to the dict)
     try:
         from ..threading.cleanup_optimized import smart_gc_collect
 
