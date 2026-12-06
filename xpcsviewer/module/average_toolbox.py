@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
@@ -121,7 +122,7 @@ class AverageToolbox(QtCore.QRunnable):
         with self._commit_lock:
             self.is_killed.set()
 
-    def _commit(self, publish) -> bool:
+    def _commit(self, publish: Callable[[], None]) -> bool:
         """Run ``publish`` unless the job was killed; ``True`` when it ran."""
         with self._commit_lock:
             if self.is_killed.is_set():
@@ -187,7 +188,7 @@ class AverageToolbox(QtCore.QRunnable):
             return
         if self.destination is None or save_path != self.kwargs.get("save_path"):
             self.destination = resolve_entry(save_path)  # called without setup()
-        save_path = self.destination
+        given, save_path = save_path, self.destination
         input_paths = [
             os.path.join(self.work_dir, self.model[i]) for i in range(len(self.model))
         ]
@@ -306,6 +307,8 @@ class AverageToolbox(QtCore.QRunnable):
         # published: from here on the job is "finished" whatever happens
         self._committed = True
         self.n_accepted = int(np.sum(mask))
+        # the output as the user named it (the writer evicted the resolved path)
+        _evict((given,))
 
         # Final cleanup to release memory (best effort: the output is published)
         del result
@@ -670,15 +673,22 @@ def _write_average(
         with contextlib.suppress(OSError):
             os.unlink(tmp_path)
         return False
-    # Readers may still hold the replaced file open or cached; the write itself
-    # succeeded, so a failure here is only logged.
-    for path in dict.fromkeys((save_path, destination, os.path.realpath(destination))):
+    _evict((save_path, destination, os.path.realpath(destination)))
+    return True
+
+
+def _evict(paths) -> None:
+    """Drop pooled handles and cached reads of a replaced output, best effort.
+
+    Readers may still hold the replaced file open or cached; the write itself
+    succeeded, so a failure here is only logged.
+    """
+    for path in dict.fromkeys(paths):
         try:
             evict_file(path)
             evict_cached_file(path)
         except Exception:
             logger.warning("could not drop cached reads of %s", path, exc_info=True)
-    return True
 
 
 def _identity(st) -> tuple:

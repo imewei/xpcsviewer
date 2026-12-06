@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from xpcsviewer.fileIO.aps_8idi import key as hdf_key
+from xpcsviewer.fileIO.hdf_reader import get
 from xpcsviewer.gui.qt_compat import QtCore
 from xpcsviewer.module import average_toolbox
 from xpcsviewer.module.average_toolbox import AverageToolbox
@@ -286,6 +287,28 @@ def test_destination_is_the_resolved_entry(tmp_path):
     job.setup(save_path=str(tmp_path / "link" / "out.h5"))
 
     assert job.destination == str(tmp_path / "real" / "out.h5")
+
+
+def test_a_gui_job_evicts_its_output_as_named_through_a_linked_directory(
+    tmp_path, clean_pool
+):
+    """A pooled reader keyed on ``link/out.h5`` sees the new average."""
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    named = tmp_path / "link" / "out.h5"
+    with h5py.File(tmp_path / "real" / "out.h5", "w") as f:
+        f[SAXS_2D] = np.zeros((1, 2, 2))
+
+    def pooled_read():
+        return get(str(named), ["saxs_2d"], "alias", use_pool=True)["saxs_2d"]
+
+    np.testing.assert_allclose(pooled_read(), 0.0)
+    job, _ = _job(tmp_path, named, value=5.0)
+
+    job.run()
+
+    assert job.status == "finished"
+    np.testing.assert_allclose(pooled_read(), 5.0)
 
 
 # ---------------------------------------------------------------------------

@@ -57,16 +57,29 @@ def _ended(viewer, job, detached=True):
 
 @pytest.mark.parametrize("status", ["finished", "failed", "killed"])
 def test_a_detached_job_names_its_output_file(shared_viewer, status):
-    job = SimpleNamespace(jid="j1", status=status, destination="/data/AvgA.h5")
+    job = SimpleNamespace(
+        jid="j1", status=status, destination="/data/AvgA.h5", n_accepted=2
+    )
 
     message = _ended(shared_viewer, job)
 
-    assert "/data/AvgA.h5" in message
-    assert status in message
+    assert message == f"Averaging job for /data/AvgA.h5 {status}"
+
+
+def test_a_detached_job_without_valid_data_says_nothing_was_written(shared_viewer):
+    job = SimpleNamespace(
+        jid="j4", status="finished", destination="/data/AvgA.h5", n_accepted=0
+    )
+
+    assert _ended(shared_viewer, job) == (
+        "Averaging job for /data/AvgA.h5 finished: no valid dataset; no output written"
+    )
 
 
 def test_the_current_job_ending_leaves_the_status_bar_to_the_poll(shared_viewer):
-    job = SimpleNamespace(jid="j2", status="finished", destination="/data/AvgB.h5")
+    job = SimpleNamespace(
+        jid="j2", status="finished", destination="/data/AvgB.h5", n_accepted=2
+    )
 
     assert _ended(shared_viewer, job, detached=False) == ""
 

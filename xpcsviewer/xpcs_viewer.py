@@ -3392,8 +3392,11 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         job = self.vk.retire_avg_job(jid)
         if job is None:
             return  # the current job: the 1 Hz poll reports it
+        status = job.status
+        if status == "finished" and job.n_accepted == 0:
+            status = "finished: no valid dataset; no output written"
         self.statusbar.showMessage(
-            f"Averaging job for {job.destination} {job.status}", 8000
+            f"Averaging job for {job.destination} {status}", 8000
         )
 
     def avg_kill_job(self):
