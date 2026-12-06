@@ -71,25 +71,33 @@ def test_earlier_plots_are_freed_after_replotting():
     assert [r() for r in old] == [None, None, None]
 
 
-def test_a_signal_after_a_wrapper_is_collected_is_harmless():
+def test_a_signal_after_a_wrapper_is_collected_is_harmless(capfd):
     lr = pg.LinearRegionItem([0.0, 1.0])
     tz = pg.PlotItem()
     intt._link_region_to_zoom(lr, tz)
+    before = tz.getViewBox().viewRange()[0]
+    capfd.readouterr()
 
     del lr
     gc.collect()
-
     tz.sigXRangeChanged.emit(tz, (0.0, 1.0))
 
+    # PySide6 prints a slot's exception to stderr instead of raising it
+    assert "Traceback" not in capfd.readouterr().err
+    assert tz.getViewBox().viewRange()[0] == before
 
-def test_a_signal_after_the_qt_object_is_deleted_is_harmless():
+
+def test_a_signal_after_the_qt_object_is_deleted_is_harmless(capfd):
     lr = pg.LinearRegionItem([0.0, 1.0])
     zoom = pg.PlotItem()
     intt._link_region_to_zoom(lr, zoom)
+    capfd.readouterr()
 
     shiboken6.delete(zoom)
-
     lr.setRegion((2.0, 3.0))
+
+    assert "Traceback" not in capfd.readouterr().err
+    assert lr.getRegion() == pytest.approx((2.0, 3.0))
 
 
 def test_disabled_zoom_creates_no_link():
