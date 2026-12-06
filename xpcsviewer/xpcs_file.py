@@ -53,7 +53,7 @@ from .fileIO.hdf_reader import (
 from .fileIO.hdf_reader_enhanced import get_enhanced_hdf5_reader
 from .fileIO.qmap_utils import Q_UNIT_DISPLAY, get_qmap
 from .module.twotime_utils import get_c2_stream, get_single_c2_from_hdf
-from .utils.exceptions import XPCSFileError, convert_exception
+from .utils.exceptions import XPCSFileError
 from .utils.lazy_loader import LazyHDF5Array, get_lazy_loader, register_lazy_hdf5
 from .utils.log_utils import log_timing
 from .utils.logging_config import get_logger
@@ -434,30 +434,7 @@ class XpcsFile:
         # avoid duplicated keys
         fields = list(set(fields))
 
-        # Use enhanced HDF5 reader for optimized batch reading
-        # Reuse the cached singleton set in __init__ to avoid repeated sys.modules lookups.
         try:
-            enhanced_reader = self._hdf5_reader
-            if enhanced_reader is None:
-                raise AttributeError("No enhanced HDF5 reader available")
-            batch_cache_key = f"{self._cache_prefix}_batch_metadata"
-
-            logger.debug(
-                f"Loading metadata fields using enhanced HDF5 reader: {fields}"
-            )
-            ret = enhanced_reader.read_multiple_datasets(
-                self.fname,
-                fields,
-                cache_key=batch_cache_key,
-                access_pattern="sequential",
-                use_aliases=True,
-            )
-
-        except (ImportError, ModuleNotFoundError, AttributeError) as e:
-            # Expected - enhanced reader not available, use fallback
-            logger.debug(
-                f"Enhanced HDF5 reader not available, using standard method: {e}"
-            )
             ret = batch_read_fields(
                 self.fname, fields, "alias", ftype="nexus", use_pool=True
             )
@@ -466,29 +443,12 @@ class XpcsFile:
             raise XPCSFileError(
                 f"Failed to read metadata from HDF5 file: {e}", file_path=self.fname
             ).add_recovery_suggestion("Check file permissions and disk space") from e
-        except Exception as enhanced_error:
-            # Unexpected enhanced reader errors - log and fallback
-            xpcs_error = convert_exception(
-                enhanced_error, "Enhanced HDF5 reader failed for metadata loading"
-            )
-            logger.warning(
-                f"Enhanced reader error: {xpcs_error}, falling back to standard method"
-            )
-            try:
-                ret = batch_read_fields(
-                    self.fname, fields, "alias", ftype="nexus", use_pool=True
-                )
-            except Exception as fallback_error:
-                # Both methods failed - this is critical
-                raise (
-                    XPCSFileError(
-                        "Both enhanced and standard HDF5 readers failed",
-                        file_path=self.fname,
-                    )
-                    .add_context("enhanced_error", str(enhanced_error))
-                    .add_context("fallback_error", str(fallback_error))
-                    .add_recovery_suggestion("Verify HDF5 file integrity")
-                ) from fallback_error
+        except Exception as exc:
+            raise (
+                XPCSFileError("HDF5 metadata read failed", file_path=self.fname)
+                .add_context("error", str(exc))
+                .add_recovery_suggestion("Verify HDF5 file integrity")
+            ) from exc
 
         if "Twotime" in self.atype:
             stride_frame = ret.pop("c2_stride_frame")
