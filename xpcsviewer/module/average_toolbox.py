@@ -642,7 +642,6 @@ def _write_average(
 
     def publish() -> None:
         nonlocal published
-        check_output_not_input(destination, input_paths)
         # The mode follows a final symlink (the file the user sees at that
         # path), while os.replace replaces the link itself.
         try:
@@ -650,6 +649,8 @@ def _write_average(
         except FileNotFoundError:
             mode = fresh_file_mode(os.path.dirname(destination))
         os.chmod(tmp_path, mode)
+        # last, so nothing can repoint the output at an input before the rename
+        check_output_not_input(destination, input_paths)
         os.replace(tmp_path, destination)
         published = True
 

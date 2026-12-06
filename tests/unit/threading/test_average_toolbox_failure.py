@@ -506,6 +506,40 @@ def test_standalone_refuses_an_output_that_became_an_input_during_put(
     assert not [n for n in os.listdir(tmp_path) if n.endswith(".tmp")]
 
 
+def test_output_repointed_at_an_input_during_the_mode_preparation_is_refused(
+    tmp_path, monkeypatch
+):
+    """The last input check sits right before the rename, after the chmod."""
+    a, b = tmp_path / "a.h5", tmp_path / "b.h5"
+    with h5py.File(a, "w") as f:
+        f[SAXS_2D] = np.zeros((1, 2, 2))
+    b.write_bytes(b"second input")
+    out, other = tmp_path / "out.h5", tmp_path / "other.h5"
+    other.write_bytes(b"unrelated")
+    out.symlink_to(other)
+    before = a.read_bytes()
+    real_chmod = average_toolbox.os.chmod
+
+    def chmod_then_repoint(path, mode):
+        real_chmod(path, mode)
+        out.unlink()
+        out.symlink_to(a)  # the output now is the input
+
+    monkeypatch.setattr(average_toolbox.os, "chmod", chmod_then_repoint)
+
+    with pytest.raises(ValueError, match="is an input file"):
+        average_toolbox._write_average(
+            str(a),
+            str(out),
+            {"saxs_2d": np.ones((1, 2, 2))},
+            input_paths=[str(a), str(b)],
+        )
+
+    assert a.read_bytes() == before
+    assert out.is_symlink()  # never replaced
+    assert not [n for n in os.listdir(tmp_path) if n.endswith(".tmp")]
+
+
 # ---------------------------------------------------------------------------
 # Staging is private, never writes through a source link, keeps permissions.
 # ---------------------------------------------------------------------------
