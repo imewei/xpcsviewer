@@ -5,7 +5,7 @@ import threading
 import time
 import traceback
 import uuid
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from shutil import copyfile
 
 # Third-party imports
@@ -18,6 +18,7 @@ from tqdm import tqdm, trange
 # Qt imports via compatibility layer
 from xpcsviewer.gui.qt_compat import QObject, QtCore, Slot
 from xpcsviewer.utils.logging_config import get_logger
+from xpcsviewer.utils.process_pool import create_pool, worker_count
 
 # Local imports
 from ..fileIO.hdf_reader import put
@@ -619,7 +620,7 @@ def do_average(
         fields: List of HDF5 field keys to average. Defaults to
             ``["saxs_2d", "saxs_1d", "g2", "g2_err"]``.
         n_jobs: Number of parallel workers. Defaults to
-            ``min(len(flist), cpu_count())``.
+            ``worker_count(len(flist))``: physical cores and available memory.
 
     Returns:
         numpy.ndarray | None: Per-file baseline values as a 1-D array,
@@ -648,7 +649,7 @@ def do_average(
 
     # Determine number of workers
     if n_jobs is None:
-        n_jobs = min(tot_num, multiprocessing.cpu_count())
+        n_jobs = worker_count(tot_num)
 
     # Use parallel processing for large datasets
     if tot_num >= 4 and n_jobs > 1:
@@ -661,7 +662,7 @@ def do_average(
         ]
 
         try:
-            with ProcessPoolExecutor(max_workers=n_jobs) as executor:
+            with create_pool(n_jobs) as executor:
                 results_parallel = list(
                     tqdm(
                         executor.map(_process_file_for_average, args_list),

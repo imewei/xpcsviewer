@@ -6,9 +6,11 @@ fixtures from specialized modules.
 
 import logging
 import os
+import time
 import warnings
 from pathlib import Path
 
+import psutil
 import pytest
 
 # Import h5py with fallback
@@ -939,3 +941,21 @@ def mock_viewer_kernel(mock_xpcs_file, mock_matplotlib_handler, mock_pyqtgraph_h
     kernel.add_roi = MagicMock(return_value={"index": 0, "type": "ring"})
 
     return kernel
+
+
+@pytest.fixture
+def process_ended():
+    """Return a function that waits for a process to end and reports whether it did."""
+
+    def _process_ended(pid: int, timeout: float = 10.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                    return True
+            except psutil.NoSuchProcess:
+                return True
+            time.sleep(0.05)
+        return False
+
+    return _process_ended

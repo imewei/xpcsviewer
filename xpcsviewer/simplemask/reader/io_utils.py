@@ -5,19 +5,20 @@ free-threaded-Python (no-GIL) fast path that bypasses HDF5 entirely via
 os.pread + a ctypes LZ4 binding for LZ4-chunked datasets. That optimization
 is tied to their specific production filesystem and HDF5 filter setup; add
 it here if profiling on this project's actual deployment shows the
-multiprocessing.Pool path below is a real bottleneck.
+process-pool path below is a real bottleneck.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from multiprocessing import Pool, cpu_count
 from typing import cast
 
 import h5py
 import hdf5plugin  # noqa: F401  # registers HDF5 compression plugins
 import numpy as np
+
+from xpcsviewer.utils.process_pool import create_pool, worker_count
 
 logger = logging.getLogger(__name__)
 
@@ -115,18 +116,17 @@ def average_frames_parallel(
             total /= num_frames
             return total.astype(np.float32)
 
-        if num_processes is None:
-            num_processes = max(1, cpu_count() // 2)
-
         chunks = [
             (file_path, dataset_name, i, min(i + chunk_size, stop))
             for i in range(start_frame, stop, chunk_size)
         ]
     # h5py file is closed here; all needed metadata is in local variables.
 
+    if num_processes is None:
+        num_processes = worker_count(len(chunks))
     num_processes = min(len(chunks), num_processes)
     logger.info("using %d cores to load %d frames", num_processes, num_frames)
-    with Pool(processes=num_processes) as pool:
-        results = pool.starmap(process_chunk, chunks)
+    with create_pool(num_processes) as pool:
+        results = list(pool.map(process_chunk, *zip(*chunks, strict=True)))
 
     return (cast(np.ndarray, sum(results)) / num_frames).astype(np.float32)

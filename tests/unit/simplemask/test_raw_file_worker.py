@@ -217,7 +217,9 @@ def test_raw_worker_all_frames_use_one_bounded_reduction(
             reduction.setattr(h5py, "File", record_open)
             reduction.setattr(h5py.Dataset, "__getitem__", record_slice)
             reduction.setattr(
-                io_utils, "Pool", Mock(side_effect=AssertionError("pool started"))
+                io_utils,
+                "create_pool",
+                Mock(side_effect=AssertionError("pool started")),
             )
             return average_frames(*args, **kwargs)
 
