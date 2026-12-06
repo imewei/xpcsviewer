@@ -77,6 +77,20 @@ from .utils.vectorized_roi import (
 logger = get_logger(__name__)
 
 
+def _require_numeric(value: Any, name: str, fname: str) -> None:
+    """Reject text, bytes, null and bool inputs of a C2 time step.
+
+    Bool is refused too: it is a flag, not a time factor. This must run before the
+    multiplication, because ``int * str`` is string repetition, not an error.
+    """
+    if np.asarray(value).dtype.kind not in "iuf":
+        raise XPCSFileError(
+            f"C2 time step in {fname} is malformed: {name} must be numeric, "
+            f"got {type(value).__name__}",
+            file_path=fname,
+        )
+
+
 def _scalar_time_step(value: Any, fname: str) -> float:
     """Return a one-element time step as a plain float (hashable for caching)."""
     if np.size(value) != 1:
@@ -484,11 +498,13 @@ class XpcsFile:
 
         if "Twotime" in self.atype:
             c2_t0 = ret["t0"]
+            _require_numeric(c2_t0, "t0", self.fname)
             for key in ("c2_stride_frame", "c2_avg_frame"):
                 factor = ret.pop(key)
                 if factor is None:
                     logger.warning("%s missing in %s; using 1", key, self.fname)
                     factor = 1
+                _require_numeric(factor, key, self.fname)
                 try:
                     c2_t0 = c2_t0 * factor
                 except (TypeError, ValueError) as exc:

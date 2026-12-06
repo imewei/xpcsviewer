@@ -306,6 +306,18 @@ def test_multi_element_or_empty_stride_is_rejected(tmp_path, clean_pool, stride)
         ({"t0": np.inf}, "inf-t0"),
         ({"stride": np.inf}, "inf-stride"),
         ({"stride": np.nan}, "nan-stride"),
+        # an integer t0 turns "int * str" into string repetition, not an error
+        ({"t0": np.int64(3), "stride": "2", "avg": 1}, "int-t0-text-stride"),
+        ({"t0": np.int64(3), "stride": b"2", "avg": 1}, "int-t0-bytes-stride"),
+        (
+            {"t0": np.int64(1), "avg": "5", "omit": ("c2_stride_frame",)},
+            "int-t0-text-avg-no-stride",
+        ),
+        ({"t0": np.int64(1), "avg": b"5", "omit": ("c2_stride_frame",)}, "int-bytes"),
+        ({"t0": np.int64(3), "avg": "2"}, "int-t0-text-avg"),
+        ({"t0": h5py.Empty("f8")}, "null-t0"),
+        ({"stride": True}, "bool-stride"),
+        ({"avg": True}, "bool-avg"),
     ],
     ids=lambda v: "" if isinstance(v, dict) else v,
 )
@@ -320,13 +332,25 @@ def test_malformed_or_non_finite_c2_time_step_is_an_xpcs_file_error(
     assert excinfo.value.context["file_path"] == fname
 
 
+def test_integer_t0_with_numeric_factors_is_their_product(tmp_path, clean_pool):
+    fname = _write_twotime(tmp_path / "tt_int.h5", t0=np.int64(3), stride=2, avg=3)
+
+    c2_t0 = XpcsFile.load_data(_twotime_stub(fname))["c2_t0"]
+
+    assert c2_t0 == 18.0
+    assert isinstance(c2_t0, float)
+
+
 def test_malformed_c2_time_step_keeps_its_cause(tmp_path, clean_pool):
-    fname = _write_twotime(tmp_path / "tt_cause.h5", stride="2")
+    # mismatched stride/average shapes fail in the multiplication itself
+    fname = _write_twotime(
+        tmp_path / "tt_cause.h5", stride=np.array([2.0, 3.0]), avg=np.ones(3)
+    )
 
     with pytest.raises(XPCSFileError, match="is malformed") as excinfo:
         XpcsFile.load_data(_twotime_stub(fname))
 
-    assert isinstance(excinfo.value.__cause__, TypeError)
+    assert isinstance(excinfo.value.__cause__, ValueError)
     assert excinfo.value.context["error"] == str(excinfo.value.__cause__)
 
 
