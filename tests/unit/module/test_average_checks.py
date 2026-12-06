@@ -2,6 +2,7 @@
 
 import logging
 import os
+import sys
 
 import h5py
 import numpy as np
@@ -20,6 +21,10 @@ from xpcsviewer.module.average_checks import (
     resolve_entry,
     same_coord,
     same_destination,
+)
+
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX mode/symlink semantics"
 )
 
 SAXS_2D = hdf_key["nexus"]["saxs_2d"]
@@ -47,6 +52,7 @@ def test_relative_and_absolute_spellings_are_the_same_file(tmp_path, monkeypatch
         check_output_not_input(src, ["./sub/../a.h5"])
 
 
+@posix_only
 def test_symlink_to_an_input_is_refused(tmp_path):
     src = _file(tmp_path / "a.h5")
     link = tmp_path / "link.h5"
@@ -78,6 +84,7 @@ def test_no_inputs_never_collides():
     check_output_not_input("anything.h5", [])
 
 
+@posix_only
 def test_resolve_entry_follows_a_symlinked_parent_but_not_the_leaf(tmp_path):
     (tmp_path / "b" / "inside").mkdir(parents=True)
     (tmp_path / "a").mkdir()
@@ -116,6 +123,7 @@ def aliased_tree(tmp_path):
     return tmp_path
 
 
+@posix_only
 @pytest.mark.parametrize("out_dir", ["a", "b"])
 def test_both_identities_of_an_input_are_protected(aliased_tree, out_dir):
     """The pooled reader opens abspath (a/source.h5); a direct open b/source.h5."""
@@ -220,6 +228,7 @@ def test_every_key_is_checked_not_just_the_first(tmp_path):
         assert_destinations_local(staged, ["/ok/x", "/xpcs/bad/y"])
 
 
+@posix_only
 def test_fresh_file_mode_is_what_a_new_file_gets(tmp_path):
     old = os.umask(0o027)
     try:
@@ -507,6 +516,7 @@ def test_same_destination_equal_entries(tmp_path):
     assert not same_destination(entry, str(tmp_path / "y.h5"))
 
 
+@posix_only
 def test_same_destination_through_a_link_or_a_hard_link(tmp_path):
     target = tmp_path / "t.h5"
     target.write_bytes(b"x")
@@ -516,6 +526,7 @@ def test_same_destination_through_a_link_or_a_hard_link(tmp_path):
     assert same_destination(str(tmp_path / "hard.h5"), str(target))
 
 
+@posix_only
 def test_same_destination_through_a_dangling_link(tmp_path):
     (tmp_path / "soft.h5").symlink_to(tmp_path / "absent.h5")
     assert same_destination(str(tmp_path / "soft.h5"), str(tmp_path / "absent.h5"))

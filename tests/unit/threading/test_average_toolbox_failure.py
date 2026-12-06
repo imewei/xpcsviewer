@@ -4,6 +4,7 @@ import functools
 import logging
 import os
 import re
+import sys
 import time
 from concurrent.futures import Future
 from unittest.mock import MagicMock
@@ -19,6 +20,10 @@ from xpcsviewer.module import average_toolbox
 from xpcsviewer.module.average_checks import check_baseline, same_coord
 from xpcsviewer.module.average_toolbox import AverageToolbox
 from xpcsviewer.xpcs_viewer import XpcsViewer
+
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX mode/symlink semantics"
+)
 
 JID = 7
 LOGGER = "xpcsviewer.module.average_toolbox"
@@ -542,6 +547,7 @@ def test_standalone_cleanup_failure_after_the_publish_still_returns_the_baseline
     assert "cleanup after averaging failed" in caplog.text
 
 
+@posix_only
 def test_output_repointed_at_an_input_during_the_mode_preparation_is_refused(
     tmp_path, monkeypatch
 ):
@@ -622,6 +628,7 @@ def _spying_put(monkeypatch):
     return modes
 
 
+@posix_only
 def test_existing_output_keeps_its_permissions(tmp_path):
     origin, save_path = _template(tmp_path), tmp_path / "out.h5"
     save_path.write_bytes(b"previous average")
@@ -634,6 +641,7 @@ def test_existing_output_keeps_its_permissions(tmp_path):
         np.testing.assert_allclose(f[SAXS_2D][()], np.ones((1, 2, 2)))
 
 
+@posix_only
 def test_new_output_gets_the_mode_of_a_freshly_created_file(tmp_path):
     origin, save_path = _template(tmp_path), tmp_path / "out.h5"
     old = os.umask(0o027)
@@ -651,6 +659,7 @@ def test_new_output_gets_the_mode_of_a_freshly_created_file(tmp_path):
     assert sorted(os.listdir(tmp_path)) == ["origin.h5", "out.h5"]
 
 
+@posix_only
 def test_staging_file_is_private_from_the_first_byte_of_the_copy(tmp_path, monkeypatch):
     origin, save_path = _template(tmp_path), tmp_path / "out.h5"
     during_copy = []
@@ -673,6 +682,7 @@ def test_staging_file_is_private_from_the_first_byte_of_the_copy(tmp_path, monke
     assert during_put == [0o600]
 
 
+@posix_only
 def test_failed_write_leaves_the_old_files_mode_and_bytes(tmp_path, monkeypatch):
     origin, save_path = _template(tmp_path), tmp_path / "out.h5"
     save_path.write_bytes(b"previous average")
@@ -1606,6 +1616,7 @@ def test_staging_descriptor_is_closed_when_it_cannot_be_wrapped(tmp_path, monkey
 # --- the reader resolves each operand once: read, stamp and copy agree ------
 
 
+@posix_only
 @pytest.mark.parametrize("route", ["gui-seq", "serial"])
 def test_symlinked_parent_operand_is_the_file_read_stamped_and_copied(
     tmp_path, monkeypatch, clean_pool, route
@@ -1971,6 +1982,7 @@ def test_a_gate_that_runs_publish_reports_it(tmp_path):
         np.testing.assert_allclose(f[SAXS_2D][()], RESULT["saxs_2d"])
 
 
+@posix_only
 def test_symlinked_parent_then_dotdot_stages_renames_and_evicts_one_entry(
     tmp_path, monkeypatch
 ):
@@ -1999,6 +2011,7 @@ def test_symlinked_parent_then_dotdot_stages_renames_and_evicts_one_entry(
     assert entry in evicted
 
 
+@posix_only
 def test_a_symlinked_output_is_replaced_as_a_link_and_its_entry_evicted(
     tmp_path, monkeypatch
 ):

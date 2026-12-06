@@ -2,6 +2,7 @@
 
 import logging
 import os
+import sys
 import threading
 from unittest.mock import MagicMock
 
@@ -17,6 +18,10 @@ from xpcsviewer.module.average_checks import resolve_entry
 from xpcsviewer.module.average_toolbox import AverageToolbox
 from xpcsviewer.viewer_kernel import ViewerKernel
 from xpcsviewer.xpcs_viewer import XpcsViewer
+
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX mode/symlink semantics"
+)
 
 SAXS_2D = hdf_key["nexus"]["saxs_2d"]
 TIMEOUT = 10  # seconds; every wait is on an event, never a sleep
@@ -279,6 +284,7 @@ def test_a_failed_job_emits_finished_and_ended_once(tmp_path):
     assert events == {"finished": 1, "ended": [job.jid]}
 
 
+@posix_only
 def test_destination_is_the_resolved_entry(tmp_path):
     (tmp_path / "real").mkdir()
     (tmp_path / "link").symlink_to(tmp_path / "real")
@@ -290,6 +296,7 @@ def test_destination_is_the_resolved_entry(tmp_path):
     assert job.destination == str(tmp_path / "real" / "out.h5")
 
 
+@posix_only
 def test_a_gui_job_evicts_its_output_as_named_through_a_linked_directory(
     tmp_path, clean_pool
 ):
@@ -389,7 +396,7 @@ def test_a_job_that_never_started_is_dropped(tmp_path):
     assert kernel._detached_avg_workers == []
 
 
-@pytest.mark.parametrize("symlink", [False, True])
+@pytest.mark.parametrize("symlink", [False, pytest.param(True, marks=posix_only)])
 def test_a_b_c_sequence_kills_a_when_c_writes_its_file(tmp_path, symlink):
     """A to x, B to y, C to x: A is killed when C is submitted."""
     kernel = ViewerKernel(str(tmp_path))
