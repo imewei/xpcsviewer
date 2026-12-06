@@ -4,7 +4,6 @@ import pytest
 
 from xpcsviewer import file_locator
 from xpcsviewer.gui.qt_compat import QtCore
-from xpcsviewer.xpcs_viewer import XpcsViewer
 
 G2_TAB = 4
 AVERAGE_TAB = 10
@@ -22,11 +21,9 @@ class RecordingKernel(file_locator.FileLocator):
 
 
 @pytest.fixture
-def viewer(qtbot, monkeypatch, tmp_path):
-    monkeypatch.setattr(XpcsViewer, "_restore_session", lambda self: None)
-    monkeypatch.setattr(XpcsViewer, "closeEvent", lambda self, event: event.accept())
-    window = XpcsViewer()
-    qtbot.addWidget(window)
+def viewer(shared_viewer, monkeypatch, tmp_path):
+    """The shared viewer (see conftest.py) with a recording kernel."""
+    window = shared_viewer
     window.vk = RecordingKernel(str(tmp_path))
     for name in ("update_box", "update_tab_availability", "init_average"):
         monkeypatch.setattr(window, name, lambda *args, **kwargs: None)

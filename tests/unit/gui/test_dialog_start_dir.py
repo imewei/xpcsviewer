@@ -6,17 +6,13 @@ from unittest.mock import Mock
 import pytest
 
 from xpcsviewer.gui.qt_compat import QtWidgets
-from xpcsviewer.xpcs_viewer import XpcsViewer
 
 
 @pytest.fixture
-def viewer(qtbot, monkeypatch, tmp_path):
-    monkeypatch.setattr(XpcsViewer, "_restore_session", lambda self: None)
-    monkeypatch.setattr(XpcsViewer, "closeEvent", lambda self, event: event.accept())
-    window = XpcsViewer()
-    qtbot.addWidget(window)
-    window.work_dir.setText(str(tmp_path))
-    return window
+def viewer(shared_viewer, tmp_path):
+    """The shared viewer (see conftest.py), browsing tmp_path."""
+    shared_viewer.work_dir.setText(str(tmp_path))
+    return shared_viewer
 
 
 @pytest.fixture
