@@ -595,11 +595,12 @@ def _write_average(
         os.replace(tmp_path, save_path)
 
     try:
-        with os.fdopen(os.open(template_path, _TEMPLATE_FLAGS), "rb") as src:
-            _check_template(src.fileno(), template_path, template_signature)
+        src_fd = os.open(template_path, _TEMPLATE_FLAGS)
+        # S_ISREG before fdopen: fdopen refuses a directory before any check
+        with _own_fd(src_fd, "rb", template_path, template_signature) as src:
             # O_EXCL at 0600 before the first byte: never readable by others
             fd = os.open(tmp_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            with os.fdopen(fd, "wb") as dst:
+            with _own_fd(fd, "wb") as dst:
                 copyfileobj(src, dst, 1 << 20)
             _check_template(src.fileno(), template_path, template_signature)
         assert_destinations_local(tmp_path, [hdf_key["nexus"][k] for k in result])
@@ -635,6 +636,21 @@ def _check_template(fd, template_path, signature) -> None:
         raise ValueError(f"template {template_path} is not a regular file")
     if signature is not None and _identity(st) != tuple(signature):
         raise RuntimeError(f"reference file changed during averaging: {template_path}")
+
+
+def _own_fd(fd, mode, template_path=None, signature=None):
+    """Return a file object owning ``fd``; on any failure ``fd`` is closed.
+
+    With ``template_path``, the descriptor is first checked by
+    ``_check_template`` (regular file, identity).
+    """
+    try:
+        if template_path is not None:
+            _check_template(fd, template_path, signature)
+        return os.fdopen(fd, mode)
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 @dataclass(frozen=True)

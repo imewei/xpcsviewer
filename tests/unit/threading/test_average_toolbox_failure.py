@@ -1494,6 +1494,45 @@ def test_fifo_template_is_refused_without_blocking(tmp_path):
     assert sorted(os.listdir(tmp_path)) == ["origin.h5"]
 
 
+def _open_fds():
+    return len(os.listdir("/proc/self/fd"))
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
+def test_directory_template_is_refused_and_its_descriptor_closed(tmp_path):
+    """On Linux ``os.open`` accepts a directory; the S_ISREG check on that
+    descriptor must refuse it and the descriptor must be closed."""
+    template, save_path = tmp_path / "origin.h5", tmp_path / "out.h5"
+    template.mkdir()
+    before = _open_fds()
+
+    with pytest.raises(ValueError, match="not a regular file"):
+        average_toolbox._write_average(str(template), str(save_path), RESULT)
+
+    assert _open_fds() == before
+    assert sorted(os.listdir(tmp_path)) == ["origin.h5"]
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
+def test_staging_descriptor_is_closed_when_it_cannot_be_wrapped(tmp_path, monkeypatch):
+    origin, save_path = _template(tmp_path), tmp_path / "out.h5"
+    real_fdopen = os.fdopen
+
+    def fdopen(fd, mode="r", *args, **kwargs):
+        if "w" in mode:
+            raise OSError("cannot wrap the staging descriptor")
+        return real_fdopen(fd, mode, *args, **kwargs)
+
+    monkeypatch.setattr(average_toolbox.os, "fdopen", fdopen)
+    before = _open_fds()
+
+    with pytest.raises(OSError, match="cannot wrap"):
+        average_toolbox._write_average(str(origin), str(save_path), RESULT)
+
+    assert _open_fds() == before
+    assert sorted(os.listdir(tmp_path)) == ["origin.h5"]
+
+
 # --- the reader resolves each operand once: read, stamp and copy agree ------
 
 
