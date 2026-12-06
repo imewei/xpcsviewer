@@ -1,4 +1,5 @@
 # Standard library imports
+import contextlib
 import multiprocessing
 import os
 import threading
@@ -230,8 +231,7 @@ class AverageToolbox(QtCore.QRunnable):
         )
 
         logger.info(f"create file: {save_path}")
-        copyfile(self.origin_path, save_path)
-        put(save_path, result, ftype="nexus", mode="alias")
+        _write_average(self.origin_path, save_path, result)
 
         # Final cleanup to release memory
         del result
@@ -574,6 +574,23 @@ class AverageToolbox(QtCore.QRunnable):
         return tree
 
 
+def _write_average(origin_path, save_path, result):
+    """Write the averaged result to ``save_path``, or leave ``save_path`` untouched.
+
+    The result is written into a temporary sibling (same directory, so the final
+    rename stays on one file system) and moved over ``save_path`` only on success.
+    """
+    tmp_path = f"{save_path}.{uuid.uuid4().hex}.tmp"
+    try:
+        copyfile(origin_path, tmp_path)
+        put(tmp_path, result, ftype="nexus", mode="alias")
+        os.replace(tmp_path, save_path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
+
+
 def _process_file_for_average(args):
     """Helper function for parallel file processing in do_average"""
     fname, work_dir, fields, avg_window, avg_qindex, avg_blmin, avg_blmax = args
@@ -817,8 +834,7 @@ def do_average(
     if save_path is None:
         save_path = "AVG" + os.path.basename(flist[0])
     logger.info(f"create file: {save_path}")
-    copyfile(original_file, save_path)
-    put(save_path, result, ftype="nexus", mode="alias")
+    _write_average(original_file, save_path, result)
 
     # Final cleanup
     del result

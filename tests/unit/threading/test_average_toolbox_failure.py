@@ -1,12 +1,15 @@
 """A failing average job must be released: logged, marked, and signalled."""
 
 import logging
+import os
 import time
 from unittest.mock import MagicMock
 
+import h5py
 import numpy as np
 import pytest
 
+from xpcsviewer.fileIO.aps_8idi import key as hdf_key
 from xpcsviewer.module import average_toolbox
 from xpcsviewer.module.average_toolbox import AverageToolbox
 from xpcsviewer.xpcs_viewer import XpcsViewer
@@ -143,6 +146,93 @@ def _run_sequential(toolbox, monkeypatch, window=(0.95, 1.05)):
         window,
     )
     return mask
+
+
+# ---------------------------------------------------------------------------
+# The result file is written atomically: a failed write keeps the old output.
+# ---------------------------------------------------------------------------
+
+SAXS_2D = hdf_key["nexus"]["saxs_2d"]
+
+
+def _average_job(tmp_path, monkeypatch, save_path):
+    """A two-file job whose files pass the baseline; the first is a real HDF5."""
+    with h5py.File(tmp_path / "f0_0001.h5", "w") as f:
+        f[SAXS_2D] = np.zeros((1, 2, 2))
+    monkeypatch.setattr(
+        average_toolbox, "XF", lambda path, fields=None: _FakeXF(np.ones((5, 1)))
+    )
+    toolbox, events = _make(tmp_path)
+    toolbox.setup(save_path=str(save_path), fields=["saxs_2d"])
+    return toolbox, events
+
+
+def _failing_put(*args, **kwargs):
+    raise OSError("disk full")
+
+
+def test_successful_average_writes_the_result(tmp_path, monkeypatch):
+    save_path = tmp_path / "out.h5"
+    toolbox, events = _average_job(tmp_path, monkeypatch, save_path)
+
+    toolbox.run()
+
+    assert toolbox.status == "finished"
+    assert events["finished"] == 1
+    with h5py.File(save_path, "r") as f:
+        np.testing.assert_allclose(f[SAXS_2D][()], np.ones((1, 2, 2)))
+    assert sorted(os.listdir(tmp_path)) == ["f0_0001.h5", "out.h5"]
+
+
+def test_failed_write_leaves_no_output_file(tmp_path, monkeypatch):
+    save_path = tmp_path / "out.h5"
+    toolbox, events = _average_job(tmp_path, monkeypatch, save_path)
+    monkeypatch.setattr(average_toolbox, "put", _failing_put)
+
+    toolbox.run()
+
+    assert toolbox.status == "failed"
+    assert events["finished"] == 1
+    assert sorted(os.listdir(tmp_path)) == ["f0_0001.h5"]
+
+
+def test_failed_write_keeps_the_previous_output(tmp_path, monkeypatch):
+    save_path = tmp_path / "out.h5"
+    save_path.write_bytes(b"previous average")
+    toolbox, events = _average_job(tmp_path, monkeypatch, save_path)
+    monkeypatch.setattr(average_toolbox, "put", _failing_put)
+
+    toolbox.run()
+
+    assert toolbox.status == "failed"
+    assert events["finished"] == 1
+    assert save_path.read_bytes() == b"previous average"
+    assert sorted(os.listdir(tmp_path)) == ["f0_0001.h5", "out.h5"]
+
+
+def test_standalone_failed_write_keeps_the_previous_output(tmp_path, monkeypatch):
+    with h5py.File(tmp_path / "f0.h5", "w") as f:
+        f[SAXS_2D] = np.zeros((1, 2, 2))
+    save_path = tmp_path / "out.h5"
+    save_path.write_bytes(b"previous average")
+    monkeypatch.setattr(
+        average_toolbox,
+        "_process_file_for_average",
+        lambda args: (True, 1.0, {"saxs_2d": np.ones((2, 2))}, 1.0),
+    )
+    monkeypatch.setattr(average_toolbox, "put", _failing_put)
+
+    with pytest.raises(OSError, match="disk full"):
+        average_toolbox.do_average(
+            ["f0.h5"],
+            work_dir=str(tmp_path),
+            save_path=str(save_path),
+            fields=["saxs_2d"],
+            n_jobs=1,
+        )
+
+    assert save_path.read_bytes() == b"previous average"
+    assert sorted(os.listdir(tmp_path)) == ["f0.h5", "out.h5"]
 
 
 def _records(caplog, needle):

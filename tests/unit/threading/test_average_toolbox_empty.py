@@ -3,6 +3,7 @@
 import logging
 import multiprocessing
 import os
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -180,7 +181,10 @@ class _FakeXF:
 def _average(tmp_path, monkeypatch, parallel, mixed):
     monkeypatch.setattr(_FakeXF, "mixed", mixed, raising=False)
     monkeypatch.setattr("xpcsviewer.module.average_toolbox.XF", _FakeXF)
-    monkeypatch.setattr("xpcsviewer.module.average_toolbox.copyfile", lambda *a: None)
+    monkeypatch.setattr(
+        "xpcsviewer.module.average_toolbox.copyfile",
+        lambda src, dst: Path(dst).touch(),
+    )
     written = {}
     monkeypatch.setattr(
         "xpcsviewer.module.average_toolbox.put",

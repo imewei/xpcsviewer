@@ -2,6 +2,7 @@
 
 import multiprocessing
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -26,7 +27,7 @@ def test_integer_first_file_does_not_truncate_or_inflate_count(
 ):
     target = "xpcsviewer.module.average_toolbox"
     monkeypatch.setattr(f"{target}.XF", _fake_xf)
-    monkeypatch.setattr(f"{target}.copyfile", lambda *a: None)
+    monkeypatch.setattr(f"{target}.copyfile", lambda src, dst: Path(dst).touch())
     written = {}
     monkeypatch.setattr(
         f"{target}.put", lambda path, result, **k: written.update(result)
