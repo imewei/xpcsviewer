@@ -387,3 +387,105 @@ def test_enhanced_reader_cache_drops_only_the_replaced_file(tmp_path):
 
     assert cache.get_cached_data(replaced, SAXS_2D, None) is None
     assert cache.get_cached_data(kept, SAXS_2D, None) is not None
+
+
+# ---------------------------------------------------------------------------
+# The output is never an input: refused before staging and again at publish.
+# ---------------------------------------------------------------------------
+
+
+def test_write_average_refuses_an_output_that_is_an_input(tmp_path, monkeypatch):
+    a, b = tmp_path / "a.h5", tmp_path / "b.h5"
+    a.write_bytes(b"template")
+    b.write_bytes(b"second input")
+    puts = []
+    monkeypatch.setattr(average_toolbox, "put", lambda *a, **k: puts.append(a))
+
+    with pytest.raises(ValueError, match="is an input file"):
+        average_toolbox._write_average(str(a), str(b), {}, input_paths=[str(a), str(b)])
+
+    assert puts == []  # refused before anything was staged
+    assert b.read_bytes() == b"second input"
+    assert sorted(os.listdir(tmp_path)) == ["a.h5", "b.h5"]
+
+
+def test_job_whose_output_is_an_input_fails_without_reading(tmp_path):
+    toolbox, events = _make(tmp_path)
+    toolbox.setup(save_path=str(tmp_path / "f1_0001.h5"))
+
+    toolbox.run()
+
+    assert toolbox.status == "failed"
+    assert events["finished"] == 1
+    assert toolbox.n_accepted == 0
+
+
+def _rejecting_xf(path, fields=None):
+    """f0 passes the baseline, f1 does not."""
+    return _FakeXF(np.full((5, 1), 1.5 if "f1_" in path else 1.0))
+
+
+def _link_output_to_input_during_put(monkeypatch, save_path, target):
+    real_put = average_toolbox.put
+
+    def put_then_repoint(*args, **kwargs):
+        real_put(*args, **kwargs)
+        os.link(target, save_path)  # the output now is the input
+
+    monkeypatch.setattr(average_toolbox, "put", put_then_repoint)
+
+
+@pytest.mark.parametrize("target", ["f0_0001.h5", "f1_0001.h5"])
+def test_gui_job_refuses_an_output_that_became_an_input_during_put(
+    tmp_path, monkeypatch, target
+):
+    """The second check catches the new input, accepted (f0) or rejected (f1)."""
+    for name in ("f0_0001.h5", "f1_0001.h5"):
+        with h5py.File(tmp_path / name, "w") as f:
+            f[SAXS_2D] = np.zeros((1, 2, 2))
+    monkeypatch.setattr(average_toolbox, "XF", _rejecting_xf)
+    save_path = tmp_path / "out.h5"
+    toolbox, events = _make(tmp_path)
+    toolbox.setup(save_path=str(save_path), fields=["saxs_2d"])
+    before = (tmp_path / target).read_bytes()
+    _link_output_to_input_during_put(monkeypatch, save_path, tmp_path / target)
+
+    toolbox.run()
+
+    assert toolbox.status == "failed"
+    assert events["finished"] == 1
+    assert (tmp_path / target).read_bytes() == before
+    assert not [n for n in os.listdir(tmp_path) if n.endswith(".tmp")]
+
+
+@pytest.mark.parametrize("target", ["f0.h5", "f1.h5"])
+def test_standalone_refuses_an_output_that_became_an_input_during_put(
+    tmp_path, monkeypatch, target
+):
+    for name in ("f0.h5", "f1.h5"):
+        with h5py.File(tmp_path / name, "w") as f:
+            f[SAXS_2D] = np.zeros((1, 2, 2))
+    monkeypatch.setattr(
+        average_toolbox,
+        "_process_file_for_average",
+        lambda args: (
+            (True, 1.0, {"saxs_2d": np.ones((2, 2))}, 1.0)
+            if args[0] == "f0.h5"
+            else (False, 1.5, None, 1.0)
+        ),
+    )
+    save_path = tmp_path / "out.h5"
+    before = (tmp_path / target).read_bytes()
+    _link_output_to_input_during_put(monkeypatch, save_path, tmp_path / target)
+
+    with pytest.raises(ValueError, match="is an input file"):
+        average_toolbox.do_average(
+            ["f0.h5", "f1.h5"],
+            work_dir=str(tmp_path),
+            save_path=str(save_path),
+            fields=["saxs_2d"],
+            n_jobs=1,
+        )
+
+    assert (tmp_path / target).read_bytes() == before
+    assert not [n for n in os.listdir(tmp_path) if n.endswith(".tmp")]

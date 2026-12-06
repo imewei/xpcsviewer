@@ -26,6 +26,7 @@ from ..fileIO.hdf_reader_enhanced import evict_cached_file
 from ..helper.listmodel import ListDataModel
 from ..xpcs_file import MemoryMonitor
 from ..xpcs_file import XpcsFile as XF
+from .average_checks import check_output_not_input
 
 logger = get_logger(__name__)
 
@@ -132,6 +133,10 @@ class AverageToolbox(QtCore.QRunnable):
             # killed while still queued: never open a file
             self.status = "killed"
             return
+        input_paths = [
+            os.path.join(self.work_dir, self.model[i]) for i in range(len(self.model))
+        ]
+        check_output_not_input(save_path, input_paths)
         self.stime = time.strftime("%H:%M:%S")
         self.status = "running"
         self.n_accepted = 0
@@ -231,7 +236,7 @@ class AverageToolbox(QtCore.QRunnable):
         )
 
         logger.info(f"create file: {save_path}")
-        _write_average(self.origin_path, save_path, result)
+        _write_average(self.origin_path, save_path, result, input_paths=input_paths)
 
         # Final cleanup to release memory
         del result
@@ -573,17 +578,36 @@ class AverageToolbox(QtCore.QRunnable):
         return tree
 
 
-def _write_average(origin_path, save_path, result):
+def _write_average(
+    template_path, save_path, result, input_paths=(), publish_gate=None
+) -> bool:
     """Write the averaged result to ``save_path``, or leave ``save_path`` untouched.
 
     The result is written into a temporary sibling (same directory, so the final
     rename stays on one file system) and moved over ``save_path`` only on success.
+    ``save_path`` must not be one of ``input_paths``: that is checked before
+    staging and again in ``publish()``, right before the rename.
+
+    ``publish_gate(publish)``, when given, decides whether ``publish`` runs and
+    returns ``False`` to refuse it. Returns ``True`` once the output is published,
+    ``False`` when the gate refused (the staged file is removed).
     """
+    check_output_not_input(save_path, input_paths)
     tmp_path = f"{save_path}.{uuid.uuid4().hex}.tmp"
-    try:
-        copyfile(origin_path, tmp_path)
-        put(tmp_path, result, ftype="nexus", mode="alias")
+
+    def publish() -> None:
+        check_output_not_input(save_path, input_paths)
         os.replace(tmp_path, save_path)
+
+    try:
+        copyfile(template_path, tmp_path)
+        put(tmp_path, result, ftype="nexus", mode="alias")
+        if publish_gate is None:
+            publish()
+        elif not publish_gate(publish):
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
+            return False
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp_path)
@@ -595,6 +619,7 @@ def _write_average(origin_path, save_path, result):
         evict_cached_file(save_path)
     except Exception:
         logger.warning("could not drop cached reads of %s", save_path, exc_info=True)
+    return True
 
 
 def _process_file_for_average(args):
@@ -671,6 +696,10 @@ def do_average(
         work_dir = "./"
 
     tot_num = len(flist)
+    if save_path is None and tot_num:
+        save_path = "AVG" + os.path.basename(flist[0])
+    input_paths = [os.path.join(work_dir, name) for name in flist]
+    check_output_not_input(save_path, input_paths)
 
     # Monitor memory before starting
     initial_memory_mb, _ = MemoryMonitor.get_memory_usage()
@@ -837,10 +866,8 @@ def do_average(
     )
 
     original_file = os.path.join(work_dir, flist[0])
-    if save_path is None:
-        save_path = "AVG" + os.path.basename(flist[0])
     logger.info(f"create file: {save_path}")
-    _write_average(original_file, save_path, result)
+    _write_average(original_file, save_path, result, input_paths=input_paths)
 
     # Final cleanup
     del result
