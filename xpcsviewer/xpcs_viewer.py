@@ -3332,8 +3332,10 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return
         self.vk.update_avg_info()
         worker = self.vk.avg_worker
-        if worker.status in ("finished", "killed"):
+        if worker.status in ("finished", "killed", "failed"):
             self.timer.stop()
+            if worker.status == "failed":
+                self.statusbar.showMessage("Averaging failed; see the log", 8000)
             if worker.status == "finished" and worker.n_accepted == 0:
                 self.statusbar.showMessage(
                     "Averaging finished: no valid dataset; no output written", 8000

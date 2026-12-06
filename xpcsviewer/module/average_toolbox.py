@@ -103,7 +103,12 @@ class AverageToolbox(QtCore.QRunnable):
 
     @Slot()
     def run(self):
-        self.do_average(*self.args, **self.kwargs)
+        try:
+            self.do_average(*self.args, **self.kwargs)
+        except Exception:
+            logger.exception(f"average job {self.jid} failed")
+            self.status = "killed" if self.is_killed.is_set() else "failed"
+            self.signals.finished.emit()
 
     def setup(self, *args, **kwargs):
         self.args = args
@@ -185,6 +190,7 @@ class AverageToolbox(QtCore.QRunnable):
                 result,
                 mask,
                 t0,
+                (avg_blmin, avg_blmax),
             )
 
         if self.is_killed.is_set():
@@ -267,6 +273,7 @@ class AverageToolbox(QtCore.QRunnable):
         result,
         mask,
         t0,
+        baseline_window,
     ):
         """Sequential file processing (original implementation)"""
         prev_percentage = 0
@@ -292,16 +299,24 @@ class AverageToolbox(QtCore.QRunnable):
                     self._progress = f"{curr_percentage}%"
 
                 fname = self.model[m]
+                baseline_ok = False
                 try:
                     xf = XF(os.path.join(self.work_dir, fname), fields=fields)
                     flag, val = validate_g2_baseline(xf.g2, avg_qindex)
                     self.baseline[self.ptr] = val
                     self.ptr += 1
+                    baseline_ok = True
                 except Exception as e:
-                    logger.error(f"Error in filtering baseline calculation: {e}")
+                    logger.error(f"file {fname} failed processing: {e}")
                     traceback.print_exc()
                     flag, val = False, 0
-                    logger.error("file %s is damaged, skip", fname)
+
+                if baseline_ok and not flag:
+                    blmin, blmax = baseline_window
+                    logger.warning(
+                        f"file {fname} skipped: g2 baseline {val:.4f} "
+                        f"is outside [{blmin}, {blmax}]"
+                    )
 
                 if flag:
                     # Gather this file's fields, then include all-or-nothing so
