@@ -74,6 +74,16 @@ from .utils.vectorized_roi import (
 
 logger = get_logger(__name__)
 
+
+def _scalar_time_step(value, fname) -> float:
+    """Return a one-element time step as a plain float (hashable for caching)."""
+    if np.size(value) != 1:
+        raise ValueError(
+            f"C2 time step in {fname} must be one value, got shape {np.shape(value)}"
+        )
+    return float(np.squeeze(value))
+
+
 # OPT-004: module-level JIT-compiled SAXS log kernel.
 # Defined once at module level so JAX reuses the same compiled XLA program
 # across all calls — avoids per-call recompilation overhead.
@@ -436,7 +446,12 @@ class XpcsFile:
 
         try:
             ret = batch_read_fields(
-                self.fname, fields, "alias", ftype="nexus", use_pool=True
+                self.fname,
+                fields,
+                "alias",
+                ftype="nexus",
+                use_pool=True,
+                optional=["t1", "start_time", "c2_stride_frame", "c2_avg_frame"],
             )
         except (OSError, PermissionError) as e:
             # File access issues - convert to XPCSFileError
@@ -451,9 +466,14 @@ class XpcsFile:
             ) from exc
 
         if "Twotime" in self.atype:
-            stride_frame = ret.pop("c2_stride_frame")
-            avg_frame = ret.pop("c2_avg_frame")
-            ret["c2_t0"] = ret["t0"] * stride_frame * avg_frame
+            c2_t0 = ret["t0"]
+            for key in ("c2_stride_frame", "c2_avg_frame"):
+                factor = ret.pop(key)
+                if factor is None:
+                    logger.warning("%s missing in %s; using 1", key, self.fname)
+                    factor = 1
+                c2_t0 = c2_t0 * factor
+            ret["c2_t0"] = _scalar_time_step(c2_t0, self.fname)
         if "Multitau" in self.atype:
             # correct g2_err to avoid fitting divergence
             # ret['g2_err_mod'] = self.correct_g2_err(ret['g2_err'])
@@ -1477,7 +1497,7 @@ class XpcsFile:
             self.fname,
             selection=selection,
             max_size=max_size,
-            t0=self.t0,
+            t0=self.c2_t0,
             correct_diag=correct_diag,
         )
         self.c2_all_data = c2_result

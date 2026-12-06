@@ -21,6 +21,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- File loading: result files that lack `t1`, `start_time` or the two-time `stride_frame`/`avg_frame` fields now open (the missing values read as empty; a missing two-time stride or average counts as 1 with a logged warning); the two-time C2 maps now use the strided C2 frame time instead of the raw frame time
 - G2: in the "single" layout (one panel per file) each curve is now labelled with its q value in the legend, in the g2 plot and the stability plot
 - Averaging: a job that raises is now logged with its traceback and ends as failed (killed if it was cancelled) instead of staying running; the status bar says so, and the log tells a file outside the baseline window from one that could not be read
 - Source list: double-clicking a file now adds it to the target list, like the Add button

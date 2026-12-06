@@ -13,6 +13,7 @@ import os
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Iterable
 from contextlib import contextmanager, suppress
 from typing import Any
 
@@ -765,8 +766,38 @@ def read_metadata_to_dict(file_path, use_pool=True):
     return data_dict
 
 
+def _path_is_absent(f: h5py.File, path: str) -> bool:
+    """True only when some component of ``path`` has no declared link.
+
+    A declared link that does not resolve (dangling soft or external link), a
+    non-group intermediate, or a present leaf all return False: those paths are
+    inaccessible or present, not absent. ``in`` cannot tell, because h5py reports a
+    dangling link as present.
+    """
+    node = f
+    parts = [part for part in path.split("/") if part]
+    for depth, part in enumerate(parts):
+        if node.get(part, getlink=True) is None:
+            return True
+        try:
+            node = node[part]
+        except (KeyError, OSError, RuntimeError):
+            return False
+        if depth < len(parts) - 1 and not isinstance(node, h5py.Group):
+            return False
+    return False
+
+
 @log_timing(threshold_ms=200)
-def get(fname, fields, mode="raw", ret_type="dict", ftype="nexus", use_pool=True):
+def get(
+    fname,
+    fields,
+    mode="raw",
+    ret_type="dict",
+    ftype="nexus",
+    use_pool=True,
+    optional=None,
+):
     """
     get the values for the various keys listed in fields for a single
     file;
@@ -777,10 +808,13 @@ def get(fname, fields, mode="raw", ret_type="dict", ftype="nexus", use_pool=True
         otherwise the raw hdf key will be used
     :param ret_type: return dictonary if 'dict', list if it is 'list'
     :param use_pool: whether to use connection pool for optimization
+    :param optional: requested keys (as given in ``fields``) that read as None when
+        absent from the file; a present but unreadable one still raises ValueError
     :return: dictionary or dictionary;
     """
     assert mode in ["raw", "alias"], "mode not supported"
     assert ret_type in ["dict", "list"], "ret_type not supported"
+    optional = frozenset(optional or ())
 
     ret = {}
 
@@ -795,9 +829,18 @@ def get(fname, fields, mode="raw", ret_type="dict", ftype="nexus", use_pool=True
         for key in fields:
             path = hdf_key[ftype][key] if mode == "alias" else key
             if path not in hdf_result:
+                if key in optional and _path_is_absent(hdf_result, path):
+                    ret[key] = None
+                    continue
                 logger.error("path to field not found: %s", path)
                 raise ValueError(f"key not found: {key}:{path}")
-            val = hdf_result.get(path)[()]
+            try:
+                val = hdf_result.get(path)[()]
+            except Exception as exc:
+                if key in optional and _path_is_absent(hdf_result, path):
+                    ret[key] = None
+                    continue
+                raise ValueError(f"key not readable: {key}:{path}") from exc
             if (
                 key in ["saxs_2d"] and val.ndim == NDIM_3D
             ):  # saxs_2d is in [1xNxM] format
@@ -898,6 +941,7 @@ def batch_read_fields(
     mode: str = "raw",
     ftype: str = "nexus",
     use_pool: bool = True,
+    optional: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """
     Optimized batch reading of multiple fields from HDF5 file.
@@ -914,14 +958,21 @@ def batch_read_fields(
         File type ('nexus' or 'legacy')
     use_pool : bool
         Whether to use connection pooling
+    optional : Iterable[str] | None
+        Requested field keys (aliases in alias mode, paths in raw mode) that read
+        as None when absent from the file. A present but unreadable optional field,
+        or one behind a link that does not resolve, still raises ValueError.
 
     Returns
     -------
     Dict[str, Any]
         Dictionary of field values
     """
+    optional = frozenset(optional or ())
     if not use_pool:
-        return get(fname, fields, mode, "dict", ftype, use_pool=False)
+        return get(
+            fname, fields, mode, "dict", ftype, use_pool=False, optional=optional
+        )
 
     # Convert fields to dataset paths
     dataset_paths = []
@@ -939,8 +990,16 @@ def batch_read_fields(
         val = raw_results.get(path)
 
         if val is None:
-            logger.error(f"Path to field not found: {path} for field {field}")
-            raise ValueError(f"Key not found: {field}:{path}")
+            # The pooled read gives None for missing and unreadable paths alike.
+            if field not in optional:
+                logger.error(f"Path to field not found: {path} for field {field}")
+                raise ValueError(f"Key not found: {field}:{path}")
+            with _connection_pool.get_connection(fname, "r") as f:
+                absent = _path_is_absent(f, path)
+            if not absent:
+                raise ValueError(f"key not readable: {field}:{path}")
+            processed_results[field] = None
+            continue
 
         # Apply same processing as original get() function
         if field == "saxs_2d" and isinstance(val, np.ndarray) and val.ndim == NDIM_3D:

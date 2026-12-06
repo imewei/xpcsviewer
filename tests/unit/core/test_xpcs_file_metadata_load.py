@@ -8,6 +8,7 @@ call (for example ``get_pg_tree``).
 from __future__ import annotations
 
 import logging
+import re
 import sys
 from types import SimpleNamespace
 
@@ -16,6 +17,7 @@ import numpy as np
 import pytest
 
 from xpcsviewer.fileIO.aps_8idi import key as hdf_key
+from xpcsviewer.fileIO.hdf_reader import clear_connection_pool
 from xpcsviewer.utils.exceptions import XPCSFileError
 from xpcsviewer.xpcs_file import XpcsFile
 
@@ -109,7 +111,11 @@ def test_metadata_is_read_with_one_batch_read(
     assert args[0] == fname
     assert set(args[1]) == set(WRITTEN)
     assert args[2:] == ("alias",)
-    assert kwargs == {"ftype": "nexus", "use_pool": True}
+    assert kwargs == {
+        "ftype": "nexus",
+        "use_pool": True,
+        "optional": ["t1", "start_time", "c2_stride_frame", "c2_avg_frame"],
+    }
     if with_reader:
         assert stub._hdf5_reader.calls == []
     assert "enhanced" not in caplog.text.lower()
@@ -161,3 +167,154 @@ def test_unreadable_file_raises_xpcs_file_error(tmp_path, with_reader):
     assert "Check file permissions and disk space" in (
         exc_info.value.recovery_suggestions
     )
+
+
+# ---------------------------------------------------------------------------
+# Optional fields (t1, start_time, C2 stride/avg) and the C2 time step.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def clean_pool():
+    clear_connection_pool()
+    yield
+    clear_connection_pool()
+
+
+def _write_twotime(path, *, t0=T0, stride=STRIDE, avg=AVG, omit=()):
+    values = {
+        "saxs_1d": SAXS_1D,
+        "Iqp": IQP,
+        "Int_t": INT_T,
+        "t0": t0,
+        "t1": T1,
+        "start_time": START_TIME,
+        "c2_g2": G2,
+        "c2_g2_segments": G2,
+        "c2_processed_bins": np.array([1, 2]),
+        "c2_stride_frame": stride,
+        "c2_avg_frame": avg,
+    }
+    with h5py.File(path, "w") as f:
+        for field, value in values.items():
+            if field not in omit:
+                f.create_dataset(hdf_key["nexus"][field], data=value)
+    return str(path)
+
+
+def _twotime_stub(fname):
+    stub = _stub(fname, with_reader=False)
+    stub.atype = "Twotime"
+    return stub
+
+
+def _load_warnings(caplog):
+    name = sys.modules[XpcsFile.__module__].logger.name
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == name and r.levelno == logging.WARNING
+    ]
+
+
+def test_file_without_t1_and_start_time_loads(tmp_path, clean_pool):
+    fname = _write_h5(tmp_path / "no_t1.h5", omit=("t1", "start_time"))
+
+    ret = XpcsFile.load_data(_stub(fname, with_reader=False))
+
+    assert ret["t1"] is None
+    assert ret["start_time"] is None
+    t0 = T0 * STRIDE * AVG
+    np.testing.assert_allclose(ret["saxs_1d"], SAXS_1D)
+    np.testing.assert_allclose(ret["Iqp"], IQP)
+    np.testing.assert_allclose(ret["Int_t"], INT_T)
+    np.testing.assert_allclose(ret["tau"], TAU)
+    np.testing.assert_allclose(ret["g2"], G2)
+    np.testing.assert_allclose(ret["g2_err"], XpcsFile.correct_g2_err(G2_ERR))
+    assert ret["t0"] == pytest.approx(t0)
+    assert ret["g2_t0"] == pytest.approx(t0)
+    np.testing.assert_allclose(ret["t_el"], TAU * t0)
+
+
+@pytest.mark.parametrize(
+    ("omit", "factor"),
+    [
+        ((), STRIDE * AVG),
+        (("c2_stride_frame",), AVG),
+        (("c2_avg_frame",), STRIDE),
+        (("c2_stride_frame", "c2_avg_frame"), 1),
+    ],
+    ids=["both", "no-stride", "no-avg", "neither"],
+)
+def test_twotime_stride_and_avg_permutations(
+    tmp_path, clean_pool, caplog, omit, factor
+):
+    fname = _write_twotime(tmp_path / f"tt_{len(omit)}_{'_'.join(omit)}.h5", omit=omit)
+    caplog.set_level(logging.WARNING)
+
+    ret = XpcsFile.load_data(_twotime_stub(fname))
+
+    assert ret["c2_t0"] == pytest.approx(T0 * factor)
+    assert "c2_stride_frame" not in ret
+    assert "c2_avg_frame" not in ret
+    warnings = _load_warnings(caplog)
+    assert len(warnings) == len(omit)
+    for field in omit:
+        assert any(field in w and fname in w for w in warnings), warnings
+
+
+def test_c2_time_step_is_a_hashable_float(tmp_path, clean_pool):
+    fname = _write_twotime(tmp_path / "tt.h5", t0=0.125, stride=np.array([2]), avg=3)
+
+    c2_t0 = XpcsFile.load_data(_twotime_stub(fname))["c2_t0"]
+
+    assert isinstance(c2_t0, float)
+    assert c2_t0 == 0.75
+    hash(c2_t0)
+
+
+def test_stored_zero_stride_is_not_replaced_by_one(tmp_path, clean_pool):
+    fname = _write_twotime(tmp_path / "tt.h5", stride=0)
+
+    c2_t0 = XpcsFile.load_data(_twotime_stub(fname))["c2_t0"]
+
+    assert c2_t0 == 0.0
+    assert isinstance(c2_t0, float)
+
+
+@pytest.mark.parametrize(
+    "stride", [np.array([2, 3]), np.array([])], ids=["two", "empty"]
+)
+def test_multi_element_or_empty_stride_is_rejected(tmp_path, clean_pool, stride):
+    fname = _write_twotime(tmp_path / f"tt_{stride.size}.h5", stride=stride)
+
+    with pytest.raises(ValueError, match=re.escape(fname)):
+        XpcsFile.load_data(_twotime_stub(fname))
+
+
+def test_get_twotime_c2_passes_the_c2_time_step(monkeypatch):
+    module = sys.modules[XpcsFile.__module__]
+    calls = []
+    result = object()
+
+    def recorder(*args, **kwargs):
+        calls.append((args, kwargs))
+        return result
+
+    monkeypatch.setattr(module, "get_single_c2_from_hdf", recorder)
+    monkeypatch.setattr(
+        module.MemoryMonitor, "is_memory_pressure_high", lambda *a, **k: False
+    )
+    stub = SimpleNamespace(
+        fname="c2.h5",
+        t0=1.0,
+        c2_t0=8.0,
+        c2_processed_bins=np.array([1, 2]),
+        c2_kwargs=None,
+        c2_all_data=None,
+    )
+
+    assert XpcsFile.get_twotime_c2(stub, selection=0) is result
+
+    assert len(calls) == 1
+    assert calls[0][1]["t0"] == 8.0

@@ -8,6 +8,7 @@ import os
 import threading
 from unittest.mock import Mock, patch
 
+import h5py
 import numpy as np
 import pytest
 
@@ -16,6 +17,7 @@ from xpcsviewer.fileIO.hdf_reader import (
     HDF5ConnectionPool,
     PooledConnection,
     batch_read_fields,
+    clear_connection_pool,
     get,
     get_analysis_type,
 )
@@ -697,3 +699,175 @@ class TestEdgeCases:
         )
         result = get_analysis_type("/test/file.hdf", use_pool=False)
         assert result == ("Multitau",)
+
+
+# ---------------------------------------------------------------------------
+# Optional fields: an absent optional field reads as None; anything else fails.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def clean_pool():
+    """Drop pooled handles and cached batch reads around each real-file test."""
+    clear_connection_pool()
+    yield
+    clear_connection_pool()
+
+
+def _h5(path, build=None):
+    with h5py.File(path, "w") as f:
+        f["/a/x"] = 1.5
+        f["/a/s"] = b"text"
+        f.create_group("/a/grp")
+        if build is not None:
+            build(f, path)
+    return str(path)
+
+
+def _with_dangling_soft_parent(f, _path):
+    f["/dang"] = h5py.SoftLink("/nope")
+
+
+def _with_removed_external_parent(f, path):
+    target = f"{path}.ext.h5"
+    with h5py.File(target, "w") as ext:
+        ext["/g/y"] = 2.0
+    f["/ext"] = h5py.ExternalLink(target, "/g")
+    os.remove(target)
+
+
+def _with_working_links(f, path):
+    target = f"{path}.ext.h5"
+    with h5py.File(target, "w") as ext:
+        ext["/g/y"] = 2.0
+    f["/ext"] = h5py.ExternalLink(target, "/g")
+    f["/soft"] = h5py.SoftLink("/a")
+    f["/a/dleaf"] = h5py.SoftLink("/nope")
+
+
+BROKEN_PARENTS = [
+    pytest.param(_with_dangling_soft_parent, "/dang/x", id="dangling-soft-parent"),
+    pytest.param(_with_removed_external_parent, "/ext/y", id="removed-external-parent"),
+    pytest.param(None, "/a/x/y", id="dataset-intermediate"),
+]
+
+
+def _read(fname, fields, use_pool, optional):
+    return batch_read_fields(fname, fields, use_pool=use_pool, optional=optional)
+
+
+def test_get_returns_none_for_a_missing_optional_field(tmp_path, clean_pool):
+    fname = _h5(tmp_path / "f.h5")
+    fields = ["/a/x", "/a/missing", "/nope/deep/missing"]
+    ret = get(fname, fields, optional=["/a/missing", "/nope/deep/missing"])
+    assert ret == {"/a/x": 1.5, "/a/missing": None, "/nope/deep/missing": None}
+
+
+def test_get_still_raises_for_a_missing_required_field(tmp_path, clean_pool):
+    fname = _h5(tmp_path / "f.h5")
+    with pytest.raises(ValueError, match="/a/missing"):
+        get(fname, ["/a/x", "/a/missing"], optional=["/a/other"])
+
+
+def test_get_list_mode_keeps_positions_with_none(tmp_path, clean_pool):
+    fname = _h5(tmp_path / "f.h5")
+    ret = get(
+        fname, ["/a/missing", "/a/x", "/a/s"], ret_type="list", optional=["/a/missing"]
+    )
+    assert ret == [None, 1.5, "text"]
+
+
+def test_get_raises_for_a_present_but_unreadable_optional_field(tmp_path, clean_pool):
+    fname = _h5(tmp_path / "f.h5")
+    with pytest.raises(ValueError, match="/a/grp"):
+        get(fname, ["/a/grp"], optional=["/a/grp"])
+
+
+@pytest.mark.parametrize(("build", "path"), BROKEN_PARENTS)
+def test_get_raises_when_a_parent_link_is_broken(tmp_path, clean_pool, build, path):
+    fname = _h5(tmp_path / "f.h5", build)
+    with pytest.raises(ValueError, match=path):
+        get(fname, [path], optional=[path])
+
+
+def test_get_reads_through_working_links(tmp_path, clean_pool):
+    fname = _h5(tmp_path / "f.h5", _with_working_links)
+    fields = ["/soft/x", "/ext/y", "/ext/missing", "/soft/missing"]
+    ret = get(fname, fields, optional=["/ext/missing", "/soft/missing"])
+    assert ret == {
+        "/soft/x": 1.5,
+        "/ext/y": 2.0,
+        "/ext/missing": None,
+        "/soft/missing": None,
+    }
+
+
+@pytest.mark.parametrize("use_pool", [True, False], ids=["pooled", "direct"])
+class TestBatchReadFieldsOptional:
+    def test_missing_optional_is_none_and_order_is_kept(
+        self, tmp_path, clean_pool, use_pool
+    ):
+        fname = _h5(tmp_path / "f.h5")
+        fields = ["/a/s", "/a/missing", "/a/x"]
+        ret = _read(fname, fields, use_pool, ["/a/missing"])
+        assert list(ret) == fields
+        assert ret == {"/a/s": "text", "/a/missing": None, "/a/x": 1.5}
+
+    def test_missing_required_raises(self, tmp_path, clean_pool, use_pool):
+        fname = _h5(tmp_path / "f.h5")
+        with pytest.raises(ValueError, match="/a/missing"):
+            _read(fname, ["/a/x", "/a/missing"], use_pool, ["/a/other"])
+
+    def test_present_but_unreadable_optional_raises(
+        self, tmp_path, clean_pool, use_pool
+    ):
+        fname = _h5(tmp_path / "f.h5")
+        with pytest.raises(ValueError, match="/a/grp"):
+            _read(fname, ["/a/x", "/a/grp"], use_pool, ["/a/grp"])
+
+    @pytest.mark.parametrize(("build", "path"), BROKEN_PARENTS)
+    def test_optional_behind_a_broken_parent_raises(
+        self, tmp_path, clean_pool, use_pool, build, path
+    ):
+        fname = _h5(tmp_path / "f.h5", build)
+        clear_connection_pool()
+        with pytest.raises(ValueError, match=path):
+            _read(fname, ["/a/x", path], use_pool, [path])
+
+    def test_working_links_read_and_missing_child_is_none(
+        self, tmp_path, clean_pool, use_pool
+    ):
+        fname = _h5(tmp_path / "f.h5", _with_working_links)
+        clear_connection_pool()
+        fields = ["/soft/x", "/ext/y", "/ext/missing", "/soft/missing"]
+        ret = _read(fname, fields, use_pool, ["/ext/missing", "/soft/missing"])
+        assert ret == {
+            "/soft/x": 1.5,
+            "/ext/y": 2.0,
+            "/ext/missing": None,
+            "/soft/missing": None,
+        }
+
+    def test_broken_leaf_link_raises(self, tmp_path, clean_pool, use_pool):
+        fname = _h5(tmp_path / "f.h5", _with_working_links)
+        clear_connection_pool()
+        with pytest.raises(ValueError, match="not readable: /a/dleaf:/a/dleaf"):
+            _read(fname, ["/a/dleaf"], use_pool, ["/a/dleaf"])
+
+    def test_optional_given_as_a_generator(self, tmp_path, clean_pool, use_pool):
+        fname = _h5(tmp_path / "f.h5")
+        fields = ["/a/m1", "/a/x", "/a/m2"]
+        ret = _read(fname, fields, use_pool, (p for p in ["/a/m1", "/a/m2"]))
+        assert ret == {"/a/m1": None, "/a/x": 1.5, "/a/m2": None}
+
+
+def test_cached_optional_read_cannot_make_a_required_field_none(tmp_path, clean_pool):
+    fname = _h5(tmp_path / "f.h5")
+    fields = ["/a/x", "/a/missing"]
+    assert batch_read_fields(fname, fields, optional=["/a/missing"]) == {
+        "/a/x": 1.5,
+        "/a/missing": None,
+    }
+    # same file, same field set: the pooled batch read is served from its cache
+    with pytest.raises(ValueError, match="/a/missing"):
+        batch_read_fields(fname, fields)
