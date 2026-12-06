@@ -934,3 +934,76 @@ def test_dot_segment_behind_a_dangling_link_still_raises(tmp_path, clean_pool, r
     clear_connection_pool()
     with pytest.raises(ValueError, match="/dang/./x"):
         route(fname, ["/dang/./x"], ["/dang/./x"])
+
+
+# ---------------------------------------------------------------------------
+# A failed leaf read: a required field keeps its error, an optional one names it.
+# ---------------------------------------------------------------------------
+
+# get() reads each leaf itself; the pooled batch read turns any error into None.
+LEAF_READ_ROUTES = ["get-pooled", "get-direct", "batch-direct"]
+
+
+@pytest.fixture
+def break_leaf(monkeypatch):
+    """Make reading the dataset ``/a/x`` raise the given exception."""
+
+    def install(exc):
+        original = h5py.Dataset.__getitem__
+
+        def broken(self, *args, **kwargs):
+            if self.name == "/a/x":
+                raise exc
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(h5py.Dataset, "__getitem__", broken)
+
+    return install
+
+
+@pytest.mark.parametrize("name", LEAF_READ_ROUTES)
+@pytest.mark.parametrize("exc_type", [OSError, MemoryError])
+def test_required_leaf_read_error_propagates_unchanged(
+    tmp_path, clean_pool, break_leaf, name, exc_type
+):
+    fname = _h5(tmp_path / "f.h5")
+    clear_connection_pool()
+    break_leaf(exc_type("injected"))
+    with pytest.raises(exc_type, match="injected"):
+        ROUTES[name](fname, ["/a/x"], [])
+
+
+def test_pooled_batch_required_leaf_read_error_is_a_value_error(
+    tmp_path, clean_pool, break_leaf
+):
+    fname = _h5(tmp_path / "f.h5")
+    clear_connection_pool()
+    break_leaf(OSError("injected"))
+    with pytest.raises(ValueError, match="/a/x"):
+        ROUTES["batch-pooled"](fname, ["/a/x"], [])
+
+
+@pytest.mark.parametrize("name", list(ROUTES))
+def test_optional_leaf_read_error_is_a_value_error(
+    tmp_path, clean_pool, break_leaf, name
+):
+    fname = _h5(tmp_path / "f.h5")
+    clear_connection_pool()
+    break_leaf(OSError("injected"))
+    with pytest.raises(ValueError, match="not readable: /a/x:/a/x") as excinfo:
+        ROUTES[name](fname, ["/a/x"], ["/a/x"])
+    if name in LEAF_READ_ROUTES:
+        assert isinstance(excinfo.value.__cause__, OSError)
+
+
+@pytest.mark.parametrize("name", LEAF_READ_ROUTES)
+def test_optional_leaf_memory_error_propagates_unchanged(
+    tmp_path, clean_pool, break_leaf, name
+):
+    fname = _h5(tmp_path / "f.h5")
+    clear_connection_pool()
+    error = MemoryError("injected")
+    break_leaf(error)
+    with pytest.raises(MemoryError) as excinfo:
+        ROUTES[name](fname, ["/a/x"], ["/a/x"])
+    assert excinfo.value is error

@@ -810,7 +810,8 @@ def get(
     :param ret_type: return dictonary if 'dict', list if it is 'list'
     :param use_pool: whether to use connection pool for optimization
     :param optional: requested keys (as given in ``fields``) that read as None when
-        absent from the file; a present but unreadable one still raises ValueError
+        absent from the file; a present but unreadable one still raises ValueError.
+        A required field that cannot be read raises its original error.
     :return: dictionary or dictionary;
     """
     assert mode in ["raw", "alias"], "mode not supported"
@@ -847,8 +848,11 @@ def get(
                 raise ValueError(f"key not found: {key}:{path}")
             try:
                 val = hdf_result.get(path)[()]
-            except Exception as exc:
-                if key in optional and _path_is_absent(hdf_result, path):
+            except (KeyError, TypeError, ValueError, RuntimeError, OSError) as exc:
+                # a required field keeps its original error (e.g. OSError on I/O)
+                if key not in optional:
+                    raise
+                if _path_is_absent(hdf_result, path):
                     ret[key] = None
                     continue
                 raise ValueError(f"key not readable: {key}:{path}") from exc
