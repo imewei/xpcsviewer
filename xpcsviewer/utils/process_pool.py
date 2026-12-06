@@ -69,11 +69,13 @@ def exit_with_parent() -> None:
 def create_pool(max_workers: int | None) -> ProcessPoolExecutor:
     """Create a process pool whose workers are safe to start from the viewer.
 
-    The workers do not outlive the process that owns the pool.
+    Workers that have finished initialising exit when the process that owns
+    the pool dies; a worker still importing or stuck at startup has no
+    watcher yet.
 
     Args:
         max_workers: Upper bound on worker processes (``None``: the stdlib
-            default, the CPU count). Clamped to the platform limit. The pool
+            default). Clamped to the platform limit. The pool
             starts a worker only when a task needs one.
     """
     if max_workers is not None and _MAX_POOL_WORKERS is not None:
@@ -102,7 +104,7 @@ def worker_count(ceiling: int) -> int:
     """
     try:
         usable = len(os.sched_getaffinity(0))
-    except AttributeError:  # not available on macOS and Windows
+    except (AttributeError, OSError):  # absent (macOS, Windows) or denied
         usable = os.cpu_count() or 1
     physical = psutil.cpu_count(logical=False) or usable
     count = min(usable, physical) - 1

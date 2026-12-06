@@ -110,6 +110,17 @@ def test_worker_count_without_sched_getaffinity_uses_cpu_count(monkeypatch):
     assert worker_count(ceiling=32) == 7
 
 
+def test_worker_count_when_the_affinity_query_is_denied_uses_cpu_count(monkeypatch):
+    def denied(_pid):
+        raise OSError(38, "Function not implemented")
+
+    monkeypatch.setattr(os, "sched_getaffinity", denied, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(psutil, "cpu_count", lambda logical=True: None)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: _Memory(64.0))
+    assert worker_count(ceiling=32) == 7
+
+
 def test_create_pool_clamps_workers_to_the_platform_limit(monkeypatch):
     monkeypatch.setattr(process_pool, "_MAX_POOL_WORKERS", 3)
     pool = create_pool(10)

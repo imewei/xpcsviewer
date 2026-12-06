@@ -167,6 +167,7 @@ class TestAverageFramesLogsRange:
         caplog.set_level("INFO", logger="xpcsviewer.simplemask.reader.io_utils")
         average_frames_parallel(path, num_frames=64, num_processes=2)
         assert "Averaging frames [0, 64) of 64" in caplog.text
+        assert "using 2 cores to load 64 frames" in caplog.text
 
 
 class TestAverageFramesWorkers:
