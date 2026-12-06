@@ -260,6 +260,7 @@ def pg_plot_stability(
                 ax = axes[m]
                 # overwrite color; use the same color for the same set;
                 color = colors[n % color_len]
+                label = qbin_labels[n]
                 if m == 0 or n == 0:
                     ax.setTitle(str(labels[m]))
             elif plot_type == "single-combined":
@@ -494,6 +495,7 @@ def pg_plot(
                 ax = axes[m]
                 # overwrite color; use the same color for the same set;
                 color = colors[n % color_len]
+                label = labels[m][n]
                 if n == 0:
                     ax.setTitle(xf_list[m].label)
             elif plot_type == "single-combined":
@@ -711,6 +713,7 @@ def pg_plot_from_data(
             elif plot_type == "single":
                 ax = axes[m]
                 color = colors[n % color_len]
+                label = labels[m][n] if labels and m < len(labels) else None
                 if n == 0:
                     ax.setTitle(labels[m][0] if labels and m < len(labels) else "")
             elif plot_type == "single-combined":

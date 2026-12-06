@@ -14,10 +14,12 @@ from __future__ import annotations
 
 # Standard library imports
 import hashlib
+import math
 import os
 import re
 import uuid
 import warnings
+from typing import Any
 
 # Third-party imports
 import numpy as np
@@ -53,7 +55,7 @@ from .fileIO.hdf_reader import (
 from .fileIO.hdf_reader_enhanced import get_enhanced_hdf5_reader
 from .fileIO.qmap_utils import Q_UNIT_DISPLAY, get_qmap
 from .module.twotime_utils import get_c2_stream, get_single_c2_from_hdf
-from .utils.exceptions import XPCSFileError, convert_exception
+from .utils.exceptions import XPCSFileError
 from .utils.lazy_loader import LazyHDF5Array, get_lazy_loader, register_lazy_hdf5
 from .utils.log_utils import log_timing
 from .utils.logging_config import get_logger
@@ -73,6 +75,41 @@ from .utils.vectorized_roi import (
 )
 
 logger = get_logger(__name__)
+
+
+def _require_numeric(value: Any, name: str, fname: str) -> None:
+    """Reject text, bytes, null and bool inputs of a C2 time step.
+
+    Bool is refused too: it is a flag, not a time factor. This must run before the
+    multiplication, because ``int * str`` is string repetition, not an error.
+    """
+    if np.asarray(value).dtype.kind not in "iuf":
+        raise XPCSFileError(
+            f"C2 time step in {fname} is malformed: {name} must be numeric, "
+            f"got {type(value).__name__}",
+            file_path=fname,
+        )
+
+
+def _scalar_time_step(value: Any, fname: str) -> float:
+    """Return a one-element time step as a plain float (hashable for caching)."""
+    if np.size(value) != 1:
+        raise XPCSFileError(
+            f"C2 time step in {fname} must be one value, got shape {np.shape(value)}",
+            file_path=fname,
+        )
+    try:
+        step = float(np.squeeze(value))
+    except (TypeError, ValueError) as exc:
+        raise XPCSFileError(
+            f"C2 time step in {fname} is malformed", file_path=fname
+        ).add_context("error", str(exc)) from exc
+    if not math.isfinite(step):
+        raise XPCSFileError(
+            f"C2 time step in {fname} must be finite, got {step}", file_path=fname
+        )
+    return step
+
 
 # OPT-004: module-level JIT-compiled SAXS log kernel.
 # Defined once at module level so JAX reuses the same compiled XLA program
@@ -192,6 +229,10 @@ class XpcsFile:
     """
     XpcsFile is a class that wraps an Xpcs analysis hdf file;
     """
+
+    # Installed from the file at load; both read None when the file lacks them.
+    t1: float | None
+    start_time: str | None
 
     _QMAP_KEYS = frozenset(
         {
@@ -434,66 +475,45 @@ class XpcsFile:
         # avoid duplicated keys
         fields = list(set(fields))
 
-        # Use enhanced HDF5 reader for optimized batch reading
-        # Reuse the cached singleton set in __init__ to avoid repeated sys.modules lookups.
         try:
-            enhanced_reader = self._hdf5_reader
-            if enhanced_reader is None:
-                raise AttributeError("No enhanced HDF5 reader available")
-            batch_cache_key = f"{self._cache_prefix}_batch_metadata"
-
-            logger.debug(
-                f"Loading metadata fields using enhanced HDF5 reader: {fields}"
-            )
-            ret = enhanced_reader.read_multiple_datasets(
+            ret = batch_read_fields(
                 self.fname,
                 fields,
-                cache_key=batch_cache_key,
-                access_pattern="sequential",
-                use_aliases=True,
-            )
-
-        except (ImportError, ModuleNotFoundError, AttributeError) as e:
-            # Expected - enhanced reader not available, use fallback
-            logger.debug(
-                f"Enhanced HDF5 reader not available, using standard method: {e}"
-            )
-            ret = batch_read_fields(
-                self.fname, fields, "alias", ftype="nexus", use_pool=True
+                "alias",
+                ftype="nexus",
+                use_pool=True,
+                optional=["t1", "start_time", "c2_stride_frame", "c2_avg_frame"],
             )
         except (OSError, PermissionError) as e:
             # File access issues - convert to XPCSFileError
             raise XPCSFileError(
                 f"Failed to read metadata from HDF5 file: {e}", file_path=self.fname
             ).add_recovery_suggestion("Check file permissions and disk space") from e
-        except Exception as enhanced_error:
-            # Unexpected enhanced reader errors - log and fallback
-            xpcs_error = convert_exception(
-                enhanced_error, "Enhanced HDF5 reader failed for metadata loading"
-            )
-            logger.warning(
-                f"Enhanced reader error: {xpcs_error}, falling back to standard method"
-            )
-            try:
-                ret = batch_read_fields(
-                    self.fname, fields, "alias", ftype="nexus", use_pool=True
-                )
-            except Exception as fallback_error:
-                # Both methods failed - this is critical
-                raise (
-                    XPCSFileError(
-                        "Both enhanced and standard HDF5 readers failed",
-                        file_path=self.fname,
-                    )
-                    .add_context("enhanced_error", str(enhanced_error))
-                    .add_context("fallback_error", str(fallback_error))
-                    .add_recovery_suggestion("Verify HDF5 file integrity")
-                ) from fallback_error
+        except Exception as exc:
+            raise (
+                XPCSFileError("HDF5 metadata read failed", file_path=self.fname)
+                .add_context("error", str(exc))
+                .add_recovery_suggestion("Verify HDF5 file integrity")
+            ) from exc
 
         if "Twotime" in self.atype:
-            stride_frame = ret.pop("c2_stride_frame")
-            avg_frame = ret.pop("c2_avg_frame")
-            ret["c2_t0"] = ret["t0"] * stride_frame * avg_frame
+            c2_t0 = ret["t0"]
+            _require_numeric(c2_t0, "t0", self.fname)
+            for key in ("c2_stride_frame", "c2_avg_frame"):
+                factor = ret.pop(key)
+                if factor is None:
+                    logger.warning("%s missing in %s; using 1", key, self.fname)
+                    factor = 1
+                _require_numeric(factor, key, self.fname)
+                try:
+                    c2_t0 = c2_t0 * factor
+                except (TypeError, ValueError) as exc:
+                    # text, null or mis-shaped stride/average values
+                    raise XPCSFileError(
+                        f"C2 time step in {self.fname} is malformed ({key})",
+                        file_path=self.fname,
+                    ).add_context("error", str(exc)) from exc
+            ret["c2_t0"] = _scalar_time_step(c2_t0, self.fname)
         if "Multitau" in self.atype:
             # correct g2_err to avoid fitting divergence
             # ret['g2_err_mod'] = self.correct_g2_err(ret['g2_err'])
@@ -1517,7 +1537,7 @@ class XpcsFile:
             self.fname,
             selection=selection,
             max_size=max_size,
-            t0=self.t0,
+            t0=self.c2_t0,
             correct_diag=correct_diag,
         )
         self.c2_all_data = c2_result

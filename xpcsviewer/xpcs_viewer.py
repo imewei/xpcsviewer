@@ -329,6 +329,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.pushButton_6.clicked.connect(self.saxs2d_roi_add)  # ROI Add button
         self.saxs2d_autolevel.stateChanged.connect(self.update_saxs2d_level)
         self.btn_deselect.clicked.connect(self.clear_target_selection)
+        self.list_view_source.doubleClicked.connect(lambda _index: self.add_target())
         self.list_view_target.doubleClicked.connect(self.show_dataset)
         self.btn_select_bkgfile.clicked.connect(self.select_bkgfile)
         self.spinBox_saxs2d_selection.valueChanged.connect(
@@ -2264,7 +2265,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.statusbar.showMessage("No directory loaded", 2000)
             return
         folder = QtWidgets.QFileDialog.getExistingDirectory(
-            self, caption="select a folder to export SAXS profiles"
+            self, "select a folder to export SAXS profiles", self._current_dir()
         )
 
         if folder in [None, ""]:
@@ -3185,12 +3186,20 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             logger.exception(f"Error in plot_diffusion: {e}")
             return None
 
+    def _current_dir(self) -> str:
+        """Start folder for file dialogs: the loaded folder, else a sane default."""
+        for path in (self.work_dir.text(), self.start_wd):
+            if os.path.isdir(path):
+                return path
+        return os.path.expanduser("~")
+
     def select_bkgfile(self):
         if self.vk is None:
             return
-        path = self.work_dir.text()
         f = QtWidgets.QFileDialog.getOpenFileName(
-            self, caption="select the file for background subtraction", dir=path
+            self,
+            caption="select the file for background subtraction",
+            dir=self._current_dir(),
         )[0]
         if os.path.isfile(f):
             self.le_bkg_fname.setText(f)
@@ -3203,15 +3212,25 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return
         self.vk.remove_job()
 
+    def _average_dialog_dir(self) -> str:
+        save_path = self.avg_save_path.text()
+        return save_path if os.path.isdir(save_path) else self._current_dir()
+
     def set_average_save_path(self):
-        save_path = QtWidgets.QFileDialog.getExistingDirectory(self, "Open directory")
-        self.avg_save_path.clear()
+        save_path = QtWidgets.QFileDialog.getExistingDirectory(
+            self, "Open directory", self._average_dialog_dir()
+        )
+        if not save_path:
+            return
         self.avg_save_path.setText(save_path)
 
     def set_average_save_name(self):
-        save_name = QtWidgets.QFileDialog.getSaveFileName(self, "Save as")
-        self.avg_save_name.clear()
-        self.avg_save_name.setText(os.path.basename(save_name[0]))
+        save_name = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save as", self._average_dialog_dir()
+        )[0]
+        if not save_name:
+            return
+        self.avg_save_name.setText(os.path.basename(save_name))
 
     def init_average(self):
         if self.vk is None:
@@ -3313,8 +3332,10 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return
         self.vk.update_avg_info()
         worker = self.vk.avg_worker
-        if worker.status in ("finished", "killed"):
+        if worker.status in ("finished", "killed", "failed"):
             self.timer.stop()
+            if worker.status == "failed":
+                self.statusbar.showMessage("Averaging failed; see the log", 8000)
             if worker.status == "finished" and worker.n_accepted == 0:
                 self.statusbar.showMessage(
                     "Averaging finished: no valid dataset; no output written", 8000
@@ -3612,7 +3633,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
     def export_g2(self):
         folder = QtWidgets.QFileDialog.getExistingDirectory(
-            self, caption="select a folder to export G2 data and fitting results"
+            self,
+            "select a folder to export G2 data and fitting results",
+            self._current_dir(),
         )
 
         if folder in [None, ""]:
@@ -3724,7 +3747,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
     def export_diffusion(self):
         """Export power law fitting results from diffusion analysis."""
         folder = QtWidgets.QFileDialog.getExistingDirectory(
-            self, caption="Select folder to export diffusion fitting results"
+            self,
+            "Select folder to export diffusion fitting results",
+            self._current_dir(),
         )
 
         if folder in [None, ""]:
@@ -3839,7 +3864,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             folder = QtWidgets.QFileDialog.getExistingDirectory(
                 self,
                 "Open directory",
-                self.start_wd,
+                self._current_dir(),
                 QtWidgets.QFileDialog.DontUseNativeDialog,
             )
             if folder:
@@ -5031,7 +5056,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         """Export Bayesian results: CSV + PDF + netCDF."""
         from qtpy.QtWidgets import QFileDialog
 
-        out_dir = QFileDialog.getExistingDirectory(self, "Select Export Directory")
+        out_dir = QFileDialog.getExistingDirectory(
+            self, "Select Export Directory", self._current_dir()
+        )
         if not out_dir:
             return
 

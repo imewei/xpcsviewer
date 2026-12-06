@@ -21,6 +21,12 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- File loading: result files that lack `t1`, `start_time` or the two-time `c2_stride_frame`/`c2_avg_frame` fields now open (a missing `t1` or `start_time` reads as no value, `None`; a missing two-time stride or average counts as 1 with a logged warning); the two-time C2 maps now use the strided C2 frame time instead of the raw frame time
+- G2: in the "single" layout (one panel per file) each curve is now labelled with its q value in the legend, in the g2 plot and the stability plot
+- Averaging: a job that raises is now logged with its traceback and ends as failed (killed if it was cancelled) instead of staying running; the status bar says so, and the log tells a file outside the baseline window from one that could not be read
+- Source list: double-clicking a file now adds it to the target list, like the Add button
+- Intensity vs time: replotting no longer keeps the previous plots alive; the region selector and zoom plot are linked through weak references
+- File dialogs: Load, export and background-file dialogs now open in the folder being browsed instead of the start-up folder or the last-used location; the two average dialogs (save path, save name) open in the chosen average save path when it is an existing folder, and in the browsed folder otherwise; cancelling the average save-path or save-name dialog no longer clears the field
 - Mask Editor: APS 8-ID-I raw scans now carry their detector swing angles (`flightpath_swing`, `flightpath_swing_vertical`) into the Q-map; a swung scan previously opened with an unswung Q-map; a saved partition records the swing-shifted beam centre (centre plus `D*tan(swing)/pixel`) as pySimpleMask does, unchanged for unswung scans
 - Version: `xpcsviewer.__version__` previously fell back to a hard-coded `0.1.10` (and the log banner to `unknown`); it is now looked up from the `xpcsviewer-gui` distribution, so installed wheels report their real version, with `0+unknown` only when package metadata is absent
 - Fitting: in the G2 fit panel an unchecked parameter is still held at the midpoint of its min/max bounds (the geometric mean when the tau bounds are positive). Scripts calling `fit_with_fixed*` directly must now pass an explicit, finite `p0` whenever a parameter is fixed (`ValueError` otherwise) instead of getting a silent bounds-midpoint fallback; failed-fit placeholders keep the explicit fixed values
