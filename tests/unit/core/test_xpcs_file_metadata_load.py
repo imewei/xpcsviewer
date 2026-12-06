@@ -1,9 +1,4 @@
-"""XpcsFile.load_data reads file metadata through batch_read_fields only.
-
-``XpcsFile.__init__`` calls ``load_data`` before it assigns ``_hdf5_reader``, so a
-stub without that attribute models construction and one with it models every later
-call (for example ``get_pg_tree``).
-"""
+"""XpcsFile.load_data reads file metadata through batch_read_fields only."""
 
 from __future__ import annotations
 
@@ -18,6 +13,7 @@ import pytest
 
 from xpcsviewer.fileIO.aps_8idi import key as hdf_key
 from xpcsviewer.fileIO.hdf_reader import clear_connection_pool
+from xpcsviewer.fileIO.hdf_reader_enhanced import EnhancedHDF5Reader
 from xpcsviewer.utils.exceptions import XPCSFileError
 from xpcsviewer.xpcs_file import XpcsFile
 
@@ -57,28 +53,28 @@ def _write_h5(path, omit=()):
     return str(path)
 
 
-class _SignatureAccurateEnhancedReader:
-    """Same call signature as HDF5Reader.read_multiple_datasets; must stay unused."""
-
-    def __init__(self):
-        self.calls = []
-
-    def read_multiple_datasets(self, file_path, dataset_paths, slice_info=None):
-        self.calls.append((file_path, dataset_paths, slice_info))
-        raise AssertionError("the enhanced reader must not be used for metadata")
-
-
-def _stub(fname, *, with_reader):
-    stub = SimpleNamespace(
+def _stub(fname):
+    return SimpleNamespace(
         fname=fname,
         atype="Multitau",
         _cache_prefix="x",
         correct_g2_err=XpcsFile.correct_g2_err,
         qmap={},
     )
-    if with_reader:
-        stub._hdf5_reader = _SignatureAccurateEnhancedReader()
-    return stub
+
+
+@pytest.fixture
+def enhanced_calls(monkeypatch):
+    """Record any use of the enhanced reader's read methods; there must be none."""
+    calls = []
+    for name in ("read_multiple_datasets", "read_dataset"):
+
+        def record(self, *args, _name=name, **kwargs):
+            calls.append(_name)
+            raise AssertionError("the enhanced reader must not be used for metadata")
+
+        monkeypatch.setattr(EnhancedHDF5Reader, name, record)
+    return calls
 
 
 @pytest.fixture
@@ -96,12 +92,11 @@ def batch_calls(monkeypatch):
     return calls
 
 
-@pytest.mark.parametrize("with_reader", [False, True], ids=["construction", "later"])
 def test_metadata_is_read_with_one_batch_read(
-    tmp_path, batch_calls, caplog, with_reader
+    tmp_path, batch_calls, enhanced_calls, caplog
 ):
     fname = _write_h5(tmp_path / "ok.h5")
-    stub = _stub(fname, with_reader=with_reader)
+    stub = _stub(fname)
     caplog.set_level(logging.DEBUG)
 
     ret = XpcsFile.load_data(stub)
@@ -116,8 +111,7 @@ def test_metadata_is_read_with_one_batch_read(
         "use_pool": True,
         "optional": ["t1", "start_time", "c2_stride_frame", "c2_avg_frame"],
     }
-    if with_reader:
-        assert stub._hdf5_reader.calls == []
+    assert enhanced_calls == []
     assert "enhanced" not in caplog.text.lower()
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
@@ -139,10 +133,9 @@ def test_metadata_is_read_with_one_batch_read(
     assert "avg_frame" not in ret
 
 
-@pytest.mark.parametrize("with_reader", [False, True], ids=["construction", "later"])
-def test_missing_required_field_raises_xpcs_file_error(tmp_path, with_reader):
+def test_missing_required_field_raises_xpcs_file_error(tmp_path, enhanced_calls):
     fname = _write_h5(tmp_path / "no_g2.h5", omit=("g2",))
-    stub = _stub(fname, with_reader=with_reader)
+    stub = _stub(fname)
 
     with pytest.raises(XPCSFileError, match="HDF5 metadata read failed") as exc_info:
         XpcsFile.load_data(stub)
@@ -152,13 +145,11 @@ def test_missing_required_field_raises_xpcs_file_error(tmp_path, with_reader):
     assert err.context["error"] == str(err.__cause__)
     assert "g2" in err.context["error"]
     assert "Verify HDF5 file integrity" in err.recovery_suggestions
-    if with_reader:
-        assert stub._hdf5_reader.calls == []
+    assert enhanced_calls == []
 
 
-@pytest.mark.parametrize("with_reader", [False, True], ids=["construction", "later"])
-def test_unreadable_file_raises_xpcs_file_error(tmp_path, with_reader):
-    stub = _stub(str(tmp_path / "does_not_exist.h5"), with_reader=with_reader)
+def test_unreadable_file_raises_xpcs_file_error(tmp_path):
+    stub = _stub(str(tmp_path / "does_not_exist.h5"))
 
     with pytest.raises(XPCSFileError, match="Failed to read metadata") as exc_info:
         XpcsFile.load_data(stub)
@@ -203,7 +194,7 @@ def _write_twotime(path, *, t0=T0, stride=STRIDE, avg=AVG, omit=()):
 
 
 def _twotime_stub(fname):
-    stub = _stub(fname, with_reader=False)
+    stub = _stub(fname)
     stub.atype = "Twotime"
     return stub
 
@@ -220,7 +211,7 @@ def _load_warnings(caplog):
 def test_file_without_t1_and_start_time_loads(tmp_path, clean_pool):
     fname = _write_h5(tmp_path / "no_t1.h5", omit=("t1", "start_time"))
 
-    ret = XpcsFile.load_data(_stub(fname, with_reader=False))
+    ret = XpcsFile.load_data(_stub(fname))
 
     assert ret["t1"] is None
     assert ret["start_time"] is None

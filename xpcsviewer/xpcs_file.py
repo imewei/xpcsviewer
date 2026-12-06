@@ -52,7 +52,6 @@ from .fileIO.hdf_reader import (
     get_file_info,
     read_metadata_to_dict,
 )
-from .fileIO.hdf_reader_enhanced import get_enhanced_hdf5_reader
 from .fileIO.qmap_utils import Q_UNIT_DISPLAY, get_qmap
 from .module.twotime_utils import get_c2_stream, get_single_c2_from_hdf
 from .utils.exceptions import XPCSFileError
@@ -144,24 +143,16 @@ def _get_jax_saxs_log():
 _cached_memory_manager = None
 _cached_memory_predictor = None
 _cached_lazy_loader = None
-_cached_enhanced_hdf5_reader = None
 
 
 def _get_cached_singletons():
-    """Return cached (memory_manager, memory_predictor, lazy_loader, hdf5_reader)."""
-    global _cached_memory_manager, _cached_memory_predictor
-    global _cached_lazy_loader, _cached_enhanced_hdf5_reader
+    """Return cached (memory_manager, memory_predictor, lazy_loader)."""
+    global _cached_memory_manager, _cached_memory_predictor, _cached_lazy_loader
     if _cached_memory_manager is None:
         _cached_memory_manager = get_memory_manager()
         _cached_memory_predictor = get_memory_predictor()
         _cached_lazy_loader = get_lazy_loader()
-        _cached_enhanced_hdf5_reader = get_enhanced_hdf5_reader()
-    return (
-        _cached_memory_manager,
-        _cached_memory_predictor,
-        _cached_lazy_loader,
-        _cached_enhanced_hdf5_reader,
-    )
+    return _cached_memory_manager, _cached_memory_predictor, _cached_lazy_loader
 
 
 def create_id(fname, label_style=None, simplify_flag=True):
@@ -299,14 +290,12 @@ class XpcsFile:
         self._saxs_data_loaded = False
 
         # Use module-level cached singletons instead of per-instance lookups
-        mm, mp, ll, hr = _get_cached_singletons()
+        mm, mp, ll = _get_cached_singletons()
         self._memory_manager = mm
         self._cache_prefix = f"xpcs_{self._instance_id}"
         self._memory_predictor = mp
         self._lazy_loader = ll
         self._use_lazy_loading = True  # Enable by default for large datasets
-        self._hdf5_reader = hr
-        self._use_enhanced_hdf5 = True  # Enable enhanced HDF5 reading
 
     @property
     def saxs_2d_data(self):
