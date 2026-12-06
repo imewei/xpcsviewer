@@ -14,11 +14,6 @@ import shiboken6
 from xpcsviewer.module import intt
 
 
-@pytest.fixture(scope="module", autouse=True)
-def _qapp():
-    return pg.mkQApp()
-
-
 def _make_xf(n: int = 50) -> SimpleNamespace:
     y = np.linspace(1.0, 2.0, n)
     return SimpleNamespace(
@@ -39,6 +34,12 @@ def _region(hdl: pg.GraphicsLayoutWidget) -> pg.LinearRegionItem:
         for p in _plot_items(hdl)
         for i in p.items
         if isinstance(i, pg.LinearRegionItem)
+    )
+
+
+def _has_region(hdl: pg.GraphicsLayoutWidget) -> bool:
+    return any(
+        isinstance(i, pg.LinearRegionItem) for p in _plot_items(hdl) for i in p.items
     )
 
 
@@ -104,15 +105,11 @@ def test_disabled_zoom_creates_no_link():
     hdl = pg.GraphicsLayoutWidget()
     intt.plot([_make_xf()], hdl, enable_zoom=False)
 
-    assert not any(
-        isinstance(i, pg.LinearRegionItem) for p in _plot_items(hdl) for i in p.items
-    )
+    assert not _has_region(hdl)
 
 
 def test_one_point_input_creates_no_link():
     hdl = pg.GraphicsLayoutWidget()
     intt.plot([_make_xf(n=1)], hdl)
 
-    assert not any(
-        isinstance(i, pg.LinearRegionItem) for p in _plot_items(hdl) for i in p.items
-    )
+    assert not _has_region(hdl)

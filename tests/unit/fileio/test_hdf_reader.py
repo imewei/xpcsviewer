@@ -706,14 +706,6 @@ class TestEdgeCases:
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def clean_pool():
-    """Drop pooled handles and cached batch reads around each real-file test."""
-    clear_connection_pool()
-    yield
-    clear_connection_pool()
-
-
 def _h5(path, build=None):
     with h5py.File(path, "w") as f:
         f["/a/x"] = 1.5
@@ -750,10 +742,6 @@ BROKEN_PARENTS = [
     pytest.param(_with_removed_external_parent, "/ext/y", id="removed-external-parent"),
     pytest.param(None, "/a/x/y", id="dataset-intermediate"),
 ]
-
-
-def _read(fname, fields, use_pool, optional):
-    return batch_read_fields(fname, fields, use_pool=use_pool, optional=optional)
 
 
 def test_get_returns_none_for_a_missing_optional_field(tmp_path, clean_pool):
@@ -809,21 +797,27 @@ class TestBatchReadFieldsOptional:
     ):
         fname = _h5(tmp_path / "f.h5")
         fields = ["/a/s", "/a/missing", "/a/x"]
-        ret = _read(fname, fields, use_pool, ["/a/missing"])
+        ret = batch_read_fields(
+            fname, fields, use_pool=use_pool, optional=["/a/missing"]
+        )
         assert list(ret) == fields
         assert ret == {"/a/s": "text", "/a/missing": None, "/a/x": 1.5}
 
     def test_missing_required_raises(self, tmp_path, clean_pool, use_pool):
         fname = _h5(tmp_path / "f.h5")
         with pytest.raises(ValueError, match="/a/missing"):
-            _read(fname, ["/a/x", "/a/missing"], use_pool, ["/a/other"])
+            batch_read_fields(
+                fname, ["/a/x", "/a/missing"], use_pool=use_pool, optional=["/a/other"]
+            )
 
     def test_present_but_unreadable_optional_raises(
         self, tmp_path, clean_pool, use_pool
     ):
         fname = _h5(tmp_path / "f.h5")
         with pytest.raises(ValueError, match="/a/grp"):
-            _read(fname, ["/a/x", "/a/grp"], use_pool, ["/a/grp"])
+            batch_read_fields(
+                fname, ["/a/x", "/a/grp"], use_pool=use_pool, optional=["/a/grp"]
+            )
 
     @pytest.mark.parametrize(("build", "path"), BROKEN_PARENTS)
     def test_optional_behind_a_broken_parent_raises(
@@ -832,7 +826,7 @@ class TestBatchReadFieldsOptional:
         fname = _h5(tmp_path / "f.h5", build)
         clear_connection_pool()
         with pytest.raises(ValueError, match=path):
-            _read(fname, ["/a/x", path], use_pool, [path])
+            batch_read_fields(fname, ["/a/x", path], use_pool=use_pool, optional=[path])
 
     def test_working_links_read_and_missing_child_is_none(
         self, tmp_path, clean_pool, use_pool
@@ -840,7 +834,9 @@ class TestBatchReadFieldsOptional:
         fname = _h5(tmp_path / "f.h5", _with_working_links)
         clear_connection_pool()
         fields = ["/soft/x", "/ext/y", "/ext/missing", "/soft/missing"]
-        ret = _read(fname, fields, use_pool, ["/ext/missing", "/soft/missing"])
+        ret = batch_read_fields(
+            fname, fields, use_pool=use_pool, optional=["/ext/missing", "/soft/missing"]
+        )
         assert ret == {
             "/soft/x": 1.5,
             "/ext/y": 2.0,
@@ -852,12 +848,16 @@ class TestBatchReadFieldsOptional:
         fname = _h5(tmp_path / "f.h5", _with_working_links)
         clear_connection_pool()
         with pytest.raises(ValueError, match="not readable: /a/dleaf:/a/dleaf"):
-            _read(fname, ["/a/dleaf"], use_pool, ["/a/dleaf"])
+            batch_read_fields(
+                fname, ["/a/dleaf"], use_pool=use_pool, optional=["/a/dleaf"]
+            )
 
     def test_optional_given_as_a_generator(self, tmp_path, clean_pool, use_pool):
         fname = _h5(tmp_path / "f.h5")
         fields = ["/a/m1", "/a/x", "/a/m2"]
-        ret = _read(fname, fields, use_pool, (p for p in ["/a/m1", "/a/m2"]))
+        ret = batch_read_fields(
+            fname, fields, use_pool=use_pool, optional=(p for p in ["/a/m1", "/a/m2"])
+        )
         assert ret == {"/a/m1": None, "/a/x": 1.5, "/a/m2": None}
 
 
@@ -882,25 +882,23 @@ def _with_link_loop(f, _path):
     f["/loop"] = h5py.SoftLink("/loop")
 
 
-ROUTES = {
-    "get-pooled": lambda fname, fields, optional: get(
-        fname, fields, optional=optional, use_pool=True
-    ),
-    "get-direct": lambda fname, fields, optional: get(
-        fname, fields, optional=optional, use_pool=False
-    ),
-    "batch-pooled": lambda fname, fields, optional: batch_read_fields(
-        fname, fields, optional=optional, use_pool=True
-    ),
-    "batch-direct": lambda fname, fields, optional: batch_read_fields(
-        fname, fields, optional=optional, use_pool=False
-    ),
-}
+ROUTE_IDS = ["get-pooled", "get-direct", "batch-pooled", "batch-direct"]
 
 
-@pytest.fixture(params=list(ROUTES))
+def _route(name):
+    """The reader named ``<get|batch>-<pooled|direct>``, called the same way."""
+    reader = get if name.startswith("get-") else batch_read_fields
+    use_pool = name.endswith("-pooled")
+
+    def read(fname, fields, optional, mode="raw"):
+        return reader(fname, fields, mode, optional=optional, use_pool=use_pool)
+
+    return read
+
+
+@pytest.fixture(params=ROUTE_IDS)
 def route(request):
-    return ROUTES[request.param]
+    return _route(request.param)
 
 
 @pytest.mark.parametrize("path", ["/loop/y", "/loop/./y"])
@@ -970,7 +968,7 @@ def test_required_leaf_read_error_propagates_unchanged(
     clear_connection_pool()
     break_leaf(exc_type("injected"))
     with pytest.raises(exc_type, match="injected"):
-        ROUTES[name](fname, ["/a/x"], [])
+        _route(name)(fname, ["/a/x"], [])
 
 
 def test_pooled_batch_required_leaf_read_error_is_a_value_error(
@@ -980,10 +978,10 @@ def test_pooled_batch_required_leaf_read_error_is_a_value_error(
     clear_connection_pool()
     break_leaf(OSError("injected"))
     with pytest.raises(ValueError, match="/a/x"):
-        ROUTES["batch-pooled"](fname, ["/a/x"], [])
+        _route("batch-pooled")(fname, ["/a/x"], [])
 
 
-@pytest.mark.parametrize("name", list(ROUTES))
+@pytest.mark.parametrize("name", ROUTE_IDS)
 def test_optional_leaf_read_error_is_a_value_error(
     tmp_path, clean_pool, break_leaf, name
 ):
@@ -991,7 +989,7 @@ def test_optional_leaf_read_error_is_a_value_error(
     clear_connection_pool()
     break_leaf(OSError("injected"))
     with pytest.raises(ValueError, match="not readable: /a/x:/a/x") as excinfo:
-        ROUTES[name](fname, ["/a/x"], ["/a/x"])
+        _route(name)(fname, ["/a/x"], ["/a/x"])
     if name in LEAF_READ_ROUTES:
         assert isinstance(excinfo.value.__cause__, OSError)
 
@@ -1005,5 +1003,5 @@ def test_optional_leaf_memory_error_propagates_unchanged(
     error = MemoryError("injected")
     break_leaf(error)
     with pytest.raises(MemoryError) as excinfo:
-        ROUTES[name](fname, ["/a/x"], ["/a/x"])
+        _route(name)(fname, ["/a/x"], ["/a/x"])
     assert excinfo.value is error

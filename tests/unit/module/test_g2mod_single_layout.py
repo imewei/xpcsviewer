@@ -26,11 +26,6 @@ class _Hdl(pg.GraphicsLayoutWidget):
         pass
 
 
-@pytest.fixture(scope="module", autouse=True)
-def _qapp():
-    return pg.mkQApp()
-
-
 def _arrays():
     tel = np.logspace(-3, 1, 12)
     g2 = np.full((12, N_Q), 1.2)

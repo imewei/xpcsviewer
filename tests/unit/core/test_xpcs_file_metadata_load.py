@@ -12,7 +12,6 @@ import numpy as np
 import pytest
 
 from xpcsviewer.fileIO.aps_8idi import key as hdf_key
-from xpcsviewer.fileIO.hdf_reader import clear_connection_pool
 from xpcsviewer.fileIO.hdf_reader_enhanced import EnhancedHDF5Reader
 from xpcsviewer.utils.exceptions import XPCSFileError
 from xpcsviewer.xpcs_file import XpcsFile
@@ -77,6 +76,20 @@ def enhanced_calls(monkeypatch):
     return calls
 
 
+def _assert_payload(ret):
+    """Payload values, per key, against what _write_h5 wrote into the file."""
+    t0 = T0 * STRIDE * AVG
+    np.testing.assert_allclose(ret["saxs_1d"], SAXS_1D)
+    np.testing.assert_allclose(ret["Iqp"], IQP)
+    np.testing.assert_allclose(ret["Int_t"], INT_T)
+    np.testing.assert_allclose(ret["tau"], TAU)
+    np.testing.assert_allclose(ret["g2"], G2)
+    np.testing.assert_allclose(ret["g2_err"], XpcsFile.correct_g2_err(G2_ERR))
+    assert ret["t0"] == pytest.approx(t0)
+    assert ret["g2_t0"] == pytest.approx(t0)
+    np.testing.assert_allclose(ret["t_el"], TAU * t0)
+
+
 @pytest.fixture
 def batch_calls(monkeypatch):
     """Record every batch_read_fields call made by load_data, delegating to it."""
@@ -115,17 +128,7 @@ def test_metadata_is_read_with_one_batch_read(
     assert "enhanced" not in caplog.text.lower()
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
-    # Payload values, per key, against what was written into the file.
-    t0 = T0 * STRIDE * AVG
-    np.testing.assert_allclose(ret["saxs_1d"], SAXS_1D)
-    np.testing.assert_allclose(ret["Iqp"], IQP)
-    np.testing.assert_allclose(ret["Int_t"], INT_T)
-    np.testing.assert_allclose(ret["tau"], TAU)
-    np.testing.assert_allclose(ret["g2"], G2)
-    np.testing.assert_allclose(ret["g2_err"], XpcsFile.correct_g2_err(G2_ERR))
-    assert ret["t0"] == pytest.approx(t0)
-    assert ret["g2_t0"] == pytest.approx(t0)
-    np.testing.assert_allclose(ret["t_el"], TAU * t0)
+    _assert_payload(ret)
     assert ret["t1"] == pytest.approx(T1)
     assert ret["start_time"] == START_TIME
     assert ret["abs_cross_section_scale"] == 1.0
@@ -163,13 +166,6 @@ def test_unreadable_file_raises_xpcs_file_error(tmp_path):
 # ---------------------------------------------------------------------------
 # Optional fields (t1, start_time, C2 stride/avg) and the C2 time step.
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def clean_pool():
-    clear_connection_pool()
-    yield
-    clear_connection_pool()
 
 
 def _write_twotime(path, *, t0=T0, stride=STRIDE, avg=AVG, omit=()):
@@ -215,16 +211,7 @@ def test_file_without_t1_and_start_time_loads(tmp_path, clean_pool):
 
     assert ret["t1"] is None
     assert ret["start_time"] is None
-    t0 = T0 * STRIDE * AVG
-    np.testing.assert_allclose(ret["saxs_1d"], SAXS_1D)
-    np.testing.assert_allclose(ret["Iqp"], IQP)
-    np.testing.assert_allclose(ret["Int_t"], INT_T)
-    np.testing.assert_allclose(ret["tau"], TAU)
-    np.testing.assert_allclose(ret["g2"], G2)
-    np.testing.assert_allclose(ret["g2_err"], XpcsFile.correct_g2_err(G2_ERR))
-    assert ret["t0"] == pytest.approx(t0)
-    assert ret["g2_t0"] == pytest.approx(t0)
-    np.testing.assert_allclose(ret["t_el"], TAU * t0)
+    _assert_payload(ret)
 
 
 @pytest.mark.parametrize(
