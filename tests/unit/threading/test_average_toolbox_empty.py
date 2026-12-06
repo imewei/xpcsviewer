@@ -3,9 +3,9 @@
 import logging
 import multiprocessing
 import os
-from pathlib import Path
 from unittest.mock import MagicMock
 
+import h5py
 import numpy as np
 import pytest
 
@@ -181,10 +181,6 @@ class _FakeXF:
 def _average(tmp_path, monkeypatch, parallel, mixed):
     monkeypatch.setattr(_FakeXF, "mixed", mixed, raising=False)
     monkeypatch.setattr("xpcsviewer.module.average_toolbox.XF", _FakeXF)
-    monkeypatch.setattr(
-        "xpcsviewer.module.average_toolbox.copyfile",
-        lambda src, dst: Path(dst).touch(),
-    )
     written = {}
     monkeypatch.setattr(
         "xpcsviewer.module.average_toolbox.put",
@@ -205,6 +201,7 @@ def _average(tmp_path, monkeypatch, parallel, mixed):
 
         monkeypatch.setattr(AverageToolbox, name, spy)
     toolbox, _ = _make(tmp_path, n_files=8)
+    h5py.File(tmp_path / "f0_0001.h5", "w").close()  # the metadata template
     toolbox.do_average(
         save_path=str(tmp_path / "out.h5"), fields=["g2", "g2_err", "saxs_2d"]
     )

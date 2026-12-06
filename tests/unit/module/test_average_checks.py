@@ -8,7 +8,12 @@ import pytest
 
 from xpcsviewer.fileIO.aps_8idi import key as hdf_key
 from xpcsviewer.module import average_toolbox
-from xpcsviewer.module.average_checks import check_output_not_input, resolve_entry
+from xpcsviewer.module.average_checks import (
+    assert_destinations_local,
+    check_output_not_input,
+    fresh_file_mode,
+    resolve_entry,
+)
 
 SAXS_2D = hdf_key["nexus"]["saxs_2d"]
 
@@ -121,3 +126,101 @@ def test_both_identities_of_an_input_are_protected(aliased_tree, out_dir):
 
     assert save_path.read_bytes() == before
     assert sorted(p.name for p in save_path.parent.iterdir() if ".tmp" in p.name) == []
+
+
+# ---------------------------------------------------------------------------
+# Destinations are validated in the staged file before put writes anything.
+# ---------------------------------------------------------------------------
+
+TEMPORAL_MEAN = "/xpcs/temporal_mean"
+
+
+def _tree(tmp_path, build):
+    """Return (staged, external) with ``build(staged_file, external_path)`` applied."""
+    external = tmp_path / "external.h5"
+    with h5py.File(external, "w") as f:
+        f.create_group("grp")
+    staged = tmp_path / "staged.h5"
+    with h5py.File(staged, "w") as f:
+        f.create_group("xpcs")
+        f.create_group("local")
+        build(f, external)
+    return str(staged), external
+
+
+def test_plain_and_absent_parents_are_allowed(tmp_path):
+    staged, _ = _tree(tmp_path, lambda f, ext: None)
+    assert_destinations_local(staged, [SAXS_2D, "/new/deep/dataset", "top"])
+
+
+def test_direct_external_link_parent_is_refused(tmp_path):
+    def build(f, ext):
+        f[TEMPORAL_MEAN] = h5py.ExternalLink(str(ext), "/grp")
+
+    staged, external = _tree(tmp_path, build)
+    before = external.read_bytes()
+    with pytest.raises(ValueError, match="external"):
+        assert_destinations_local(staged, [SAXS_2D])
+    assert external.read_bytes() == before
+
+
+def test_external_link_behind_a_soft_link_is_refused(tmp_path):
+    def build(f, ext):
+        f["hidden"] = h5py.ExternalLink(str(ext), "/grp")
+        f[TEMPORAL_MEAN] = h5py.SoftLink("/hidden")
+
+    staged, _ = _tree(tmp_path, build)
+    with pytest.raises(ValueError, match="staged file"):
+        assert_destinations_local(staged, [SAXS_2D])
+
+
+def test_local_soft_link_parent_is_allowed(tmp_path):
+    def build(f, ext):
+        f[TEMPORAL_MEAN] = h5py.SoftLink("/local")
+
+    staged, _ = _tree(tmp_path, build)
+    assert_destinations_local(staged, [SAXS_2D])
+
+
+def test_dangling_links_fail_closed(tmp_path):
+    def build(f, ext):
+        f["/xpcs/dangling"] = h5py.SoftLink("/nowhere")
+        f["/xpcs/gone"] = h5py.ExternalLink(str(ext.parent / "absent.h5"), "/grp")
+
+    staged, _ = _tree(tmp_path, build)
+    for key in ("/xpcs/dangling/x", "/xpcs/gone/x"):
+        with pytest.raises(ValueError):
+            assert_destinations_local(staged, [key])
+
+
+def test_a_dataset_parent_and_an_external_leaf_are_refused(tmp_path):
+    def build(f, ext):
+        f["xpcs/data"] = np.zeros(2)
+        f["xpcs/leaf"] = h5py.ExternalLink(str(ext), "/grp")
+
+    staged, _ = _tree(tmp_path, build)
+    for key in ("/xpcs/data/x", "/xpcs/leaf"):
+        with pytest.raises(ValueError):
+            assert_destinations_local(staged, [key])
+
+
+def test_every_key_is_checked_not_just_the_first(tmp_path):
+    def build(f, ext):
+        f["/xpcs/bad"] = h5py.ExternalLink(str(ext), "/grp")
+
+    staged, _ = _tree(tmp_path, build)
+    with pytest.raises(ValueError):
+        assert_destinations_local(staged, ["/ok/x", "/xpcs/bad/y"])
+
+
+def test_fresh_file_mode_is_what_a_new_file_gets(tmp_path):
+    old = os.umask(0o027)
+    try:
+        independent = tmp_path / "independent"
+        fd = os.open(independent, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+        os.close(fd)
+        expected = os.stat(independent).st_mode & 0o7777
+        assert fresh_file_mode(str(tmp_path)) == expected == 0o640
+    finally:
+        os.umask(old)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["independent"]

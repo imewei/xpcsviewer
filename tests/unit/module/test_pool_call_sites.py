@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import h5py
 import numpy as np
 import pytest
@@ -115,7 +113,6 @@ def _patch_do_average(monkeypatch, create_pool):
 
     monkeypatch.setattr(average_toolbox, "create_pool", fake_create_pool)
     monkeypatch.setattr(average_toolbox, "_process_file_for_average", fake_process)
-    monkeypatch.setattr(average_toolbox, "copyfile", lambda src, dst: Path(dst).touch())
     monkeypatch.setattr(average_toolbox, "put", lambda *a, **k: None)
     return map_calls
 
@@ -129,6 +126,7 @@ def test_do_average_runs_its_files_through_create_pool(
     if workers is not None:
         monkeypatch.setattr(average_toolbox, "worker_count", lambda ceiling: workers)
     names = [f"f{i}.h5" for i in range(4)]
+    h5py.File(tmp_path / names[0], "w").close()  # the output's metadata template
 
     baseline = average_toolbox.do_average(
         names,

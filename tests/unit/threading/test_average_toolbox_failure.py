@@ -489,3 +489,177 @@ def test_standalone_refuses_an_output_that_became_an_input_during_put(
 
     assert (tmp_path / target).read_bytes() == before
     assert not [n for n in os.listdir(tmp_path) if n.endswith(".tmp")]
+
+
+# ---------------------------------------------------------------------------
+# Staging is private, never writes through a source link, keeps permissions.
+# ---------------------------------------------------------------------------
+
+RESULT = {"saxs_2d": np.ones((1, 2, 2))}
+TEMPORAL_MEAN = "/xpcs/temporal_mean"
+
+
+def _mode(path):
+    return os.stat(path).st_mode & 0o7777
+
+
+def _template(tmp_path):
+    path = tmp_path / "origin.h5"
+    with h5py.File(path, "w") as f:
+        f[SAXS_2D] = np.zeros((1, 2, 2))
+    return path
+
+
+def _linked_template(tmp_path, link):
+    """origin.h5 whose saxs_2d parent is linked by ``link(f, external_path)``."""
+    external = tmp_path / "external.h5"
+    with h5py.File(external, "w") as f:
+        f["grp/scattering_2d"] = np.full((1, 2, 2), 7.0)
+    origin = tmp_path / "origin.h5"
+    with h5py.File(origin, "w") as f:
+        f.create_group("xpcs")
+        f.create_group("local")
+        f["other"] = h5py.ExternalLink(str(external), "/grp")  # not a destination
+        link(f, external)
+    return origin, external
+
+
+def _spying_put(monkeypatch):
+    """Record the staging file's mode when put runs, then run the real put."""
+    modes = []
+    real_put = average_toolbox.put
+
+    def spy(path, result, **kwargs):
+        modes.append(_mode(path))
+        return real_put(path, result, **kwargs)
+
+    monkeypatch.setattr(average_toolbox, "put", spy)
+    return modes
+
+
+def test_existing_output_keeps_its_permissions(tmp_path):
+    origin, save_path = _template(tmp_path), tmp_path / "out.h5"
+    save_path.write_bytes(b"previous average")
+    os.chmod(save_path, 0o640)
+
+    average_toolbox._write_average(str(origin), str(save_path), RESULT)
+
+    assert _mode(save_path) == 0o640
+    with h5py.File(save_path, "r") as f:
+        np.testing.assert_allclose(f[SAXS_2D][()], np.ones((1, 2, 2)))
+
+
+def test_new_output_gets_the_mode_of_a_freshly_created_file(tmp_path):
+    origin, save_path = _template(tmp_path), tmp_path / "out.h5"
+    old = os.umask(0o027)
+    try:
+        probe = tmp_path / "probe"
+        os.close(os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+        fresh = _mode(probe)
+        os.unlink(probe)
+        average_toolbox._write_average(str(origin), str(save_path), RESULT)
+    finally:
+        os.umask(old)
+
+    assert fresh == 0o640
+    assert _mode(save_path) == fresh
+    assert sorted(os.listdir(tmp_path)) == ["origin.h5", "out.h5"]
+
+
+def test_staging_file_is_private_from_the_first_byte_of_the_copy(tmp_path, monkeypatch):
+    origin, save_path = _template(tmp_path), tmp_path / "out.h5"
+    during_copy = []
+    real_copy = average_toolbox.copyfileobj
+
+    def spy_copy(src, dst, *args, **kwargs):
+        during_copy.append(os.fstat(dst.fileno()).st_mode & 0o7777)
+        real_copy(src, dst, *args, **kwargs)
+        during_copy.append(os.fstat(dst.fileno()).st_mode & 0o7777)
+
+    monkeypatch.setattr(average_toolbox, "copyfileobj", spy_copy)
+    during_put = _spying_put(monkeypatch)
+    old = os.umask(0)  # the umask must not be what keeps the staging file private
+    try:
+        average_toolbox._write_average(str(origin), str(save_path), RESULT)
+    finally:
+        os.umask(old)
+
+    assert during_copy == [0o600, 0o600]
+    assert during_put == [0o600]
+
+
+def test_failed_write_leaves_the_old_files_mode_and_bytes(tmp_path, monkeypatch):
+    origin, save_path = _template(tmp_path), tmp_path / "out.h5"
+    save_path.write_bytes(b"previous average")
+    os.chmod(save_path, 0o640)
+    monkeypatch.setattr(average_toolbox, "put", _failing_put)
+
+    with pytest.raises(OSError, match="disk full"):
+        average_toolbox._write_average(str(origin), str(save_path), RESULT)
+
+    assert save_path.read_bytes() == b"previous average"
+    assert _mode(save_path) == 0o640
+    assert sorted(os.listdir(tmp_path)) == ["origin.h5", "out.h5"]
+
+
+def _direct_link(f, external):
+    f[TEMPORAL_MEAN] = h5py.ExternalLink(str(external), "/grp")
+
+
+def _soft_to_external(f, external):
+    f["hidden"] = h5py.ExternalLink(str(external), "/grp")
+    f[TEMPORAL_MEAN] = h5py.SoftLink("/hidden")
+
+
+@pytest.mark.parametrize("link", [_direct_link, _soft_to_external])
+def test_external_link_parent_fails_before_put_and_touches_nothing(
+    tmp_path, monkeypatch, link
+):
+    origin, external = _linked_template(tmp_path, link)
+    save_path = tmp_path / "out.h5"
+    save_path.write_bytes(b"previous average")
+    puts = []
+    monkeypatch.setattr(average_toolbox, "put", lambda *a, **k: puts.append(a))
+    files = (origin, external, save_path)
+    before = [p.read_bytes() for p in files]
+
+    with pytest.raises(ValueError):
+        average_toolbox._write_average(str(origin), str(save_path), RESULT)
+
+    assert puts == []  # the alias was validated at its translated path
+    assert [p.read_bytes() for p in files] == before
+    assert sorted(os.listdir(tmp_path)) == ["external.h5", "origin.h5", "out.h5"]
+
+
+def test_local_soft_link_parent_is_written_inside_the_staged_file(tmp_path):
+    def link(f, external):
+        f[TEMPORAL_MEAN] = h5py.SoftLink("/local")
+
+    origin, external = _linked_template(tmp_path, link)
+    save_path = tmp_path / "out.h5"
+    before = (origin.read_bytes(), external.read_bytes())
+
+    average_toolbox._write_average(str(origin), str(save_path), RESULT)
+
+    with h5py.File(save_path, "r") as f:
+        np.testing.assert_allclose(f["/local/scattering_2d"][()], np.ones((1, 2, 2)))
+    assert (origin.read_bytes(), external.read_bytes()) == before
+
+
+def test_failing_put_leaves_every_file_byte_identical(tmp_path, monkeypatch):
+    origin, external = _linked_template(tmp_path, _direct_link_elsewhere)
+    save_path = tmp_path / "out.h5"
+    save_path.write_bytes(b"previous average")
+    files = (origin, external, save_path)
+    before = [p.read_bytes() for p in files]
+    monkeypatch.setattr(average_toolbox, "put", _failing_put)
+
+    with pytest.raises(OSError, match="disk full"):
+        average_toolbox._write_average(str(origin), str(save_path), RESULT)
+
+    assert [p.read_bytes() for p in files] == before
+    assert sorted(os.listdir(tmp_path)) == ["external.h5", "origin.h5", "out.h5"]
+
+
+def _direct_link_elsewhere(f, external):
+    f["xpcs/own_dataset"] = np.zeros(2)  # saxs_2d's parent stays an ordinary group

@@ -2,11 +2,12 @@
 import contextlib
 import multiprocessing
 import os
+import stat
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from shutil import copyfile
+from shutil import copyfileobj
 
 # Third-party imports
 import numpy as np
@@ -21,12 +22,17 @@ from xpcsviewer.utils.logging_config import get_logger
 from xpcsviewer.utils.process_pool import create_pool, worker_count
 
 # Local imports
+from ..fileIO.aps_8idi import key as hdf_key
 from ..fileIO.hdf_reader import evict_file, put
 from ..fileIO.hdf_reader_enhanced import evict_cached_file
 from ..helper.listmodel import ListDataModel
 from ..xpcs_file import MemoryMonitor
 from ..xpcs_file import XpcsFile as XF
-from .average_checks import check_output_not_input
+from .average_checks import (
+    assert_destinations_local,
+    check_output_not_input,
+    fresh_file_mode,
+)
 
 logger = get_logger(__name__)
 
@@ -585,6 +591,10 @@ def _write_average(
 
     The result is written into a temporary sibling (same directory, so the final
     rename stays on one file system) and moved over ``save_path`` only on success.
+    The sibling is created ``0o600`` before the template is copied into it, and
+    every key ``put`` will write is checked to stay inside it (no write through an
+    external link of the template). The published file keeps an existing
+    output's permissions, else gets those of a freshly created file.
     ``save_path`` must not be one of ``input_paths``: that is checked before
     staging and again in ``publish()``, right before the rename.
 
@@ -597,10 +607,19 @@ def _write_average(
 
     def publish() -> None:
         check_output_not_input(save_path, input_paths)
+        try:
+            mode = stat.S_IMODE(os.stat(save_path).st_mode)
+        except FileNotFoundError:
+            mode = fresh_file_mode(os.path.dirname(save_path) or ".")
+        os.chmod(tmp_path, mode)
         os.replace(tmp_path, save_path)
 
     try:
-        copyfile(template_path, tmp_path)
+        # O_EXCL at 0600 before the first byte: the copy is never readable by others
+        fd = os.open(tmp_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "wb") as dst, open(template_path, "rb") as src:
+            copyfileobj(src, dst, 1 << 20)
+        assert_destinations_local(tmp_path, [hdf_key["nexus"][k] for k in result])
         put(tmp_path, result, ftype="nexus", mode="alias")
         if publish_gate is None:
             publish()
