@@ -53,6 +53,15 @@ def test_exception_in_the_job_marks_it_failed_and_emits_finished(
     assert "Traceback" in caplog.text  # logged with the traceback
 
 
+def test_failed_job_records_an_end_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(AverageToolbox, "do_average", _raising_do_average("running"))
+    toolbox, _ = _make(tmp_path)
+
+    toolbox.run()
+
+    assert toolbox.etime != "--:--:--"
+
+
 @pytest.mark.parametrize("status_when_raised", ["wait", "running"])
 def test_exception_after_a_kill_ends_killed(tmp_path, monkeypatch, status_when_raised):
     monkeypatch.setattr(

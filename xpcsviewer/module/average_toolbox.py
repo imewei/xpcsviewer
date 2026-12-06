@@ -108,6 +108,7 @@ class AverageToolbox(QtCore.QRunnable):
         except Exception:
             logger.exception(f"average job {self.jid} failed")
             self.status = "killed" if self.is_killed.is_set() else "failed"
+            self.etime = time.strftime("%H:%M:%S")
             self.signals.finished.emit()
 
     def setup(self, *args, **kwargs):
