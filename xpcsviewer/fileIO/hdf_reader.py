@@ -984,7 +984,7 @@ def batch_read_fields(
     raw_results = _connection_pool.batch_read_datasets(fname, dataset_paths)
 
     # Process results (same logic as get() function)
-    processed_results = {}
+    processed_results: dict[str, Any] = {}
     for i, field in enumerate(fields):
         path = dataset_paths[i]
         val = raw_results.get(path)
