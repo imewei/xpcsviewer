@@ -1081,18 +1081,21 @@ def do_average(
         template_signature=ref.get("signature"),
     )
 
-    # Final cleanup
+    # Final cleanup (best effort: the output is published)
     result.clear()  # release the averaged arrays (merge still refers to the dict)
     try:
-        from ..threading.cleanup_optimized import smart_gc_collect
+        try:
+            from ..threading.cleanup_optimized import smart_gc_collect
 
-        smart_gc_collect("average_files_final_cleanup")
-    except ImportError:
-        import gc
+            smart_gc_collect("average_files_final_cleanup")
+        except ImportError:
+            import gc
 
-        gc.collect()
+            gc.collect()
 
-    final_cleanup_memory_mb, _ = MemoryMonitor.get_memory_usage()
-    logger.info(f"Memory after cleanup: {final_cleanup_memory_mb:.1f}MB")
+        final_cleanup_memory_mb, _ = MemoryMonitor.get_memory_usage()
+        logger.info(f"Memory after cleanup: {final_cleanup_memory_mb:.1f}MB")
+    except Exception:
+        logger.warning("cleanup after averaging failed", exc_info=True)
 
     return baseline

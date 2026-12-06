@@ -506,6 +506,42 @@ def test_standalone_refuses_an_output_that_became_an_input_during_put(
     assert not [n for n in os.listdir(tmp_path) if n.endswith(".tmp")]
 
 
+def test_standalone_cleanup_failure_after_the_publish_still_returns_the_baseline(
+    tmp_path, monkeypatch, caplog
+):
+    from xpcsviewer.threading import cleanup_optimized
+
+    for name in ("f0.h5", "f1.h5"):
+        with h5py.File(tmp_path / name, "w") as f:
+            f[SAXS_2D] = np.zeros((1, 2, 2))
+    monkeypatch.setattr(
+        average_toolbox,
+        "_process_file_for_average",
+        lambda args: average_toolbox._FileOutcome(
+            "accepted", 1.0, 1.0, {"saxs_2d": np.ones((2, 2))}
+        ),
+    )
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("cleanup failed")
+
+    monkeypatch.setattr(cleanup_optimized, "smart_gc_collect", boom)
+    out = tmp_path / "out.h5"
+
+    baseline = average_toolbox.do_average(
+        ["f0.h5", "f1.h5"],
+        work_dir=str(tmp_path),
+        save_path=str(out),
+        fields=["saxs_2d"],
+        n_jobs=1,
+    )
+
+    assert baseline is not None
+    with h5py.File(out, "r") as f:
+        np.testing.assert_allclose(f[SAXS_2D][()], np.ones((2, 2)))
+    assert "cleanup after averaging failed" in caplog.text
+
+
 def test_output_repointed_at_an_input_during_the_mode_preparation_is_refused(
     tmp_path, monkeypatch
 ):
