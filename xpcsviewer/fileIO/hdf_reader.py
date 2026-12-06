@@ -775,7 +775,8 @@ def _path_is_absent(f: h5py.File, path: str) -> bool:
     dangling link as present.
     """
     node = f
-    parts = [part for part in path.split("/") if part]
+    # "." is path syntax (the current group) and has no link record of its own
+    parts = [part for part in path.split("/") if part not in ("", ".")]
     for depth, part in enumerate(parts):
         if node.get(part, getlink=True) is None:
             return True

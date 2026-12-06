@@ -909,3 +909,28 @@ def test_optional_behind_a_link_loop_is_unreadable(tmp_path, clean_pool, route, 
     clear_connection_pool()
     with pytest.raises(ValueError, match=f"not readable: {path}:{path}"):
         route(fname, [path], [path])
+
+
+# ---------------------------------------------------------------------------
+# A "." path segment is syntax, not a link name.
+# ---------------------------------------------------------------------------
+
+
+def test_optional_absent_behind_a_dot_segment_is_none(tmp_path, clean_pool, route):
+    fname = _h5(tmp_path / "f.h5")
+    clear_connection_pool()
+    ret = route(fname, ["/a/x", "/a/./absent"], ["/a/./absent"])
+    assert ret == {"/a/x": 1.5, "/a/./absent": None}
+
+
+def test_dot_segment_does_not_hide_a_present_field(tmp_path, clean_pool, route):
+    fname = _h5(tmp_path / "f.h5")
+    clear_connection_pool()
+    assert route(fname, ["/a/./x"], ["/a/./x"]) == {"/a/./x": 1.5}
+
+
+def test_dot_segment_behind_a_dangling_link_still_raises(tmp_path, clean_pool, route):
+    fname = _h5(tmp_path / "f.h5", _with_dangling_soft_parent)
+    clear_connection_pool()
+    with pytest.raises(ValueError, match="/dang/./x"):
+        route(fname, ["/dang/./x"], ["/dang/./x"])
