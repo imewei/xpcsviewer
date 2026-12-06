@@ -781,7 +781,8 @@ def do_average(
             if key == "saxs_1d":
                 abs_cs_scale_tot += outcome.scale
             if result[key] is None:
-                result[key] = data
+                # owned, dtype-preserving copy: `+=` must not write into an input
+                result[key] = np.array(data, copy=True)
             else:
                 result[key] += data
 

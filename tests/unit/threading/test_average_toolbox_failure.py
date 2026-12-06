@@ -893,3 +893,78 @@ def test_standalone_outcome_survives_the_process_boundary(outcome):
     )
     np.testing.assert_array_equal(back.baseline, outcome.baseline)
     assert (back.data is None) == (outcome.data is None)
+
+
+def _run_standalone_keeping_inputs(tmp_path, monkeypatch, route, planes):
+    """Run the module-level do_average over fake files whose arrays the test keeps.
+
+    ``planes[k]`` is file k's ``saxs_2d`` (float32); ``g2`` is 1 so every file
+    passes the baseline. Returns (kept arrays per file, written result).
+    """
+    kept = [
+        {"saxs_2d": plane, "g2": np.ones((5, 3), dtype=np.float32)} for plane in planes
+    ]
+
+    class _XF:
+        def __init__(self, path, fields=None):
+            for key, array in kept[_file_index(path)].items():
+                setattr(self, key, array)  # the very arrays the test holds
+
+    monkeypatch.setattr(average_toolbox, "XF", _XF)
+    written = _capture_put(monkeypatch)
+
+    class _Executor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def map(self, fn, it):
+            if route == "fallback":
+                raise RuntimeError("pool broke")
+            return [fn(x) for x in it]  # in-process: the arrays are not pickled
+
+    monkeypatch.setattr(average_toolbox, "create_pool", lambda n: _Executor())
+    names = [f"f{k}.h5" for k in range(len(planes))]
+    h5py.File(tmp_path / names[0], "w").close()  # the metadata template
+
+    average_toolbox.do_average(
+        names,
+        work_dir=str(tmp_path),
+        save_path=str(tmp_path / "out.h5"),
+        fields=["saxs_2d", "g2"],
+        n_jobs=1 if route == "serial" else 2,
+    )
+    return kept, written
+
+
+@pytest.mark.parametrize("route", ["pool", "fallback", "serial"])
+def test_standalone_average_leaves_its_input_arrays_unchanged(
+    tmp_path, monkeypatch, route
+):
+    planes = [np.full((2, 2), v, dtype=np.float32) for v in (1.0, 2.0, 6.0)]
+    before = [p.copy() for p in planes]
+
+    kept, written = _run_standalone_keeping_inputs(tmp_path, monkeypatch, route, planes)
+
+    for k, plane in enumerate(planes):
+        np.testing.assert_array_equal(plane, before[k])
+        np.testing.assert_array_equal(kept[k]["g2"], np.ones((5, 3), dtype=np.float32))
+    assert written["saxs_2d"].dtype == np.float32
+    np.testing.assert_array_equal(written["saxs_2d"], np.full((2, 2), 3.0))
+    assert written["g2"].dtype == np.float32
+    assert all(not np.shares_memory(written[k], kept[0][k]) for k in written)
+
+
+@pytest.mark.parametrize("route", ["pool", "fallback", "serial"])
+def test_standalone_float32_accumulator_keeps_float32_rounding(
+    tmp_path, monkeypatch, route
+):
+    """The copy is dtype-preserving: float32 [2**24, 1, -2**24] still sums to 0.0."""
+    planes = [np.full(1, v, dtype=np.float32) for v in (2.0**24, 1.0, -(2.0**24))]
+
+    _, written = _run_standalone_keeping_inputs(tmp_path, monkeypatch, route, planes)
+
+    assert written["saxs_2d"].dtype == np.float32
+    np.testing.assert_array_equal(written["saxs_2d"], np.zeros(1, dtype=np.float32))
