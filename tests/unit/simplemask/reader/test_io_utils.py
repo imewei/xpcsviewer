@@ -1,11 +1,13 @@
 """Unit tests for reader/io_utils.py frame-range resolution and averaging."""
 
-import multiprocessing
+import os
+from pathlib import Path
 
 import h5py
 import numpy as np
 import pytest
 
+from xpcsviewer.simplemask.reader import io_utils
 from xpcsviewer.simplemask.reader.io_utils import (
     _cast_to_signed,
     average_frames_parallel,
@@ -121,26 +123,13 @@ class TestAverageFramesParallel:
             average_frames_parallel(fname)
 
 
-needs_fork = pytest.mark.skipif(
-    "fork" not in multiprocessing.get_all_start_methods(),
-    reason="fork start method unavailable",
-)
-
-
 def _write_stack(path, stack):
     with h5py.File(path, "w") as f:
         f["/entry/data/data"] = stack
 
 
 class TestAverageFramesPrecision:
-    @needs_fork
-    def test_multiprocess_matches_single_process(self, tmp_path, monkeypatch):
-        from multiprocessing import get_context
-
-        from xpcsviewer.simplemask.reader import io_utils
-
-        # the sandbox forbids the default pool; fork works everywhere we run
-        monkeypatch.setattr(io_utils, "Pool", get_context("fork").Pool)
+    def test_multiprocess_matches_single_process(self, tmp_path):
         stack = np.full((64, 1, 1), 1_000_000, dtype=np.uint32)
         stack[31] = 1_000_002
         stack[63] = 1_000_001
@@ -172,15 +161,77 @@ class TestAverageFramesLogsRange:
         assert "Averaging frames [0, 40) of 40" in caplog.text
         assert "partial range" not in caplog.text
 
-    @needs_fork
-    def test_pool_branch_is_logged(self, tmp_path, monkeypatch, caplog):
-        from multiprocessing import get_context
-
-        from xpcsviewer.simplemask.reader import io_utils
-
-        monkeypatch.setattr(io_utils, "Pool", get_context("fork").Pool)
+    def test_pool_branch_is_logged(self, tmp_path, caplog):
         path = str(tmp_path / "stack.h5")
         _write_stack(path, np.ones((64, 2, 2), dtype=np.uint16))
         caplog.set_level("INFO", logger="xpcsviewer.simplemask.reader.io_utils")
         average_frames_parallel(path, num_frames=64, num_processes=2)
         assert "Averaging frames [0, 64) of 64" in caplog.text
+
+
+class TestAverageFramesWorkers:
+    @pytest.fixture
+    def stack(self, tmp_path):
+        """A 64-frame stack: two chunks of 32; the mean is 7.5."""
+        data = np.zeros((64, 1, 1), dtype=np.uint16)
+        data[:32] = 5
+        data[32:] = 10
+        path = str(tmp_path / "stack.h5")
+        _write_stack(path, data)
+        return path
+
+    @pytest.fixture
+    def spies(self, monkeypatch):
+        """Record worker_count's ceiling (it returns 1) and create_pool's argument."""
+        ceilings, pool_sizes = [], []
+        create_pool = io_utils.create_pool
+
+        def record_worker_count(ceiling):
+            ceilings.append(ceiling)
+            return 1
+
+        def record_create_pool(max_workers):
+            pool_sizes.append(max_workers)
+            return create_pool(max_workers)
+
+        monkeypatch.setattr(io_utils, "worker_count", record_worker_count)
+        monkeypatch.setattr(io_utils, "create_pool", record_create_pool)
+        return ceilings, pool_sizes
+
+    def test_default_process_count_comes_from_worker_count(self, stack, spies):
+        ceilings, pool_sizes = spies
+        result = average_frames_parallel(stack, num_frames=64)
+        assert ceilings == [2]
+        assert pool_sizes == [1]
+        np.testing.assert_array_equal(result, [[7.5]])
+
+    def test_explicit_process_count_is_not_replaced(self, stack, spies):
+        ceilings, pool_sizes = spies
+        average_frames_parallel(stack, num_frames=64, num_processes=2)
+        average_frames_parallel(stack, num_frames=64, num_processes=8)
+        assert ceilings == []
+        assert pool_sizes == [2, 2]  # 8 is clamped to the two chunks
+
+
+def _chunk_that_fails(file_path, dataset_name, start_idx, end_idx):
+    """Stand-in for process_chunk; module-level so that workers can import it."""
+    Path(f"{file_path}.{start_idx}.pid").write_text(str(os.getpid()))
+    if start_idx == 0:
+        return np.zeros((2, 2))
+    raise RuntimeError("chunk-boom")
+
+
+def test_a_failing_chunk_raises_in_the_caller_and_its_workers_exit(
+    tmp_path, monkeypatch, process_ended
+):
+    path = str(tmp_path / "stack.h5")
+    _write_stack(path, np.ones((64, 2, 2), dtype=np.uint16))
+    monkeypatch.setattr(io_utils, "process_chunk", _chunk_that_fails)
+
+    with pytest.raises(RuntimeError, match="chunk-boom"):
+        average_frames_parallel(path, num_frames=64, num_processes=2)
+
+    pid_files = [Path(f"{path}.{start}.pid") for start in (0, 32)]
+    assert all(pid_file.exists() for pid_file in pid_files)
+    for pid_file in pid_files:
+        assert process_ended(int(pid_file.read_text()))

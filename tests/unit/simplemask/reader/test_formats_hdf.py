@@ -83,7 +83,7 @@ def test_hdf_single_process_reduces_bounded_chunks(tmp_path, monkeypatch):
         pytest.fail("a single-process read started a process pool")
 
     monkeypatch.setattr(h5py.Dataset, "__getitem__", record_read)
-    monkeypatch.setattr(io_utils, "Pool", reject_pool)
+    monkeypatch.setattr(io_utils, "create_pool", reject_pool)
     mean = io_utils.average_frames_parallel(fname, num_processes=1)
     assert max(reads) <= 32
     assert sum(reads) == 65
