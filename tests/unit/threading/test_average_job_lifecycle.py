@@ -13,6 +13,7 @@ from xpcsviewer.fileIO.aps_8idi import key as hdf_key
 from xpcsviewer.fileIO.hdf_reader import get
 from xpcsviewer.gui.qt_compat import QtCore
 from xpcsviewer.module import average_toolbox
+from xpcsviewer.module.average_checks import resolve_entry
 from xpcsviewer.module.average_toolbox import AverageToolbox
 from xpcsviewer.viewer_kernel import ViewerKernel
 from xpcsviewer.xpcs_viewer import XpcsViewer
@@ -517,3 +518,40 @@ def test_a_detached_job_reports_its_end_in_the_status_bar(
     message = viewer.statusbar.showMessage.call_args.args[0]
     assert status in message
     assert old.destination in message
+
+
+# ---------------------------------------------------------------------------
+# save_path may be passed positionally or by keyword (same destination).
+# ---------------------------------------------------------------------------
+
+
+def _submit_spelled(kernel, tmp_path, prefix, value, save_path, positional):
+    kernel.target.clear()
+    kernel.target.extend(_inputs(tmp_path, prefix, value))
+    if positional:
+        kernel.submit_job(256, str(save_path), fields=["saxs_2d"])
+    else:
+        kernel.submit_job(save_path=str(save_path), fields=["saxs_2d"])
+    return kernel.avg_worker
+
+
+@pytest.mark.parametrize("first_positional", [True, False])
+def test_either_spelling_of_save_path_kills_a_job_to_the_same_destination(
+    tmp_path, first_positional
+):
+    kernel = ViewerKernel(str(tmp_path))
+    out = tmp_path / "x.h5"
+    old = _submit_spelled(kernel, tmp_path, "a", 1.0, out, first_positional)
+    assert old.destination == resolve_entry(str(out))
+    at_gate, go = _pause_before_commit(old)
+    thread = _start(old)
+    assert at_gate.wait(TIMEOUT)
+
+    new = _submit_spelled(kernel, tmp_path, "b", 2.0, out, not first_positional)
+    assert new.destination == resolve_entry(str(out))
+    go.set()
+    thread.join(TIMEOUT)
+
+    assert kernel.avg_worker is new
+    assert old.status == "killed"
+    assert not out.exists()

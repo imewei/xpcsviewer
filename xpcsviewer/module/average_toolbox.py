@@ -1,5 +1,6 @@
 # Standard library imports
 import contextlib
+import inspect
 import multiprocessing
 import os
 import stat
@@ -111,6 +112,7 @@ class AverageToolbox(QtCore.QRunnable):
         self._commit_lock = threading.Lock()
         self._committed = False
         self.destination: str | None = None  # resolve_entry(save_path), at setup()
+        self._save_path = None  # save_path as given to setup(), either spelling
         self.n_accepted = 0
         self.rejected: dict[str, str] = {}  # file name -> why it was left out
         # per input: its resolved operand, or the failed outcome when it has none
@@ -165,10 +167,13 @@ class AverageToolbox(QtCore.QRunnable):
 
     def setup(self, *args, **kwargs):
         """Store the job's arguments; resolve its destination (may raise OSError)."""
-        save_path = kwargs.get("save_path")
+        # save_path may be positional or keyword; a bad call raises TypeError here
+        bound = inspect.signature(self.do_average).bind_partial(*args, **kwargs)
+        save_path = bound.arguments.get("save_path")
         self.destination = None if save_path is None else resolve_entry(save_path)
         self.args = args
         self.kwargs = kwargs
+        self._save_path = save_path
 
     def do_average(
         self,
@@ -186,7 +191,7 @@ class AverageToolbox(QtCore.QRunnable):
             # killed while still queued: never open a file
             self.status = "killed"
             return
-        if self.destination is None or save_path != self.kwargs.get("save_path"):
+        if self.destination is None or save_path != self._save_path:
             self.destination = resolve_entry(save_path)  # called without setup()
         given, save_path = save_path, self.destination
         input_paths = [
