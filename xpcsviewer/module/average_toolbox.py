@@ -395,7 +395,7 @@ class AverageToolbox(QtCore.QRunnable):
                 if outcome.status != "failed":
                     self.baseline[self.ptr] = val
                     self.ptr += 1
-                if outcome.status == "rejected" and outcome.reason.startswith(
+                if outcome.status == "rejected" and (outcome.reason or "").startswith(
                     "baseline"
                 ):
                     blmin, blmax = baseline_window
