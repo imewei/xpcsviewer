@@ -294,6 +294,42 @@ def test_multi_element_or_empty_stride_is_rejected(tmp_path, clean_pool, stride)
     assert excinfo.value.context["file_path"] == fname
 
 
+@pytest.mark.parametrize(
+    ("kwargs", "case"),
+    [
+        ({"stride": "2"}, "text-stride"),
+        ({"stride": b"2"}, "bytes-stride"),
+        ({"stride": h5py.Empty("f8")}, "null-stride"),
+        ({"avg": h5py.Empty("f8")}, "null-avg"),
+        ({"stride": np.array([2.0, 3.0]), "avg": np.array([1.0, 2.0, 3.0])}, "2-vs-3"),
+        ({"t0": np.nan}, "nan-t0"),
+        ({"t0": np.inf}, "inf-t0"),
+        ({"stride": np.inf}, "inf-stride"),
+        ({"stride": np.nan}, "nan-stride"),
+    ],
+    ids=lambda v: "" if isinstance(v, dict) else v,
+)
+def test_malformed_or_non_finite_c2_time_step_is_an_xpcs_file_error(
+    tmp_path, clean_pool, kwargs, case
+):
+    fname = _write_twotime(tmp_path / f"tt_{case}.h5", **kwargs)
+
+    with pytest.raises(XPCSFileError, match=re.escape(fname)) as excinfo:
+        XpcsFile.load_data(_twotime_stub(fname))
+
+    assert excinfo.value.context["file_path"] == fname
+
+
+def test_malformed_c2_time_step_keeps_its_cause(tmp_path, clean_pool):
+    fname = _write_twotime(tmp_path / "tt_cause.h5", stride="2")
+
+    with pytest.raises(XPCSFileError, match="is malformed") as excinfo:
+        XpcsFile.load_data(_twotime_stub(fname))
+
+    assert isinstance(excinfo.value.__cause__, TypeError)
+    assert excinfo.value.context["error"] == str(excinfo.value.__cause__)
+
+
 def test_get_twotime_c2_passes_the_c2_time_step(monkeypatch):
     module = sys.modules[XpcsFile.__module__]
     calls = []

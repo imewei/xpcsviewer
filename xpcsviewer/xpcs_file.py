@@ -14,6 +14,7 @@ from __future__ import annotations
 
 # Standard library imports
 import hashlib
+import math
 import os
 import re
 import uuid
@@ -83,7 +84,17 @@ def _scalar_time_step(value: Any, fname: str) -> float:
             f"C2 time step in {fname} must be one value, got shape {np.shape(value)}",
             file_path=fname,
         )
-    return float(np.squeeze(value))
+    try:
+        step = float(np.squeeze(value))
+    except (TypeError, ValueError) as exc:
+        raise XPCSFileError(
+            f"C2 time step in {fname} is malformed", file_path=fname
+        ).add_context("error", str(exc)) from exc
+    if not math.isfinite(step):
+        raise XPCSFileError(
+            f"C2 time step in {fname} must be finite, got {step}", file_path=fname
+        )
+    return step
 
 
 # OPT-004: module-level JIT-compiled SAXS log kernel.
@@ -474,7 +485,14 @@ class XpcsFile:
                 if factor is None:
                     logger.warning("%s missing in %s; using 1", key, self.fname)
                     factor = 1
-                c2_t0 = c2_t0 * factor
+                try:
+                    c2_t0 = c2_t0 * factor
+                except (TypeError, ValueError) as exc:
+                    # text, null or mis-shaped stride/average values
+                    raise XPCSFileError(
+                        f"C2 time step in {self.fname} is malformed ({key})",
+                        file_path=self.fname,
+                    ).add_context("error", str(exc)) from exc
             ret["c2_t0"] = _scalar_time_step(c2_t0, self.fname)
         if "Multitau" in self.atype:
             # correct g2_err to avoid fitting divergence
