@@ -97,12 +97,7 @@ def _scalar_time_step(value: Any, fname: str) -> float:
             f"C2 time step in {fname} must be one value, got shape {np.shape(value)}",
             file_path=fname,
         )
-    try:
-        step = float(np.squeeze(value))
-    except (TypeError, ValueError) as exc:
-        raise XPCSFileError(
-            f"C2 time step in {fname} is malformed", file_path=fname
-        ).add_context("error", str(exc)) from exc
+    step = float(np.squeeze(value))
     if not math.isfinite(step):
         raise XPCSFileError(
             f"C2 time step in {fname} must be finite, got {step}", file_path=fname
@@ -496,8 +491,9 @@ class XpcsFile:
                 _require_numeric(factor, key, self.fname)
                 try:
                     c2_t0 = c2_t0 * factor
-                except (TypeError, ValueError) as exc:
-                    # text, null or mis-shaped stride/average values
+                except ValueError as exc:
+                    # mis-shaped stride/average values (text, bytes, null and bool
+                    # are rejected by _require_numeric above)
                     raise XPCSFileError(
                         f"C2 time step in {self.fname} is malformed ({key})",
                         file_path=self.fname,
