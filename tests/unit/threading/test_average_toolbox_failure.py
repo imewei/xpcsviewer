@@ -1831,3 +1831,144 @@ def test_real_files_with_another_delay_axis_are_left_out(
     with h5py.File(out, "r") as f:
         saxs = f[SAXS_2D][()]
     np.testing.assert_allclose(saxs, np.full(saxs.shape, np.mean([1.0, 2.0, 4.0])))
+
+
+# ---------------------------------------------------------------------------
+# The publish gate, the resolved destination and the staging file's owner.
+# ---------------------------------------------------------------------------
+
+
+def _recording_evictions(monkeypatch):
+    evicted = []
+    monkeypatch.setattr(average_toolbox, "evict_file", evicted.append)
+    monkeypatch.setattr(average_toolbox, "evict_cached_file", lambda path: None)
+    return evicted
+
+
+def test_a_refusing_gate_publishes_nothing_and_evicts_nothing(tmp_path, monkeypatch):
+    origin, save_path = _template(tmp_path), tmp_path / "out.h5"
+    save_path.write_bytes(b"previous average")
+    evicted = _recording_evictions(monkeypatch)
+
+    published = average_toolbox._write_average(
+        str(origin), str(save_path), RESULT, publish_gate=lambda publish: False
+    )
+
+    assert published is False
+    assert evicted == []
+    assert save_path.read_bytes() == b"previous average"
+    assert sorted(os.listdir(tmp_path)) == ["origin.h5", "out.h5"]
+
+
+def test_a_raising_gate_leaves_no_staging_file(tmp_path):
+    origin, save_path = _template(tmp_path), tmp_path / "out.h5"
+
+    def gate(publish):
+        raise RuntimeError("gate broke")
+
+    with pytest.raises(RuntimeError, match="gate broke"):
+        average_toolbox._write_average(
+            str(origin), str(save_path), RESULT, publish_gate=gate
+        )
+
+    assert sorted(os.listdir(tmp_path)) == ["origin.h5"]
+
+
+def test_a_gate_claiming_success_without_publishing_is_an_error(tmp_path, monkeypatch):
+    origin, save_path = _template(tmp_path), tmp_path / "out.h5"
+    evicted = _recording_evictions(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="publish"):
+        average_toolbox._write_average(
+            str(origin), str(save_path), RESULT, publish_gate=lambda publish: True
+        )
+
+    assert evicted == []
+    assert sorted(os.listdir(tmp_path)) == ["origin.h5"]
+
+
+def test_a_gate_that_runs_publish_reports_it(tmp_path):
+    origin, save_path = _template(tmp_path), tmp_path / "out.h5"
+
+    def gate(publish):
+        publish()
+        return True
+
+    assert average_toolbox._write_average(
+        str(origin), str(save_path), RESULT, publish_gate=gate
+    )
+    with h5py.File(save_path, "r") as f:
+        np.testing.assert_allclose(f[SAXS_2D][()], RESULT["saxs_2d"])
+
+
+def test_symlinked_parent_then_dotdot_stages_renames_and_evicts_one_entry(
+    tmp_path, monkeypatch
+):
+    """``link/../out.h5`` is ``real/out.h5`` on disk, never ``tmp/out.h5``."""
+    origin = _template(tmp_path)
+    (tmp_path / "real" / "sub").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "real" / "sub")
+    evicted = _recording_evictions(monkeypatch)
+    entry = str(tmp_path / "real" / "out.h5")
+    staged = []
+    real_put = average_toolbox.put
+
+    def spy(path, result, **kwargs):
+        staged.append(os.path.dirname(path))
+        return real_put(path, result, **kwargs)
+
+    monkeypatch.setattr(average_toolbox, "put", spy)
+
+    average_toolbox._write_average(
+        str(origin), str(tmp_path / "link" / ".." / "out.h5"), RESULT
+    )
+
+    assert staged == [str(tmp_path / "real")]
+    assert os.path.exists(entry)
+    assert not (tmp_path / "out.h5").exists()
+    assert entry in evicted
+
+
+def test_a_symlinked_output_is_replaced_as_a_link_and_its_entry_evicted(
+    tmp_path, monkeypatch
+):
+    """os.replace swaps the link itself; its old target stays as it was."""
+    origin = _template(tmp_path)
+    target = tmp_path / "target.h5"
+    target.write_bytes(b"old")
+    os.chmod(target, 0o640)
+    out = tmp_path / "out.h5"
+    out.symlink_to(target)
+    evicted = _recording_evictions(monkeypatch)
+
+    average_toolbox._write_average(str(origin), str(out), RESULT)
+
+    assert not out.is_symlink()
+    assert _mode(out) == 0o640  # the mode of the file the link showed
+    assert target.read_bytes() == b"old"
+    assert str(out) in evicted
+
+
+def test_missing_parent_then_dotdot_is_refused_and_writes_nothing(tmp_path):
+    origin = _template(tmp_path)
+
+    with pytest.raises(FileNotFoundError):
+        average_toolbox._write_average(
+            str(origin), str(tmp_path / "missing" / ".." / "out.h5"), RESULT
+        )
+
+    assert sorted(os.listdir(tmp_path)) == ["origin.h5"]
+
+
+def test_a_staging_name_already_taken_is_not_removed(tmp_path, monkeypatch):
+    origin, save_path = _template(tmp_path), tmp_path / "out.h5"
+    token = MagicMock(hex="feedface")
+    monkeypatch.setattr(average_toolbox.uuid, "uuid4", lambda: token)
+    squatter = tmp_path / "out.h5.feedface.tmp"
+    squatter.write_bytes(b"someone else's file")
+
+    with pytest.raises(FileExistsError):
+        average_toolbox._write_average(str(origin), str(save_path), RESULT)
+
+    assert squatter.read_bytes() == b"someone else's file"
+    assert not save_path.exists()

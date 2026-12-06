@@ -21,6 +21,12 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Averaging: an output path that is (a link to) one of the job's input files is refused, before the job starts and again right before the output is replaced
+- Averaging: the staging file is private (0600) from its first byte, a destination key whose parent is an external link fails the job before anything is written, and a replaced output keeps its permission bits
+- Averaging: a killed, removed or replaced job can no longer publish its output (the kill and the final rename share one lock); a new job kills every live job writing the same file, a job writing another file is kept and finishes, and a replaced job's late progress signals no longer reach the current job; a detached job's end is shown in the status bar
+- Averaging: a file whose g2 baseline cannot be tested at the chosen Q bin (it has fewer bins) is left out instead of being tested on bin 0
+- Averaging: files whose delay axis, Q lists, index mappings, axis names or units, or detector geometry differ from the first accepted file are left out with a logged reason; the output's metadata comes from that first accepted file
+- Averaging: the standalone `do_average` no longer accumulates into the first input file's own array
 - File loading: result files that lack `t1`, `start_time` or the two-time `c2_stride_frame`/`c2_avg_frame` fields now open (a missing `t1` or `start_time` reads as no value, `None`; a missing two-time stride or average counts as 1 with a logged warning); the two-time C2 maps now use the strided C2 frame time instead of the raw frame time
 - G2: in the "single" layout (one panel per file) each curve is now labelled with its q value in the legend, in the g2 plot and the stability plot
 - Averaging: a job that raises is now logged with its traceback and ends as failed (killed if it was cancelled) instead of staying running; the status bar says so; on the sequential path (fewer than 8 files, one CPU, or high memory pressure) the log tells a file outside the baseline window from one that could not be read and records the read error with its traceback, while the parallel path logs a file that fails to load without a traceback and does not log baseline rejections

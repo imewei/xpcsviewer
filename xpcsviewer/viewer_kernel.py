@@ -1,4 +1,5 @@
 # Standard library imports
+import contextlib
 import os
 import threading
 import weakref
@@ -77,6 +78,8 @@ class ViewerKernel(FileLocator):
         Metadata storage for analysis parameters and cached results
     avg_worker : AverageToolbox or None
         Current averaging worker, or None if no job is active
+    avg_worker_active : dict
+        Baseline values per averaging job, keyed by the job's ``jid`` (a UUID)
 
     Notes
     -----
@@ -103,7 +106,9 @@ class ViewerKernel(FileLocator):
         self.path = path
         # Plotting and analysis state
         self.avg_worker: AverageToolbox | None = None
-        self.avg_worker_active: dict[int, Any] = {}
+        self.avg_worker_active: dict[Any, Any] = {}
+        # replaced or removed jobs still queued or running, until they end
+        self._detached_avg_workers: list[AverageToolbox] = []
 
         # Memory-aware caching for current_dset with weak references.
         # Lock guards all reads/writes: WeakValueDictionary is not thread-safe
@@ -899,17 +904,62 @@ class ViewerKernel(FileLocator):
         _get_module("stability").plot(xf_obj, mp_hdl, **kwargs)
 
     def submit_job(self, *args, **kwargs):
+        """Make a new current averaging job.
+
+        Every live job (queued or running) writing the same destination is
+        killed; the replaced job, if live, is detached and may finish.
+        """
+        from .module.average_checks import same_destination
+
         if len(self.target) <= 0:
             logger.error("no average target is selected")
             return
         worker = _get_module("average_toolbox")(self.path, flist=self.target)
-        worker.setup(*args, **kwargs)
+        try:
+            worker.setup(*args, **kwargs)
+        except OSError as e:
+            logger.error(
+                "cannot use the average output %s: %s", kwargs.get("save_path"), e
+            )
+            return
+        for job in self._detached_avg_workers:
+            if same_destination(job.destination, worker.destination):
+                job.kill()
+        if self.avg_worker is not None:
+            current = self.avg_worker.destination
+            self.remove_job(kill=same_destination(current, worker.destination))
         self.avg_worker = worker
         logger.info("create average job, ID = %s", worker.jid)
         self.target.clear()
 
-    def remove_job(self):
+    def remove_job(self, kill: bool = True) -> None:
+        """Retire the current job (killed unless ``kill`` is False).
+
+        Its baseline record and ``values`` connection are dropped; a live job is
+        kept in the detached list until it ends.
+        """
+        worker = self.avg_worker
         self.avg_worker = None
+        if worker is None:
+            return
+        if kill:
+            worker.kill()
+        self.avg_worker_active.pop(worker.jid, None)
+        with contextlib.suppress(RuntimeError, TypeError):
+            worker.signals.values.disconnect()
+        if worker.status in ("queued", "running"):
+            self._detached_avg_workers.append(worker)
+
+    def retire_avg_job(self, jid: Any) -> "AverageToolbox | None":
+        """Drop an ended job; return it when it was a detached one."""
+        for job in self._detached_avg_workers:
+            if job.jid == jid:
+                self._detached_avg_workers.remove(job)
+                self.avg_worker_active.pop(jid, None)
+                log = logger.info if job.status == "finished" else logger.warning
+                log("detached average job %s %s: %s", jid, job.status, job.destination)
+                return job
+        return None
 
     def update_avg_info(self):
         if self.avg_worker is not None:

@@ -63,6 +63,18 @@ def _same_file(a: str, b: str) -> bool:
     return os.path.realpath(a) == os.path.realpath(b)
 
 
+def same_destination(a: str | None, b: str | None) -> bool:
+    """True when two jobs' destinations name the same output file.
+
+    The paths are compared as given (a directory entry, even a repointed
+    symlink) and by ``samefile``/``realpath``. An unknown destination
+    (``None``) matches nothing.
+    """
+    if a is None or b is None:
+        return False
+    return os.path.abspath(a) == os.path.abspath(b) or _same_file(a, b)
+
+
 def check_output_not_input(save_path: str, input_paths: Iterable[str]) -> None:
     """Raise ``ValueError`` when ``save_path`` is (a link to) one of the inputs.
 

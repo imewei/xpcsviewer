@@ -19,6 +19,7 @@ from xpcsviewer.module.average_checks import (
     note_rejection,
     resolve_entry,
     same_coord,
+    same_destination,
 )
 
 SAXS_2D = hdf_key["nexus"]["saxs_2d"]
@@ -493,3 +494,33 @@ def test_limitation_stored_mapping_equal_to_the_qmap_default_matches_an_absent_o
     accept_coords(ref, "a.h5", coords_of(stored, ["g2"]))
 
     assert accept_coords(ref, "b.h5", coords_of(absent, ["g2"])) is None
+
+
+# ---------------------------------------------------------------------------
+# Two jobs write the same file when their destinations are the same.
+# ---------------------------------------------------------------------------
+
+
+def test_same_destination_equal_entries(tmp_path):
+    entry = str(tmp_path / "x.h5")  # absent: compared by path
+    assert same_destination(entry, entry)
+    assert not same_destination(entry, str(tmp_path / "y.h5"))
+
+
+def test_same_destination_through_a_link_or_a_hard_link(tmp_path):
+    target = tmp_path / "t.h5"
+    target.write_bytes(b"x")
+    (tmp_path / "soft.h5").symlink_to(target)
+    os.link(target, tmp_path / "hard.h5")
+    assert same_destination(str(tmp_path / "soft.h5"), str(target))
+    assert same_destination(str(tmp_path / "hard.h5"), str(target))
+
+
+def test_same_destination_through_a_dangling_link(tmp_path):
+    (tmp_path / "soft.h5").symlink_to(tmp_path / "absent.h5")
+    assert same_destination(str(tmp_path / "soft.h5"), str(tmp_path / "absent.h5"))
+
+
+def test_same_destination_unknown_is_never_the_same(tmp_path):
+    assert not same_destination(None, str(tmp_path / "x.h5"))
+    assert not same_destination(None, None)

@@ -24,6 +24,14 @@ from xpcsviewer.xpcs_viewer import XpcsViewer
 class StubKernel(file_locator.FileLocator):
     reset_kernel = file_locator.FileLocator.clear_target
     submit_job = ViewerKernel.submit_job
+    remove_job = ViewerKernel.remove_job
+
+    def __init__(self, path):
+        super().__init__(path)
+        # the averaging-job state the real submit_job uses
+        self.avg_worker = None
+        self.avg_worker_active = {}
+        self._detached_avg_workers = []
 
     def plot_g2(self, **kwargs):
         return [[0.01]], self.delays

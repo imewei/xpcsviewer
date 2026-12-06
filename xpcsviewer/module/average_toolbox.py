@@ -59,6 +59,7 @@ class WorkerSignal(QObject):
     values = QtCore.Signal(tuple)
     status = QtCore.Signal(tuple)
     finished = QtCore.Signal()
+    ended = QtCore.Signal(object)  # jid; once on every exit of run()
 
 
 class AverageToolbox(QtCore.QRunnable):
@@ -104,6 +105,11 @@ class AverageToolbox(QtCore.QRunnable):
         self.ax = None
 
         self.is_killed = threading.Event()
+        # kill() and the final rename take it in turn: once kill() has returned,
+        # the output was either already published or never will be
+        self._commit_lock = threading.Lock()
+        self._committed = False
+        self.destination: str | None = None  # resolve_entry(save_path), at setup()
         self.n_accepted = 0
         self.rejected: dict[str, str] = {}  # file name -> why it was left out
         # per input: its resolved operand, or the failed outcome when it has none
@@ -112,7 +118,16 @@ class AverageToolbox(QtCore.QRunnable):
         self._ref: dict = {}
 
     def kill(self):
-        self.is_killed.set()
+        with self._commit_lock:
+            self.is_killed.set()
+
+    def _commit(self, publish) -> bool:
+        """Run ``publish`` unless the job was killed; ``True`` when it ran."""
+        with self._commit_lock:
+            if self.is_killed.is_set():
+                return False
+            publish()
+            return True
 
     def __str__(self) -> str:
         return str(self.jid)
@@ -135,11 +150,22 @@ class AverageToolbox(QtCore.QRunnable):
             self.do_average(*self.args, **self.kwargs)
         except Exception:
             logger.exception(f"average job {self.jid} failed")
-            self.status = "killed" if self.is_killed.is_set() else "failed"
+            # a published output outranks a later kill or failure
+            if self._committed:
+                self.status = "finished"
+            elif self.is_killed.is_set():
+                self.status = "killed"
+            else:
+                self.status = "failed"
             self.etime = time.strftime("%H:%M:%S")
             self.signals.finished.emit()
+        finally:
+            self.signals.ended.emit(self.jid)
 
     def setup(self, *args, **kwargs):
+        """Store the job's arguments; resolve its destination (may raise OSError)."""
+        save_path = kwargs.get("save_path")
+        self.destination = None if save_path is None else resolve_entry(save_path)
         self.args = args
         self.kwargs = kwargs
 
@@ -159,6 +185,9 @@ class AverageToolbox(QtCore.QRunnable):
             # killed while still queued: never open a file
             self.status = "killed"
             return
+        if self.destination is None or save_path != self.kwargs.get("save_path"):
+            self.destination = resolve_entry(save_path)  # called without setup()
+        save_path = self.destination
         input_paths = [
             os.path.join(self.work_dir, self.model[i]) for i in range(len(self.model))
         ]
@@ -263,30 +292,40 @@ class AverageToolbox(QtCore.QRunnable):
         )
 
         logger.info(f"create file: {save_path}")
-        _write_average(
+        if not _write_average(
             self._ref["path"],
             save_path,
             result,
             input_paths=guarded,
+            publish_gate=self._commit,
             template_signature=self._ref.get("signature"),
-        )
+        ):
+            logger.info("average job %s killed before publishing", self.jid)
+            self.status = "killed"
+            return
+        # published: from here on the job is "finished" whatever happens
+        self._committed = True
+        self.n_accepted = int(np.sum(mask))
 
-        # Final cleanup to release memory
+        # Final cleanup to release memory (best effort: the output is published)
         del result
         self._ref = {}  # the reference's coordinates are no longer needed
         try:
-            from ..threading.cleanup_optimized import smart_gc_collect
+            try:
+                from ..threading.cleanup_optimized import smart_gc_collect
 
-            smart_gc_collect("average_toolbox_final_cleanup")
-        except ImportError:
-            import gc
+                smart_gc_collect("average_toolbox_final_cleanup")
+            except ImportError:
+                import gc
 
-            gc.collect()
+                gc.collect()
 
-        final_cleanup_memory_mb, _ = MemoryMonitor.get_memory_usage()
-        logger.info(f"Memory after cleanup: {final_cleanup_memory_mb:.1f}MB")
+            final_cleanup_memory_mb, _ = MemoryMonitor.get_memory_usage()
+            logger.info(f"Memory after cleanup: {final_cleanup_memory_mb:.1f}MB")
+        except Exception:
+            logger.warning("cleanup after averaging failed", exc_info=True)
 
-        self._finish(int(np.sum(mask)))
+        self._finish(self.n_accepted)
         return  # Return None since we deleted result to save memory
 
     def _finish(self, n_accepted: int) -> None:
@@ -572,9 +611,15 @@ def _write_average(
     ``save_path`` must not be one of ``input_paths``: that is checked before
     staging and again in ``publish()``, right before the rename.
 
-    ``publish_gate(publish)``, when given, decides whether ``publish`` runs and
-    returns ``False`` to refuse it. Returns ``True`` once the output is published,
-    ``False`` when the gate refused (the staged file is removed).
+    ``publish_gate(publish)``, when given, must either run ``publish`` itself and
+    return ``True``, or not run it and return ``False`` (publish refused). Returns
+    ``True`` once the output is published, ``False`` when the gate refused (the
+    staged file is removed, nothing is evicted). A gate returning ``True``
+    without having published raises ``RuntimeError``.
+
+    Staging, the rename and the cache eviction all use one operand,
+    ``resolve_entry(save_path)``: a missing parent raises before anything is
+    written.
 
     The template is opened once and must be a regular file. With
     ``template_signature`` (``(st_dev, st_ino, st_size, st_mtime_ns)`` recorded
@@ -582,17 +627,23 @@ def _write_average(
     and after the copy, else the write fails: the template would not be the
     file whose coordinates were accepted.
     """
-    check_output_not_input(save_path, input_paths)
-    tmp_path = f"{save_path}.{uuid.uuid4().hex}.tmp"
+    destination = resolve_entry(save_path)
+    check_output_not_input(destination, input_paths)
+    tmp_path = f"{destination}.{uuid.uuid4().hex}.tmp"
+    staged = published = False
 
     def publish() -> None:
-        check_output_not_input(save_path, input_paths)
+        nonlocal published
+        check_output_not_input(destination, input_paths)
+        # The mode follows a final symlink (the file the user sees at that
+        # path), while os.replace replaces the link itself.
         try:
-            mode = stat.S_IMODE(os.stat(save_path).st_mode)
+            mode = stat.S_IMODE(os.stat(destination).st_mode)
         except FileNotFoundError:
-            mode = fresh_file_mode(os.path.dirname(save_path) or ".")
+            mode = fresh_file_mode(os.path.dirname(destination))
         os.chmod(tmp_path, mode)
-        os.replace(tmp_path, save_path)
+        os.replace(tmp_path, destination)
+        published = True
 
     try:
         src_fd = os.open(template_path, _TEMPLATE_FLAGS)
@@ -600,6 +651,7 @@ def _write_average(
         with _own_fd(src_fd, "rb", template_path, template_signature) as src:
             # O_EXCL at 0600 before the first byte: never readable by others
             fd = os.open(tmp_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            staged = True
             with _own_fd(fd, "wb") as dst:
                 copyfileobj(src, dst, 1 << 20)
             _check_template(src.fileno(), template_path, template_signature)
@@ -607,21 +659,25 @@ def _write_average(
         put(tmp_path, result, ftype="nexus", mode="alias")
         if publish_gate is None:
             publish()
-        elif not publish_gate(publish):
+        elif publish_gate(publish) and not published:
+            raise RuntimeError("publish_gate returned True without running publish")
+    except BaseException:
+        if staged and not published:
             with contextlib.suppress(OSError):
                 os.unlink(tmp_path)
-            return False
-    except BaseException:
+        raise
+    if not published:
         with contextlib.suppress(OSError):
             os.unlink(tmp_path)
-        raise
+        return False
     # Readers may still hold the replaced file open or cached; the write itself
     # succeeded, so a failure here is only logged.
-    try:
-        evict_file(save_path)
-        evict_cached_file(save_path)
-    except Exception:
-        logger.warning("could not drop cached reads of %s", save_path, exc_info=True)
+    for path in dict.fromkeys((save_path, destination, os.path.realpath(destination))):
+        try:
+            evict_file(path)
+            evict_cached_file(path)
+        except Exception:
+            logger.warning("could not drop cached reads of %s", path, exc_info=True)
     return True
 
 

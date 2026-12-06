@@ -3362,15 +3362,39 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         worker.status = "queued"  # do_average sets "running" when it starts
 
         # Disconnect any previously connected slot before reconnecting (BUG-037):
-        # prevents lambda slot accumulation on repeated calls.
-        try:
-            worker.signals.values.disconnect(self.vk.update_avg_values)
-        except (RuntimeError, TypeError):
-            pass  # Signal was not connected; safe to ignore
-        worker.signals.values.connect(self.vk.update_avg_values)
+        # prevents slot accumulation on repeated calls.
+        for signal, slot in (
+            (worker.signals.values, self._on_avg_values),
+            (worker.signals.ended, self._on_avg_job_ended),
+        ):
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass  # Signal was not connected; safe to ignore
+            # queued: the slots run on the GUI thread, where a retired job's
+            # late values are dropped by their jid
+            signal.connect(slot, QtCore.Qt.ConnectionType.QueuedConnection)
+        self.vk.avg_worker_active[worker.jid] = None  # before the job can run
         self.thread_pool.start(worker)
-        self.vk.avg_worker_active[worker.jid] = None
         self.update_avg_info()
+
+    def _on_avg_values(self, data) -> None:
+        """A job's baseline value; only the current job's reach the kernel."""
+        vk = self.vk
+        if vk is None or vk.avg_worker is None or data[0] != vk.avg_worker.jid:
+            return
+        vk.update_avg_values(data)
+
+    def _on_avg_job_ended(self, jid) -> None:
+        """A job ended; a detached one reports its end in the status bar."""
+        if self.vk is None:
+            return
+        job = self.vk.retire_avg_job(jid)
+        if job is None:
+            return  # the current job: the 1 Hz poll reports it
+        self.statusbar.showMessage(
+            f"Averaging job for {job.destination} {job.status}", 8000
+        )
 
     def avg_kill_job(self):
         if self.vk is None:

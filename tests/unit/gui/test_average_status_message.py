@@ -39,3 +39,39 @@ def test_zero_accepted_shows_only_the_no_valid_dataset_message(shared_viewer):
 @pytest.mark.parametrize("status", ["killed", "running"])
 def test_other_states_do_not_count_files(shared_viewer, status):
     assert _poll(shared_viewer, 1, {"f1.h5": "x"}, status=status) == ""
+
+
+def _ended(viewer, job, detached=True):
+    retired = []
+
+    def retire_avg_job(jid):
+        retired.append(jid)
+        return job if detached else None
+
+    viewer.vk = SimpleNamespace(retire_avg_job=retire_avg_job)
+    viewer.statusbar.clearMessage()
+    viewer._on_avg_job_ended(job.jid)
+    assert retired == [job.jid]
+    return viewer.statusbar.currentMessage()
+
+
+@pytest.mark.parametrize("status", ["finished", "failed", "killed"])
+def test_a_detached_job_names_its_output_file(shared_viewer, status):
+    job = SimpleNamespace(jid="j1", status=status, destination="/data/AvgA.h5")
+
+    message = _ended(shared_viewer, job)
+
+    assert "/data/AvgA.h5" in message
+    assert status in message
+
+
+def test_the_current_job_ending_leaves_the_status_bar_to_the_poll(shared_viewer):
+    job = SimpleNamespace(jid="j2", status="finished", destination="/data/AvgB.h5")
+
+    assert _ended(shared_viewer, job, detached=False) == ""
+
+
+def test_a_job_ending_after_the_kernel_is_gone_is_ignored(shared_viewer):
+    shared_viewer.vk = None
+    shared_viewer._on_avg_job_ended("j3")
+    shared_viewer._on_avg_values(("j3", 1.0))
