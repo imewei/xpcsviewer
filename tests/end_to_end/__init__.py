@@ -28,18 +28,11 @@ Created: 2025-09-13
 """
 
 import logging
-import sys
-from pathlib import Path
 
 # Configure logging for end-to-end tests
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
-
-# Add XPCS Toolkit to path if needed
-toolkit_path = Path(__file__).parent.parent.parent / "xpcsviewer"
-if toolkit_path.exists() and str(toolkit_path) not in sys.path:
-    sys.path.insert(0, str(toolkit_path))
 
 __version__ = "1.0.0"
 __author__ = "Integration and Workflow Tester Agent"
