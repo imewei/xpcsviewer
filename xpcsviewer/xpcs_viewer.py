@@ -125,6 +125,16 @@ def create_param_tree(data_dict):
     return params
 
 
+def _finished_with_rejections(job) -> str:
+    """The status-bar ending of a finished average that left files out."""
+    return f"finished: {job.n_accepted} of {len(job.model)} files used; see the log"
+
+
+def _refused_output(path, error) -> str:
+    """The status-bar message for an average output that cannot be used."""
+    return f"Cannot use the average output {path}: {error}"
+
+
 class XpcsViewer(QtWidgets.QMainWindow, Ui):
     """
     Main XPCS Viewer application window.
@@ -3270,6 +3280,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 os.mkdir(save_path)
             except OSError as e:
                 logger.error("cannot create the folder %s: %s", save_path, e)
+                output = os.path.join(save_path, save_name)
+                self.statusbar.showMessage(_refused_output(output, e), 8000)
                 return
 
         avg_fields = []
@@ -3299,10 +3311,14 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return
 
         self._reset_g2_fit_bounds()
-        self.vk.submit_job(**kwargs)
+        error = self.vk.submit_job(**kwargs)
         if not self.vk.target:
             self._close_g2_regroup()
         self.update_box(self.vk.target, mode="target")
+        if error:  # after update_box, which writes to the status bar too
+            self.statusbar.showMessage(
+                _refused_output(kwargs["save_path"], error), 8000
+            )
 
     def update_avg_info(self):
         if self.vk is None:
@@ -3340,6 +3356,10 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 self.statusbar.showMessage(
                     "Averaging finished: no valid dataset; no output written", 8000
                 )
+            elif worker.status == "finished" and worker.rejected:
+                self.statusbar.showMessage(
+                    f"Averaging {_finished_with_rejections(worker)}", 8000
+                )
 
     def start_avg_job(self):
         if self.vk is None:
@@ -3355,16 +3375,38 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return
         worker.status = "queued"  # do_average sets "running" when it starts
 
-        # Disconnect any previously connected slot before reconnecting (BUG-037):
-        # prevents lambda slot accumulation on repeated calls.
-        try:
-            worker.signals.values.disconnect(self.vk.update_avg_values)
-        except (RuntimeError, TypeError):
-            pass  # Signal was not connected; safe to ignore
-        worker.signals.values.connect(self.vk.update_avg_values)
+        # Connected once per job (BUG-037): the status guard above lets only a
+        # "wait" job, never connected before, get here. Queued: the slots run on
+        # the GUI thread, where a retired job's late values are dropped by jid.
+        queued = QtCore.Qt.ConnectionType.QueuedConnection
+        worker.signals.values.connect(self._on_avg_values, queued)
+        worker.signals.ended.connect(self._on_avg_job_ended, queued)
+        self.vk.avg_worker_active[worker.jid] = None  # before the job can run
         self.thread_pool.start(worker)
-        self.vk.avg_worker_active[worker.jid] = None
         self.update_avg_info()
+
+    def _on_avg_values(self, data) -> None:
+        """A job's baseline value; only the current job's reach the kernel."""
+        vk = self.vk
+        if vk is None or vk.avg_worker is None or data[0] != vk.avg_worker.jid:
+            return
+        vk.update_avg_values(data)
+
+    def _on_avg_job_ended(self, jid) -> None:
+        """A job ended; a detached one reports its end in the status bar."""
+        if self.vk is None:
+            return
+        job = self.vk.retire_avg_job(jid)
+        if job is None:
+            return  # the current job: the 1 Hz poll reports it
+        status = job.status
+        if status == "finished" and job.n_accepted == 0:
+            status = "finished: no valid dataset; no output written"
+        elif status == "finished" and job.rejected:
+            status = _finished_with_rejections(job)
+        self.statusbar.showMessage(
+            f"Averaging job for {job.destination} {status}", 8000
+        )
 
     def avg_kill_job(self):
         if self.vk is None:

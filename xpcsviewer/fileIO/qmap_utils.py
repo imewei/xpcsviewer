@@ -108,6 +108,8 @@ class QMap:
             # Compute qmap and qbin labels
             self.qmap, self.qmap_units = self.compute_qmap()
             self.qbin_labels = self.create_qbin_labels()
+        except MemoryError:
+            raise  # never substitute a default Q-map for it
         except Exception as e:
             logger.error(f"Failed to initialize QMap for {fname}: {e}")
             # Create minimal fallback
@@ -160,6 +162,8 @@ class QMap:
                                 f"QMap key '{key}' not found in {self.fname}, using default"
                             )
                             info[key] = self._get_default_value(key)
+                    except MemoryError:
+                        raise
                     except Exception as e:
                         logger.warning(
                             f"Error reading qmap key '{key}' from {self.fname}: {e}"
@@ -203,6 +207,8 @@ class QMap:
             self.is_loaded = True
             return info
 
+        except MemoryError:
+            raise
         except Exception as e:
             logger.error(f"Failed to load qmap from {self.fname}: {e}")
             return self._create_default_qmap()

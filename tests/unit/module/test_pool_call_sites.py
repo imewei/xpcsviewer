@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import h5py
 import numpy as np
 import pytest
@@ -84,8 +82,20 @@ _FIELDS = ["saxs_2d", "saxs_1d", "g2", "g2_err"]
 
 
 def _patch_do_average(monkeypatch, create_pool):
-    state = {"in_map": False}
-    map_calls = []
+    state = {"in_pool": False}
+    submitted = []
+
+    class _Future:
+        def __init__(self, fn, args):
+            self._call = (fn, args)
+
+        def result(self, timeout=None):
+            fn, args = self._call
+            state["in_pool"] = True
+            try:
+                return fn(*args)
+            finally:
+                state["in_pool"] = False
 
     class _Executor:
         def __enter__(self):
@@ -94,20 +104,17 @@ def _patch_do_average(monkeypatch, create_pool):
         def __exit__(self, *exc):
             return False
 
-        def map(self, fn, it):
-            args = list(it)
-            map_calls.append(args)
-            state["in_map"] = True
-            try:
-                return [fn(x) for x in args]
-            finally:
-                state["in_map"] = False
+        def submit(self, fn, *args):
+            submitted.append(args)
+            return _Future(fn, args)
 
     def fake_process(args):
-        # The serial fallback calls this outside map(); fail instead of masking.
-        if not state["in_map"]:
+        # The serial fallback calls this outside the pool; fail instead of masking.
+        if not state["in_pool"]:
             raise AssertionError("_process_file_for_average ran outside the pool")
-        return True, 1.0, {key: np.ones(2) for key in _FIELDS}, 1.0
+        return average_toolbox._FileOutcome(
+            "accepted", 1.0, 1.0, {key: np.ones(2) for key in _FIELDS}
+        )
 
     def fake_create_pool(max_workers):
         create_pool.append(max_workers)
@@ -115,9 +122,8 @@ def _patch_do_average(monkeypatch, create_pool):
 
     monkeypatch.setattr(average_toolbox, "create_pool", fake_create_pool)
     monkeypatch.setattr(average_toolbox, "_process_file_for_average", fake_process)
-    monkeypatch.setattr(average_toolbox, "copyfile", lambda src, dst: Path(dst).touch())
     monkeypatch.setattr(average_toolbox, "put", lambda *a, **k: None)
-    return map_calls
+    return submitted
 
 
 @pytest.mark.parametrize("n_jobs, workers, expected", [(2, None, 2), (None, 3, 3)])
@@ -125,10 +131,12 @@ def test_do_average_runs_its_files_through_create_pool(
     monkeypatch, tmp_path, n_jobs, workers, expected
 ):
     created = []
-    map_calls = _patch_do_average(monkeypatch, created)
+    submitted = _patch_do_average(monkeypatch, created)
     if workers is not None:
         monkeypatch.setattr(average_toolbox, "worker_count", lambda ceiling: workers)
     names = [f"f{i}.h5" for i in range(4)]
+    for name in names:  # real inputs; the first is the output's metadata template
+        h5py.File(tmp_path / name, "w").close()
 
     baseline = average_toolbox.do_average(
         names,
@@ -139,6 +147,6 @@ def test_do_average_runs_its_files_through_create_pool(
     )
 
     assert created == [expected]
-    assert len(map_calls) == 1
-    assert [a[0] for a in map_calls[0]] == names
+    # every file went through the pool, once each, in input order
+    assert [args[0][0] for args in submitted] == names
     assert len(baseline) == 4

@@ -473,6 +473,8 @@ class XpcsFile:
             raise XPCSFileError(
                 f"Failed to read metadata from HDF5 file: {e}", file_path=self.fname
             ).add_recovery_suggestion("Check file permissions and disk space") from e
+        except MemoryError:
+            raise  # says nothing about the file
         except Exception as exc:
             raise (
                 XPCSFileError("HDF5 metadata read failed", file_path=self.fname)

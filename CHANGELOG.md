@@ -21,9 +21,18 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Averaging: an output path that is (a link to) one of the job's input files is refused, before the job starts and again right before the output is replaced
+- Averaging: the staging file is private (0600) from its first byte, a destination key whose parent is an external link fails the job before anything is written, and a replaced output keeps its permission bits
+- Averaging: a killed or removed job can no longer publish its output once the kill has returned (the kill and the final rename share one lock); a new job kills every live job writing the same file, while a replaced job writing another file is kept and finishes; a replaced job's late progress signals no longer reach the current job, and a detached job's end is shown in the status bar
+- Averaging: a file whose g2 baseline cannot be tested at the chosen Q bin (it has fewer bins) is left out instead of being tested on bin 0
+- Averaging: a file that differs from the first accepted file in a coordinate the averaged fields depend on is left out with a logged reason (delay axis and dynamic Q lists/index mapping for g2 and G2/IP/IF; static Q lists/index mapping for SAXS 1D; axis names and units for all of these; detector geometry and pixel maps for SAXS 2D and G2/IP/IF); the output's metadata comes from that first accepted file
+- Averaging: on Windows an average can now replace an output the viewer has open
+- Averaging: running out of memory while reading or summing fails the job with no output instead of publishing an average without that file; the readers of the averaged fields no longer turn a `MemoryError` into a missing value or a default Q-map
+- Averaging: an output folder or path that cannot be used is reported in the status bar
+- Averaging: the standalone `do_average` no longer accumulates into the first input file's own array
 - File loading: result files that lack `t1`, `start_time` or the two-time `c2_stride_frame`/`c2_avg_frame` fields now open (a missing `t1` or `start_time` reads as no value, `None`; a missing two-time stride or average counts as 1 with a logged warning); the two-time C2 maps now use the strided C2 frame time instead of the raw frame time
 - G2: in the "single" layout (one panel per file) each curve is now labelled with its q value in the legend, in the g2 plot and the stability plot
-- Averaging: a job that raises is now logged with its traceback and ends as failed (killed if it was cancelled) instead of staying running; the status bar says so; on the sequential path (fewer than 8 files, one CPU, or high memory pressure) the log tells a file outside the baseline window from one that could not be read and records the read error with its traceback, while the parallel path logs a file that fails to load without a traceback and does not log baseline rejections
+- Averaging: a job that raises is now logged with its traceback and ends as failed (killed if it was cancelled) instead of staying running; the status bar says so; the log tells a file outside the baseline window from one that could not be read and records the read error with its traceback, on the sequential and the parallel path alike
 - Source list: double-clicking a file now adds it to the target list, like the Add button
 - Intensity vs time: replotting no longer keeps the previous plots alive; the region selector and zoom plot are linked through weak references
 - File dialogs: Load, export and background-file dialogs now open in the folder being browsed instead of the start-up folder or the last-used location; the two average dialogs (save path, save name) open in the chosen average save path when it is an existing folder, and in the browsed folder otherwise; cancelling the average save-path or save-name dialog no longer clears the field
