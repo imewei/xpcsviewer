@@ -6,8 +6,9 @@ import os
 import re
 import stat
 import sys
+import threading
 import time
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from unittest.mock import MagicMock
 
 import h5py
@@ -1219,6 +1220,10 @@ class _FakePool:
     def __exit__(self, *exc):
         return False
 
+    def shutdown(self, wait=True, cancel_futures=False):
+        if cancel_futures:
+            self.pending = []
+
     def submit(self, fn, *args):
         if self.broken:
             raise RuntimeError("pool broke")
@@ -2272,3 +2277,117 @@ def test_the_real_readers_do_not_hide_an_input_too_large_to_read(
         assert noted == {}
     else:
         assert noted == {"<job>": "no room to read"}
+
+
+def test_a_pool_route_merge_error_is_not_replayed(tmp_path, monkeypatch):
+    """Raised once and not a MemoryError: a serial replay would publish."""
+    names = _inputs(tmp_path, monkeypatch)
+    real_accept = average_toolbox.accept_coords
+    calls = []
+
+    def fail_once(*args):
+        calls.append(args)
+        if len(calls) == 2:
+            raise RuntimeError("merge bug")
+        return real_accept(*args)
+
+    monkeypatch.setattr(average_toolbox, "accept_coords", fail_once)
+
+    published, noted = _run("pool", tmp_path, monkeypatch, names)
+
+    assert not published
+    assert not (tmp_path / "out.h5").exists()
+    assert noted == {"<job>": "merge bug"}
+
+
+# ---------------------------------------------------------------------------
+# A lazy array is read by the reader, inside its identity check, not at merge.
+# ---------------------------------------------------------------------------
+
+
+def _lazy_saxs_2d(monkeypatch, on_read):
+    """f2's ``saxs_2d`` is only read when converted; ``on_read(path)`` runs then."""
+
+    class _Lazy:
+        def __init__(self, path, data):
+            self.path, self.data = path, data
+
+        def __array__(self, dtype=None, copy=None):
+            on_read(self.path)
+            return self.data
+
+    class _LazyXF(_H5XF):
+        def __init__(self, path, fields=None):
+            super().__init__(path, fields)
+            if path.endswith("f2.h5"):
+                self.saxs_2d = _Lazy(path, self.saxs_2d)
+
+    monkeypatch.setattr(average_toolbox, "XF", _LazyXF)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_file_replaced_during_a_lazy_read_is_left_out(tmp_path, monkeypatch, route):
+    names = _inputs(tmp_path, monkeypatch)
+
+    def replace_file(path):
+        _write_input(tmp_path / "new", saxs_2d=np.full((2, 2), 100.0))
+        os.replace(tmp_path / "new", path)
+
+    _lazy_saxs_2d(monkeypatch, replace_file)
+
+    published, rejected = _run(route, tmp_path, monkeypatch, names)
+
+    assert published
+    assert rejected == {"f2.h5": "changed while being read"}
+    _assert_out(tmp_path, SAXS_2D, np.mean([1, 2, 4, 5, 6, 7, 8]))
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_lazy_array_too_large_to_read_publishes_nothing(tmp_path, monkeypatch, route):
+    names = _inputs(tmp_path, monkeypatch)
+    raised = []
+
+    def too_large_once(path):
+        if not raised:
+            raised.append(path)
+            raise MemoryError("no room to read")
+
+    _lazy_saxs_2d(monkeypatch, too_large_once)
+
+    published, noted = _run(route, tmp_path, monkeypatch, names)
+
+    assert raised and not published
+    assert not (tmp_path / "out.h5").exists()
+    assert noted == ({} if route.startswith("job") else {"<job>": "no room to read"})
+
+
+def test_a_failed_parallel_job_cancels_the_batches_still_queued(tmp_path, monkeypatch):
+    names = _inputs(tmp_path, monkeypatch)
+    _no_memory_pressure(monkeypatch)
+    monkeypatch.setattr(average_toolbox.multiprocessing, "cpu_count", lambda: 4)
+    release = threading.Event()
+    read = []
+
+    class _HeldXF(_H5XF):
+        def __init__(self, path, fields=None):
+            read.append(os.path.basename(path))
+            if path.endswith("f0.h5"):
+                raise MemoryError("no room to read")
+            release.wait(10)  # keeps the four workers busy, the rest queued
+            super().__init__(path, fields)
+
+    class _Executor(ThreadPoolExecutor):
+        def shutdown(self, wait=True, *, cancel_futures=False):
+            super().shutdown(wait=False, cancel_futures=cancel_futures)
+            release.set()
+            super().shutdown(wait=wait)
+
+    monkeypatch.setattr(average_toolbox, "XF", _HeldXF)
+    monkeypatch.setattr(average_toolbox, "ThreadPoolExecutor", _Executor)
+    toolbox = AverageToolbox(work_dir=str(tmp_path), flist=names, jid=JID)
+    toolbox.setup(save_path=str(tmp_path / "out.h5"), fields=["saxs_2d"])
+
+    toolbox.run()
+
+    assert toolbox.status == "failed"
+    assert not {"f5.h5", "f6.h5", "f7.h5"} & set(read), read

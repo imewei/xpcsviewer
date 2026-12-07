@@ -477,18 +477,22 @@ class AverageToolbox(QtCore.QRunnable):
             return True
 
         with ThreadPoolExecutor(max_workers=n_workers) as executor:
-            _consume_in_order(
-                lambda batch_indices: executor.submit(
-                    self._process_batch,
-                    batch_indices,
-                    fields,
-                    validate_g2_baseline,
-                    avg_qindex,
-                ),
-                ((batch, len(batch)) for batch in batches),
-                consume,
-                window,
-            )
+            try:
+                _consume_in_order(
+                    lambda batch_indices: executor.submit(
+                        self._process_batch,
+                        batch_indices,
+                        fields,
+                        validate_g2_baseline,
+                        avg_qindex,
+                    ),
+                    ((batch, len(batch)) for batch in batches),
+                    consume,
+                    window,
+                )
+            except BaseException:  # the job is failing: do not read the rest
+                executor.shutdown(cancel_futures=True)
+                raise
 
         # files are merged in order; after a kill the rest are unread, not plotted
         self.ptr = progress["files"]
@@ -794,9 +798,11 @@ def _read_input(name, operand, fields, check, avg_qindex, standalone=False):
             data = {}
             for key in fields:
                 if key != "saxs_1d":
-                    data[key] = getattr(xf, key)
+                    value = getattr(xf, key)
                 else:
-                    data[key] = getattr(xf, "saxs_1d")["data_raw"]
+                    value = getattr(xf, "saxs_1d")["data_raw"]
+                # reads a lazy array now, so the identity re-check below covers it
+                data[key] = np.asarray(value)
             scale = 1.0
             if standalone and "saxs_1d" in fields:
                 if xf.abs_cross_section_scale is not None:
@@ -1057,7 +1063,7 @@ def do_average(
             if merging:
                 raise  # not a pool failure: a replay could hide it
             logger.warning(f"Parallel processing failed, falling back to serial: {e}")
-            # The replay starts from scratch: drop what a broken merge summed.
+            # The replay starts from scratch: drop what the pool pass already merged.
             result.update(dict.fromkeys(fields))
             mask[:] = 0
             baseline[:] = 0
