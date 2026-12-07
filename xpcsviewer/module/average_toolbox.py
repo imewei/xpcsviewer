@@ -198,11 +198,7 @@ class AverageToolbox(QtCore.QRunnable):
         input_paths = [
             os.path.join(self.work_dir, self.model[i]) for i in range(len(self.model))
         ]
-        self._inputs = _resolve_inputs(self.model, input_paths)
-        # the names as given (their abspath and current resolution) and the
-        # operands actually read
-        guarded = [*input_paths, *(p for p in self._inputs if isinstance(p, str))]
-        check_output_not_input(save_path, guarded)
+        self._inputs, guarded = _guard_inputs(self.model, input_paths, save_path)
         self.stime = time.strftime("%H:%M:%S")
         self.status = "running"
         self.n_accepted = 0
@@ -316,23 +312,10 @@ class AverageToolbox(QtCore.QRunnable):
         # the output as the user named it (the writer evicted the resolved path)
         _evict((given,))
 
-        # Final cleanup to release memory (best effort: the output is published)
+        # Final cleanup to release memory
         del result
         self._ref = {}  # the reference's coordinates are no longer needed
-        try:
-            try:
-                from ..threading.cleanup_optimized import smart_gc_collect
-
-                smart_gc_collect("average_toolbox_final_cleanup")
-            except ImportError:
-                import gc
-
-                gc.collect()
-
-            final_cleanup_memory_mb, _ = MemoryMonitor.get_memory_usage()
-            logger.info(f"Memory after cleanup: {final_cleanup_memory_mb:.1f}MB")
-        except Exception:
-            logger.warning("cleanup after averaging failed", exc_info=True)
+        _final_cleanup("average_toolbox_final_cleanup")
 
         self._finish(self.n_accepted)
         return  # Return None since we deleted result to save memory
@@ -387,11 +370,7 @@ class AverageToolbox(QtCore.QRunnable):
                     self._progress = f"{curr_percentage}%"
 
                 fname = self.model[m]
-                outcome = self._inputs[m]
-                if not isinstance(outcome, _FileOutcome):
-                    outcome = _read_input(
-                        fname, outcome, fields, validate_g2_baseline, avg_qindex
-                    )
+                outcome = self._read(m, fields, validate_g2_baseline, avg_qindex)
                 val = outcome.baseline
                 if outcome.status != "failed":
                     self.baseline[self.ptr] = val
@@ -404,16 +383,7 @@ class AverageToolbox(QtCore.QRunnable):
                         f"file {fname} skipped: g2 baseline {val:.4f} "
                         f"is outside [{blmin}, {blmax}]"
                     )
-                if _merge_outcome(
-                    result,
-                    self._ref,
-                    fields,
-                    fname,
-                    self._inputs[m],
-                    outcome,
-                    self.rejected,
-                    _float64_copy,
-                ):
+                if self._merge(result, fields, m, outcome):
                     mask[m] = 1
                 del outcome
 
@@ -490,16 +460,7 @@ class AverageToolbox(QtCore.QRunnable):
             else:
                 for m, outcome in zip(batch_indices, outcomes, strict=True):
                     self.baseline[m] = outcome.baseline
-                    if _merge_outcome(
-                        result,
-                        self._ref,
-                        fields,
-                        self.model[m],
-                        self._inputs[m],
-                        outcome,
-                        self.rejected,
-                        _float64_copy,
-                    ):
+                    if self._merge(result, fields, m, outcome):
                         mask[m] = 1
                     self.signals.values.emit((self.jid, outcome.baseline))
             del outcomes
@@ -538,13 +499,30 @@ class AverageToolbox(QtCore.QRunnable):
             # check the kill flag once per file so a long batch can be interrupted
             if self.is_killed.is_set():
                 break
-            outcome = self._inputs[m]
-            if not isinstance(outcome, _FileOutcome):
-                outcome = _read_input(
-                    self.model[m], outcome, fields, validate_g2_baseline, avg_qindex
-                )
-            outcomes.append(outcome)
+            outcomes.append(self._read(m, fields, validate_g2_baseline, avg_qindex))
         return outcomes
+
+    def _read(self, m, fields, validate_g2_baseline, avg_qindex):
+        """Input ``m``'s outcome: its preset failure, else the file read."""
+        operand = self._inputs[m]
+        if isinstance(operand, _FileOutcome):
+            return operand
+        return _read_input(
+            self.model[m], operand, fields, validate_g2_baseline, avg_qindex
+        )
+
+    def _merge(self, result, fields, m, outcome) -> bool:
+        """``_merge_outcome`` of input ``m`` into this job's sums."""
+        return _merge_outcome(
+            result,
+            self._ref,
+            fields,
+            self.model[m],
+            self._inputs[m],
+            outcome,
+            self.rejected,
+            _float64_copy,
+        )
 
     def initialize_plot(self, hdl):
         hdl.clear()
@@ -704,6 +682,24 @@ def _evict(paths) -> None:
             logger.warning("could not drop cached reads of %s", path, exc_info=True)
 
 
+def _final_cleanup(tag) -> None:
+    """Collect garbage and log memory; best effort, the output is published."""
+    try:
+        try:
+            from ..threading.cleanup_optimized import smart_gc_collect
+
+            smart_gc_collect(tag)
+        except ImportError:
+            import gc
+
+            gc.collect()
+
+        memory_mb, _ = MemoryMonitor.get_memory_usage()
+        logger.info(f"Memory after cleanup: {memory_mb:.1f}MB")
+    except Exception:
+        logger.warning("cleanup after averaging failed", exc_info=True)
+
+
 def _identity(st) -> tuple:
     """What identifies one version of a file: device, inode, size, mtime."""
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
@@ -763,6 +759,19 @@ def _resolve_inputs(names, paths) -> list:
             logger.error(f"file {name} failed processing: {e}")
             inputs.append(_FileOutcome("failed", 0.0, reason=f"cannot resolve: {e}"))
     return inputs
+
+
+def _guard_inputs(names, paths, save_path) -> tuple[list, list]:
+    """Resolve the inputs and refuse an output that is one of them.
+
+    Returns ``(inputs, guarded)``: ``_resolve_inputs``' list, and the paths the
+    writer must check the output against (the names as given, so their abspath
+    and current resolution, and the operands actually read).
+    """
+    inputs = _resolve_inputs(names, paths)
+    guarded = [*paths, *(p for p in inputs if isinstance(p, str))]
+    check_output_not_input(save_path, guarded)
+    return inputs, guarded
 
 
 def _read_input(name, operand, fields, check, avg_qindex, standalone=False):
@@ -957,10 +966,7 @@ def do_average(
     if save_path is None and tot_num:
         save_path = "AVG" + os.path.basename(flist[0])
     input_paths = [os.path.join(work_dir, name) for name in flist]
-    inputs = _resolve_inputs(flist, input_paths)
-    # the names as given (their abspath and current resolution) and the operands
-    guarded = [*input_paths, *(p for p in inputs if isinstance(p, str))]
-    check_output_not_input(save_path, guarded)
+    inputs, guarded = _guard_inputs(flist, input_paths, save_path)
 
     # Monitor memory before starting
     initial_memory_mb, _ = MemoryMonitor.get_memory_usage()
@@ -1096,21 +1102,8 @@ def do_average(
         template_signature=ref.get("signature"),
     )
 
-    # Final cleanup (best effort: the output is published)
+    # Final cleanup
     result.clear()  # release the averaged arrays (merge still refers to the dict)
-    try:
-        try:
-            from ..threading.cleanup_optimized import smart_gc_collect
-
-            smart_gc_collect("average_files_final_cleanup")
-        except ImportError:
-            import gc
-
-            gc.collect()
-
-        final_cleanup_memory_mb, _ = MemoryMonitor.get_memory_usage()
-        logger.info(f"Memory after cleanup: {final_cleanup_memory_mb:.1f}MB")
-    except Exception:
-        logger.warning("cleanup after averaging failed", exc_info=True)
+    _final_cleanup("average_files_final_cleanup")
 
     return baseline

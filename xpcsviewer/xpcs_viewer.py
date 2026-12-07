@@ -3368,19 +3368,12 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return
         worker.status = "queued"  # do_average sets "running" when it starts
 
-        # Disconnect any previously connected slot before reconnecting (BUG-037):
-        # prevents slot accumulation on repeated calls.
-        for signal, slot in (
-            (worker.signals.values, self._on_avg_values),
-            (worker.signals.ended, self._on_avg_job_ended),
-        ):
-            try:
-                signal.disconnect(slot)
-            except (RuntimeError, TypeError):
-                pass  # Signal was not connected; safe to ignore
-            # queued: the slots run on the GUI thread, where a retired job's
-            # late values are dropped by their jid
-            signal.connect(slot, QtCore.Qt.ConnectionType.QueuedConnection)
+        # Connected once per job (BUG-037): the status guard above lets only a
+        # "wait" job, never connected before, get here. Queued: the slots run on
+        # the GUI thread, where a retired job's late values are dropped by jid.
+        queued = QtCore.Qt.ConnectionType.QueuedConnection
+        worker.signals.values.connect(self._on_avg_values, queued)
+        worker.signals.ended.connect(self._on_avg_job_ended, queued)
         self.vk.avg_worker_active[worker.jid] = None  # before the job can run
         self.thread_pool.start(worker)
         self.update_avg_info()
