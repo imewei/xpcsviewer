@@ -298,7 +298,7 @@ def test_destination_is_the_resolved_entry(tmp_path):
 
 
 @posix_only
-def test_a_gui_job_evicts_its_output_as_named_through_a_linked_directory(
+def test_a_viewer_job_evicts_its_output_as_named_through_a_linked_directory(
     tmp_path, clean_pool
 ):
     """A pooled reader keyed on ``link/out.h5`` sees the new average."""

@@ -523,7 +523,7 @@ def _link_output_to_input_during_put(monkeypatch, save_path, target):
 
 
 @pytest.mark.parametrize("target", ["f0_0001.h5", "f1_0001.h5"])
-def test_gui_job_refuses_an_output_that_became_an_input_during_put(
+def test_viewer_job_refuses_an_output_that_became_an_input_during_put(
     tmp_path, monkeypatch, target
 ):
     """The second check catches the new input, accepted (f0) or rejected (f1)."""
@@ -905,7 +905,7 @@ def _gui_qbin_job(tmp_path, monkeypatch, caplog, n_files, short, parallel):
     "n_files, short, parallel",
     [(3, 0, False), (3, 1, False), (8, 0, True), (8, 5, True)],
 )
-def test_gui_job_rejects_a_file_without_the_q_bin(
+def test_viewer_job_rejects_a_file_without_the_q_bin(
     tmp_path, monkeypatch, caplog, n_files, short, parallel
 ):
     toolbox, written = _gui_qbin_job(
@@ -1146,7 +1146,8 @@ def test_standalone_float32_accumulator_keeps_float32_rounding(
 
 SAXS_1D = hdf_key["nexus"]["saxs_1d"]
 N8 = 8
-ROUTES = ["gui-seq", "gui-par", "pool", "serial"]
+# "job", not "gui": conftest would mark such ids and PR CI would skip them
+ROUTES = ["job-seq", "job-par", "pool", "serial"]
 _DEFAULT_IN = {
     "g2": np.ones((5, 3)),
     "saxs_2d": np.ones((2, 2)),
@@ -1266,18 +1267,18 @@ def _run(route, tmp_path, monkeypatch, names, fields=("saxs_2d",), pool=None):
     monkeypatch.setattr(average_toolbox, "note_rejection", spy)
     _no_memory_pressure(monkeypatch)
     pool = pool or _FakePool()
-    if route.startswith("gui"):
+    if route.startswith("job"):
         monkeypatch.setattr(
             average_toolbox.multiprocessing,
             "cpu_count",
-            lambda: 4 if route == "gui-par" else 1,
+            lambda: 4 if route == "job-par" else 1,
         )
         monkeypatch.setattr(average_toolbox, "ThreadPoolExecutor", lambda **k: pool)
         toolbox = AverageToolbox(work_dir=str(tmp_path), flist=names, jid=JID)
         toolbox.setup(save_path=str(out), fields=list(fields))
         toolbox.run()
         assert (toolbox.status == "failed") or toolbox.rejected == noted
-        if route == "gui-par" and toolbox.status != "failed":
+        if route == "job-par" and toolbox.status != "failed":
             assert pool.submitted, "the parallel route did not run"
         return toolbox.status == "finished" and out.exists(), noted
     monkeypatch.setattr(average_toolbox, "create_pool", lambda n: pool)
@@ -1477,8 +1478,8 @@ def test_failing_addition_on_the_second_field_leaves_the_file_out_whole(
     _assert_out(tmp_path, SAXS_1D, np.mean(accepted))
 
 
-@pytest.mark.parametrize("route", ["gui-seq", "gui-par"])
-def test_gui_boolean_inputs_still_average(tmp_path, monkeypatch, route):
+@pytest.mark.parametrize("route", ["job-seq", "job-par"])
+def test_viewer_boolean_inputs_still_average(tmp_path, monkeypatch, route):
     per_file = {f"f{k}": {"saxs_2d": np.array([k % 2 == 0])} for k in range(N8)}
     names = _inputs(tmp_path, monkeypatch, **per_file)
 
@@ -1500,7 +1501,7 @@ def test_standalone_complex_inputs_still_average(tmp_path, monkeypatch, route):
     _assert_out(tmp_path, SAXS_2D, 3 + 3j)
 
 
-@pytest.mark.parametrize("route", ["gui-par", "pool"])
+@pytest.mark.parametrize("route", ["job-par", "pool"])
 def test_reference_is_first_in_input_order_when_work_finishes_in_reverse(
     tmp_path, monkeypatch, route
 ):
@@ -1688,7 +1689,7 @@ def test_staging_descriptor_is_closed_when_it_cannot_be_wrapped(tmp_path, monkey
 
 
 @posix_only
-@pytest.mark.parametrize("route", ["gui-seq", "serial"])
+@pytest.mark.parametrize("route", ["job-seq", "serial"])
 def test_symlinked_parent_operand_is_the_file_read_stamped_and_copied(
     tmp_path, monkeypatch, clean_pool, route
 ):
@@ -1735,7 +1736,7 @@ def test_symlinked_parent_operand_is_the_file_read_stamped_and_copied(
 # --- outstanding outcomes are bounded by a file-count window ----------------
 
 
-@pytest.mark.parametrize("route", ["gui-par", "pool"])
+@pytest.mark.parametrize("route", ["job-par", "pool"])
 def test_outstanding_files_never_exceed_the_window(tmp_path, monkeypatch, route):
     """f0 blocks; later files admitted in the first window finish meanwhile. No
     further file is admitted until the blocked head is consumed, and the files
@@ -1825,7 +1826,9 @@ def test_outstanding_files_never_exceed_the_window(tmp_path, monkeypatch, route)
 # --- a failed GUI batch is left out and the job goes on ----------------------
 
 
-def test_gui_batch_that_raises_is_left_out_and_the_job_finishes(tmp_path, monkeypatch):
+def test_viewer_batch_that_raises_is_left_out_and_the_job_finishes(
+    tmp_path, monkeypatch
+):
     names = _inputs(tmp_path, monkeypatch)
     real_batch = AverageToolbox._process_batch
 
@@ -1836,7 +1839,7 @@ def test_gui_batch_that_raises_is_left_out_and_the_job_finishes(tmp_path, monkey
 
     monkeypatch.setattr(AverageToolbox, "_process_batch", batch)
 
-    published, rejected = _run("gui-par", tmp_path, monkeypatch, names)
+    published, rejected = _run("job-par", tmp_path, monkeypatch, names)
 
     assert published
     assert rejected == {"f3.h5": "batch failed"}
@@ -1874,8 +1877,8 @@ def test_standalone_fallback_replay_resets_the_reference(tmp_path, monkeypatch):
     _assert_out(tmp_path, SAXS_2D, np.mean([2.0, 3.0, 4.0]))
 
 
-@pytest.mark.parametrize("route", ["gui-seq", "gui-par"])
-def test_gui_job_starts_from_an_empty_reference(tmp_path, monkeypatch, route):
+@pytest.mark.parametrize("route", ["job-seq", "job-par"])
+def test_viewer_job_starts_from_an_empty_reference(tmp_path, monkeypatch, route):
     """A reference left on the job object (an earlier run) is not reused."""
     names = _inputs(tmp_path, monkeypatch)
     stale = _write_input(tmp_path / "stale.h5", t_el=np.array([9.0, 9.0, 9.0]))
@@ -1952,7 +1955,7 @@ def test_real_xpcs_file_exposes_every_compared_coordinate(tmp_path, clean_pool):
     np.testing.assert_allclose(coords["t_el"], 1e-3 * np.arange(1, 6))
 
 
-@pytest.mark.parametrize("route", ["gui-seq", "process-pool"])
+@pytest.mark.parametrize("route", ["job-seq", "process-pool"])
 def test_real_files_with_another_delay_axis_are_left_out(
     tmp_path, monkeypatch, caplog, clean_pool, route
 ):
@@ -2129,19 +2132,14 @@ def test_a_staging_name_already_taken_is_not_removed(tmp_path, monkeypatch):
     assert not save_path.exists()
 
 
-# ids and names avoid "gui" and "memory": conftest would deselect them in CI
-@pytest.mark.parametrize(
-    "route",
-    ["gui-seq", "gui-par", "serial", "pool"],
-    ids=["job-seq", "job-par", "serial", "pool"],
-)
+@pytest.mark.parametrize("route", ROUTES)
 def test_an_unexpected_error_while_summing_publishes_nothing(
     tmp_path, monkeypatch, route
 ):
     """Not a data error, so no file is left out for it: the whole job fails.
     Raised once, so that a replay would succeed and hide it."""
     names = _inputs(tmp_path, monkeypatch)
-    copier = "_float64_copy" if route.startswith("gui") else "_owned_copy"
+    copier = "_float64_copy" if route.startswith("job") else "_owned_copy"
     real_copy = getattr(average_toolbox, copier)
     calls = []
 
@@ -2162,7 +2160,7 @@ def test_an_unexpected_error_while_summing_publishes_nothing(
 
     assert not published
     assert not (tmp_path / "out.h5").exists()
-    if route.startswith("gui"):
+    if route.startswith("job"):
         assert [job.status for job in jobs] == ["failed"]
         assert noted == {}
     else:
