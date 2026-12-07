@@ -908,12 +908,15 @@ class ViewerKernel(FileLocator):
 
         Every live job (queued or running) writing the same destination is
         killed; the replaced job, if live, is detached and may finish.
+
+        Returns the error text when the output is refused (nothing changes
+        then), else None.
         """
         from .module.average_checks import same_destination
 
         if len(self.target) <= 0:
             logger.error("no average target is selected")
-            return
+            return None
         worker = _get_module("average_toolbox")(self.path, flist=self.target)
         try:
             worker.setup(*args, **kwargs)
@@ -921,7 +924,7 @@ class ViewerKernel(FileLocator):
             logger.error(
                 "cannot use the average output %s: %s", kwargs.get("save_path"), e
             )
-            return
+            return str(e)
         for job in self._detached_avg_workers:
             if same_destination(job.destination, worker.destination):
                 job.kill()
@@ -931,6 +934,7 @@ class ViewerKernel(FileLocator):
         self.avg_worker = worker
         logger.info("create average job, ID = %s", worker.jid)
         self.target.clear()
+        return None
 
     def remove_job(self, kill: bool = True) -> None:
         """Retire the current job (killed unless ``kill`` is False).

@@ -125,6 +125,11 @@ def create_param_tree(data_dict):
     return params
 
 
+def _finished_with_rejections(job) -> str:
+    """The status-bar ending of a finished average that left files out."""
+    return f"finished: {job.n_accepted} of {len(job.model)} files used; see the log"
+
+
 class XpcsViewer(QtWidgets.QMainWindow, Ui):
     """
     Main XPCS Viewer application window.
@@ -3299,10 +3304,14 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return
 
         self._reset_g2_fit_bounds()
-        self.vk.submit_job(**kwargs)
+        error = self.vk.submit_job(**kwargs)
         if not self.vk.target:
             self._close_g2_regroup()
         self.update_box(self.vk.target, mode="target")
+        if error:  # after update_box, which writes to the status bar too
+            self.statusbar.showMessage(
+                f"Cannot use the average output {kwargs['save_path']}: {error}", 8000
+            )
 
     def update_avg_info(self):
         if self.vk is None:
@@ -3342,9 +3351,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 )
             elif worker.status == "finished" and worker.rejected:
                 self.statusbar.showMessage(
-                    f"Averaging finished: {worker.n_accepted} of "
-                    f"{len(worker.model)} files used; see the log",
-                    8000,
+                    f"Averaging {_finished_with_rejections(worker)}", 8000
                 )
 
     def start_avg_job(self):
@@ -3395,6 +3402,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         status = job.status
         if status == "finished" and job.n_accepted == 0:
             status = "finished: no valid dataset; no output written"
+        elif status == "finished" and job.rejected:
+            status = _finished_with_rejections(job)
         self.statusbar.showMessage(
             f"Averaging job for {job.destination} {status}", 8000
         )

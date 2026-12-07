@@ -2127,3 +2127,67 @@ def test_a_staging_name_already_taken_is_not_removed(tmp_path, monkeypatch):
 
     assert squatter.read_bytes() == b"someone else's file"
     assert not save_path.exists()
+
+
+# ids and names avoid "gui" and "memory": conftest would deselect them in CI
+@pytest.mark.parametrize(
+    "route",
+    ["gui-seq", "gui-par", "serial", "pool"],
+    ids=["job-seq", "job-par", "serial", "pool"],
+)
+def test_an_unexpected_error_while_summing_publishes_nothing(
+    tmp_path, monkeypatch, route
+):
+    """Not a data error, so no file is left out for it: the whole job fails.
+    Raised once, so that a replay would succeed and hide it."""
+    names = _inputs(tmp_path, monkeypatch)
+    copier = "_float64_copy" if route.startswith("gui") else "_owned_copy"
+    real_copy = getattr(average_toolbox, copier)
+    calls = []
+
+    def fail_once(data):
+        calls.append(data)
+        if len(calls) == 1:
+            raise MemoryError("no room for the sums")
+        return real_copy(data)
+
+    monkeypatch.setattr(average_toolbox, copier, fail_once)
+    jobs = []
+    real_run = AverageToolbox.run
+    monkeypatch.setattr(
+        AverageToolbox, "run", lambda self: (jobs.append(self), real_run(self))
+    )
+
+    published, noted = _run(route, tmp_path, monkeypatch, names)
+
+    assert not published
+    assert not (tmp_path / "out.h5").exists()
+    if route.startswith("gui"):
+        assert [job.status for job in jobs] == ["failed"]
+        assert noted == {}
+    else:
+        assert noted == {"<job>": "no room for the sums"}
+
+
+def test_a_killed_parallel_job_plots_only_the_files_it_merged(tmp_path, monkeypatch):
+    names = _inputs(tmp_path, monkeypatch)
+    _no_memory_pressure(monkeypatch)
+    monkeypatch.setattr(average_toolbox.multiprocessing, "cpu_count", lambda: 4)
+    pool = _FakePool()
+    monkeypatch.setattr(average_toolbox, "ThreadPoolExecutor", lambda **k: pool)
+    toolbox = AverageToolbox(work_dir=str(tmp_path), flist=names, jid=JID)
+    toolbox.setup(save_path=str(tmp_path / "out.h5"), fields=["saxs_2d"])
+    merged = []
+
+    def kill_after_three(data):
+        merged.append(data)
+        if len(merged) == 3:
+            toolbox.kill()
+
+    toolbox.signals.values.connect(kill_after_three)
+
+    toolbox.run()
+
+    assert pool.submitted, "the parallel route did not run"
+    assert toolbox.status == "killed"
+    assert toolbox.ptr == 3

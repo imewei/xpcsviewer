@@ -526,9 +526,8 @@ class AverageToolbox(QtCore.QRunnable):
                 window,
             )
 
-        # Set ptr to tot_num after all batches complete so update_plot slices
-        # self.baseline[:self.ptr] correctly regardless of completion order.
-        self.ptr = tot_num
+        # files are merged in order; after a kill the rest are unread, not plotted
+        self.ptr = progress["files"]
 
     def _process_batch(self, batch_indices, fields, validate_g2_baseline, avg_qindex):
         """Read a batch of files: one ``_FileOutcome`` per index, in order."""
@@ -825,7 +824,8 @@ def _candidates(result, fields, data, first):
     """Every field's completed sum, on copies: ``(None, sums)`` or ``(why, None)``.
 
     The live accumulators in ``result`` are not touched. Non-numeric data and
-    shape mismatches are refused before anything is added.
+    shape mismatches are refused before anything is added. Only data errors are
+    a reason to leave a file out; any other error propagates and fails the job.
     """
     key = None
     try:
@@ -845,7 +845,7 @@ def _candidates(result, fields, data, first):
                 sums[key] = result[key].copy()
                 sums[key] += value  # the same in-place addition as before
         return None, sums
-    except Exception as e:
+    except (TypeError, ValueError, ArithmeticError) as e:
         return f"{key} could not be added: {e}", None
 
 
@@ -1010,6 +1010,7 @@ def do_average(
     # Use parallel processing for large datasets
     if tot_num >= 4 and n_jobs > 1:
         logger.info(f"Using parallel processing with {n_jobs} workers")
+        merging = False
 
         try:
             with (
@@ -1023,7 +1024,11 @@ def do_average(
                     return executor.submit(_process_file_for_average, args_for(m))
 
                 def consume(m, future):
-                    merge(m, future.result())
+                    nonlocal merging
+                    outcome = future.result()
+                    merging = True
+                    merge(m, outcome)
+                    merging = False
                     bar.update(1)
                     return True
 
@@ -1035,6 +1040,8 @@ def do_average(
                 )
 
         except Exception as e:
+            if merging:
+                raise  # not a pool failure: a replay could hide it
             logger.warning(f"Parallel processing failed, falling back to serial: {e}")
             # The replay starts from scratch: drop what a broken merge summed.
             result.update(dict.fromkeys(fields))

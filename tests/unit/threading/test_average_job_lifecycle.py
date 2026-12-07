@@ -1,4 +1,4 @@
-"""A killed, removed or replaced averaging job cannot publish (fix 3)."""
+"""A killed or removed job, or one replaced on the same destination, cannot publish."""
 
 import logging
 import os
@@ -575,3 +575,48 @@ def test_either_spelling_of_save_path_kills_a_job_to_the_same_destination(
     assert kernel.avg_worker is new
     assert old.status == "killed"
     assert not out.exists()
+
+
+# ---------------------------------------------------------------------------
+# A refused output is reported; the job already there stays as it was.
+# ---------------------------------------------------------------------------
+
+
+def test_a_refused_output_is_returned_and_keeps_the_current_job(tmp_path):
+    kernel = ViewerKernel(str(tmp_path))
+    first = _submit(kernel, tmp_path, "a", 1.0, tmp_path / "x.h5")
+    names = _inputs(tmp_path, "b", 2.0)
+    kernel.target.extend(names)
+
+    error = kernel.submit_job(
+        save_path=str(tmp_path / "nodir" / "x.h5"), fields=["saxs_2d"]
+    )
+
+    assert "nodir" in error
+    assert kernel.avg_worker is first
+    assert not first.is_killed.is_set()
+    assert kernel.target[:] == names
+    assert not (tmp_path / "x.h5").exists()
+    assert not (tmp_path / "nodir").exists()
+
+
+def test_a_refused_output_is_the_last_status_bar_message(tmp_path):
+    kernel = ViewerKernel(str(tmp_path))
+    kernel.target.extend(_inputs(tmp_path, "b", 2.0))
+    viewer = MagicMock()
+    viewer.vk = kernel
+    viewer.avg_save_path.text.return_value = str(tmp_path)
+    viewer.avg_save_name.text.return_value = os.path.join("nodir", "x.h5")
+    viewer.cb_avg_chunk_size.currentText.return_value = "256"
+    viewer.avg_blmin.value.return_value = 0.95
+    viewer.avg_blmax.value.return_value = 1.05
+    # the real update_box writes to the status bar too
+    viewer.update_box.side_effect = lambda *a, **k: viewer.statusbar.showMessage(
+        "Target file list updated.", 1000
+    )
+
+    XpcsViewer.submit_job(viewer)
+
+    message = viewer.statusbar.showMessage.call_args.args[0]
+    save_path = os.path.join(str(tmp_path), "nodir", "x.h5")
+    assert message.startswith(f"Cannot use the average output {save_path}: ")
