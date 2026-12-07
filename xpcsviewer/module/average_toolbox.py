@@ -48,7 +48,8 @@ logger = get_logger(__name__)
 
 # GUI parallel route: files per batch, capped whatever the job size
 _BATCH_FILES = 4
-# files read but not yet merged, per worker (bounds memory on long jobs)
+# jobs submitted but not yet merged, per worker; a job is one batch (GUI) or one
+# file (do_average). Bounds memory on long jobs
 _WINDOW_PER_WORKER = 2
 # O_NONBLOCK (POSIX) lets a FIFO template be refused instead of blocking the open
 _TEMPLATE_FLAGS = (
@@ -263,7 +264,7 @@ class AverageToolbox(QtCore.QRunnable):
             )
 
         if self.is_killed.is_set():
-            # the parallel path returns on a kill without setting the status
+            # a kill can arrive after the last file was merged, before the status was set
             self.status = "killed"
             return
         if np.sum(mask) == 0:
@@ -530,7 +531,8 @@ class AverageToolbox(QtCore.QRunnable):
         self.ptr = progress["files"]
 
     def _process_batch(self, batch_indices, fields, validate_g2_baseline, avg_qindex):
-        """Read a batch of files: one ``_FileOutcome`` per index, in order."""
+        """Read a batch of files: one ``_FileOutcome`` per index, in order
+        (fewer if killed)."""
         outcomes = []
         for m in batch_indices:
             # check the kill flag once per file so a long batch can be interrupted
@@ -624,9 +626,9 @@ def _write_average(
     staged file is removed, nothing is evicted). A gate returning ``True``
     without having published raises ``RuntimeError``.
 
-    Staging, the rename and the cache eviction all use one operand,
-    ``resolve_entry(save_path)``: a missing parent raises before anything is
-    written.
+    Staging and the rename use one operand, ``resolve_entry(save_path)``: a
+    missing parent raises before anything is written. Cache eviction covers
+    ``save_path``, that operand and its realpath.
 
     The template is opened once and must be a regular file. With
     ``template_signature`` (``(st_dev, st_ino, st_size, st_mtime_ns)`` recorded
