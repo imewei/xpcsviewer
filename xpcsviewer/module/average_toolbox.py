@@ -443,6 +443,8 @@ class AverageToolbox(QtCore.QRunnable):
         def consume(batch_indices, future):
             try:
                 outcomes = future.result()
+            except MemoryError:
+                raise
             except Exception as e:
                 logger.error(f"Batch processing failed: {e}")
                 outcomes = None
@@ -775,7 +777,7 @@ def _guard_inputs(names, paths, save_path) -> tuple[list, list]:
 
 
 def _read_input(name, operand, fields, check, avg_qindex, standalone=False):
-    """Read one input into a ``_FileOutcome``; never raises.
+    """Read one input into a ``_FileOutcome``; only ``MemoryError`` is raised.
 
     ``operand`` must be a regular file (a FIFO would block the HDF5 open). Its
     identity is taken before and after the read; a file that changed meanwhile
@@ -816,6 +818,8 @@ def _read_input(name, operand, fields, check, avg_qindex, standalone=False):
         if _identity(os.stat(operand)) != _identity(st):
             return _FileOutcome("rejected", val, reason="changed while being read")
         return outcome
+    except MemoryError:
+        raise  # not the file's fault: the job fails and publishes nothing
     except Exception as e:
         logger.exception(f"file {name} failed processing: {e}")
         return _FileOutcome("failed", 0.0, reason=str(e))
@@ -1047,6 +1051,8 @@ def do_average(
                     _WINDOW_PER_WORKER * n_jobs,
                 )
 
+        except MemoryError:
+            raise  # a serial replay could hide it
         except Exception as e:
             if merging:
                 raise  # not a pool failure: a replay could hide it

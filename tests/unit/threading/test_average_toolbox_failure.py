@@ -2189,3 +2189,86 @@ def test_a_killed_parallel_job_plots_only_the_files_it_merged(tmp_path, monkeypa
     assert pool.submitted, "the parallel route did not run"
     assert toolbox.status == "killed"
     assert toolbox.ptr == 3
+
+
+# ---------------------------------------------------------------------------
+# Too little RAM to read an input is not the file's fault: the job fails. Each
+# error is raised once, so that a retry or a fallback would succeed and hide it
+# (except SAXS 2D, which the reader itself retries: there it keeps failing).
+# ---------------------------------------------------------------------------
+
+
+def _record_jobs(monkeypatch):
+    jobs = []
+    real_run = AverageToolbox.run
+    monkeypatch.setattr(
+        AverageToolbox, "run", lambda self: (jobs.append(self), real_run(self))
+    )
+    return jobs
+
+
+@pytest.mark.parametrize("route", [*ROUTES, "fallback"])
+def test_an_input_too_large_to_read_publishes_nothing(tmp_path, monkeypatch, route):
+    names = _inputs(tmp_path, monkeypatch)
+    raised = []
+
+    class _TooLargeOnceXF(_H5XF):
+        def __init__(self, path, fields=None):
+            if path.endswith("f2.h5") and not raised:
+                raised.append(path)
+                raise MemoryError("no room to read")
+            super().__init__(path, fields)
+
+    monkeypatch.setattr(average_toolbox, "XF", _TooLargeOnceXF)
+    jobs = _record_jobs(monkeypatch)
+    pool = _FakePool(broken=route == "fallback")
+
+    published, noted = _run(
+        "pool" if route == "fallback" else route,
+        tmp_path,
+        monkeypatch,
+        names,
+        pool=pool,
+    )
+
+    assert raised and not published
+    assert not (tmp_path / "out.h5").exists()
+    if route.startswith("job"):
+        assert [job.status for job in jobs] == ["failed"]
+        assert noted == {}
+    else:
+        assert noted == {"<job>": "no room to read"}
+
+
+@pytest.mark.parametrize("route", ["job-seq", "serial"])
+# the field, qmap and lazy SAXS 2D readers
+@pytest.mark.parametrize("dataset", ["g2", "dqlist", "saxs_2d"])
+def test_the_real_readers_do_not_hide_an_input_too_large_to_read(
+    tmp_path, monkeypatch, clean_pool, route, dataset
+):
+    names = [f"f{k}.h5" for k in range(4)]
+    for k, name in enumerate(names):
+        _nexus_input(tmp_path / name, saxs=k + 1.0)
+    target = "/" + NEXUS[dataset].lstrip("/")
+    raised = []
+    real_getitem = h5py.Dataset.__getitem__
+
+    def getitem(self, *args, **kwargs):
+        again = dataset == "saxs_2d" or not raised
+        if again and self.name == target and self.file.filename.endswith("f2.h5"):
+            raised.append(self.name)
+            raise MemoryError("no room to read")
+        return real_getitem(self, *args, **kwargs)
+
+    monkeypatch.setattr(h5py.Dataset, "__getitem__", getitem)
+    jobs = _record_jobs(monkeypatch)
+
+    published, noted = _run(route, tmp_path, monkeypatch, names, ("saxs_2d", "g2"))
+
+    assert raised and not published
+    assert not (tmp_path / "out.h5").exists()
+    if route == "job-seq":
+        assert [job.status for job in jobs] == ["failed"]
+        assert noted == {}
+    else:
+        assert noted == {"<job>": "no room to read"}

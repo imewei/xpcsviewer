@@ -647,6 +647,8 @@ class HDF5ConnectionPool:
                     else:
                         logger.warning(f"Dataset path not found: {path} in {fname}")
                         results[path] = None
+                except MemoryError:
+                    raise  # not a bad dataset: never hand back None for it
                 except Exception as e:
                     logger.error(f"Error reading dataset {path} from {fname}: {e}")
                     results[path] = None
