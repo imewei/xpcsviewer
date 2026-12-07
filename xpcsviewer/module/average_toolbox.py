@@ -651,7 +651,13 @@ def _write_average(
         os.chmod(tmp_path, mode)
         # last, so nothing can repoint the output at an input before the rename
         check_output_not_input(destination, input_paths)
-        os.replace(tmp_path, destination)
+        try:
+            os.replace(tmp_path, destination)
+        except PermissionError:
+            # Windows, target open: the one eviction under the commit lock
+            _evict((save_path, destination, os.path.realpath(destination)))
+            check_output_not_input(destination, input_paths)
+            os.replace(tmp_path, destination)
         published = True
 
     try:
@@ -670,14 +676,14 @@ def _write_average(
             publish()
         elif publish_gate(publish) and not published:
             raise RuntimeError("publish_gate returned True without running publish")
-    except BaseException:
+    finally:
         if staged and not published:
+            # the output's mode was copied: Windows cannot unlink a read-only file
+            with contextlib.suppress(OSError):
+                os.chmod(tmp_path, 0o600)
             with contextlib.suppress(OSError):
                 os.unlink(tmp_path)
-        raise
     if not published:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp_path)
         return False
     _evict((save_path, destination, os.path.realpath(destination)))
     return True

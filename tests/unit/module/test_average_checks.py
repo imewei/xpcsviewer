@@ -98,6 +98,7 @@ def test_resolve_entry_follows_a_symlinked_parent_but_not_the_leaf(tmp_path):
     assert resolve_entry(str(leaf)) == str(real / "a" / "leaf.h5")
 
 
+@posix_only  # Windows collapses ".." lexically, so the path is valid there
 def test_resolve_entry_refuses_a_missing_parent_followed_by_dotdot(tmp_path):
     with pytest.raises(FileNotFoundError):
         resolve_entry(str(tmp_path / "missing" / ".." / "out.h5"))

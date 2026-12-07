@@ -4,6 +4,7 @@ import functools
 import logging
 import os
 import re
+import stat
 import sys
 import time
 from concurrent.futures import Future
@@ -17,7 +18,7 @@ from xpcsviewer.fileIO.aps_8idi import key as hdf_key
 from xpcsviewer.fileIO.hdf_reader import _connection_pool, batch_read_fields, get
 from xpcsviewer.fileIO.hdf_reader_enhanced import ReadAheadCache
 from xpcsviewer.module import average_toolbox
-from xpcsviewer.module.average_checks import check_baseline, same_coord
+from xpcsviewer.module.average_checks import check_baseline, resolve_entry, same_coord
 from xpcsviewer.module.average_toolbox import AverageToolbox
 from xpcsviewer.xpcs_viewer import XpcsViewer
 
@@ -370,6 +371,7 @@ def test_failed_write_keeps_the_open_output_and_its_handle(
         np.testing.assert_allclose(value, np.zeros((2, 2)))
 
 
+@posix_only  # Windows cannot replace an open file when eviction is broken
 def test_eviction_failure_does_not_fail_the_write(
     tmp_path, clean_pool, monkeypatch, caplog
 ):
@@ -391,6 +393,75 @@ def test_eviction_failure_does_not_fail_the_write(
         "could not drop cached reads" in r.getMessage() and r.exc_info
         for r in caplog.records
     )
+
+
+def _refuse_replace(monkeypatch, save_path, while_open=None):
+    """Windows' answer to replacing ``save_path``: always, or while the handle
+    ``while_open`` is still open."""
+    real_replace = os.replace
+    destination = resolve_entry(str(save_path))
+
+    def replace(src, dst):
+        if str(dst) == destination and (while_open is None or while_open.id.valid):
+            raise PermissionError(13, "Access is denied", destination)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(average_toolbox.os, "replace", replace)
+
+
+def test_a_refused_rename_closes_the_pooled_handle_and_retries(
+    tmp_path, clean_pool, monkeypatch
+):
+    origin, save_path, old_handle = _open_output(tmp_path)
+    _refuse_replace(monkeypatch, save_path, while_open=old_handle)
+
+    assert average_toolbox._write_average(
+        str(origin), str(save_path), {"saxs_2d": np.ones((1, 2, 2))}
+    )
+
+    assert not old_handle.id.valid
+    for value in _pooled_reads(save_path):
+        np.testing.assert_allclose(value, np.ones((2, 2)))
+
+
+def test_a_rename_refused_twice_raises_and_leaves_the_output(
+    tmp_path, clean_pool, monkeypatch
+):
+    origin, save_path, _ = _open_output(tmp_path)
+    _refuse_replace(monkeypatch, save_path)
+
+    with pytest.raises(PermissionError):
+        average_toolbox._write_average(
+            str(origin), str(save_path), {"saxs_2d": np.ones((1, 2, 2))}
+        )
+
+    with h5py.File(save_path, "r") as f:
+        np.testing.assert_allclose(f[SAXS_2D][()], np.zeros((1, 2, 2)))
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_a_read_only_output_leaves_no_staging_file_behind(
+    tmp_path, clean_pool, monkeypatch
+):
+    """The staging file takes the output's mode; Windows cannot unlink it then."""
+    origin, save_path, _ = _open_output(tmp_path)
+    os.chmod(save_path, 0o400)
+    _refuse_replace(monkeypatch, save_path)
+    real_unlink = os.unlink
+
+    def unlink(path, *args, **kwargs):
+        if str(path).endswith(".tmp") and not os.stat(path).st_mode & stat.S_IWUSR:
+            raise PermissionError(13, "Access is denied", str(path))
+        real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(average_toolbox.os, "unlink", unlink)
+
+    with pytest.raises(PermissionError):
+        average_toolbox._write_average(
+            str(origin), str(save_path), {"saxs_2d": np.ones((1, 2, 2))}
+        )
+
+    assert not list(tmp_path.glob("*.tmp"))
 
 
 def test_enhanced_reader_cache_drops_only_the_replaced_file(tmp_path):
@@ -2032,6 +2103,7 @@ def test_a_symlinked_output_is_replaced_as_a_link_and_its_entry_evicted(
     assert str(out) in evicted
 
 
+@posix_only  # Windows collapses ".." lexically, so the path is valid there
 def test_missing_parent_then_dotdot_is_refused_and_writes_nothing(tmp_path):
     origin = _template(tmp_path)
 
