@@ -27,6 +27,8 @@ All notable changes to this project will be documented in this file.
 - Averaging: a file whose g2 baseline cannot be tested at the chosen Q bin (it has fewer bins) is left out instead of being tested on bin 0
 - Averaging: a file that differs from the first accepted file in a coordinate the averaged fields depend on is left out with a logged reason (delay axis and dynamic Q lists/index mapping for g2 and G2/IP/IF; static Q lists/index mapping for SAXS 1D; axis names and units for all of these; detector geometry and pixel maps for SAXS 2D and G2/IP/IF); the output's metadata comes from that first accepted file
 - Averaging: on Windows an average can now replace an output the viewer has open
+- Averaging: running out of memory while reading or summing fails the job with no output instead of publishing an average without that file; the readers of the averaged fields no longer turn a `MemoryError` into a missing value or a default Q-map
+- Averaging: an output folder or path that cannot be used is reported in the status bar
 - Averaging: the standalone `do_average` no longer accumulates into the first input file's own array
 - File loading: result files that lack `t1`, `start_time` or the two-time `c2_stride_frame`/`c2_avg_frame` fields now open (a missing `t1` or `start_time` reads as no value, `None`; a missing two-time stride or average counts as 1 with a logged warning); the two-time C2 maps now use the strided C2 frame time instead of the raw frame time
 - G2: in the "single" layout (one panel per file) each curve is now labelled with its q value in the legend, in the g2 plot and the stability plot
