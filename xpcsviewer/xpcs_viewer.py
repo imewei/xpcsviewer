@@ -130,6 +130,11 @@ def _finished_with_rejections(job) -> str:
     return f"finished: {job.n_accepted} of {len(job.model)} files used; see the log"
 
 
+def _refused_output(path, error) -> str:
+    """The status-bar message for an average output that cannot be used."""
+    return f"Cannot use the average output {path}: {error}"
+
+
 class XpcsViewer(QtWidgets.QMainWindow, Ui):
     """
     Main XPCS Viewer application window.
@@ -3275,6 +3280,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 os.mkdir(save_path)
             except OSError as e:
                 logger.error("cannot create the folder %s: %s", save_path, e)
+                output = os.path.join(save_path, save_name)
+                self.statusbar.showMessage(_refused_output(output, e), 8000)
                 return
 
         avg_fields = []
@@ -3310,7 +3317,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.update_box(self.vk.target, mode="target")
         if error:  # after update_box, which writes to the status bar too
             self.statusbar.showMessage(
-                f"Cannot use the average output {kwargs['save_path']}: {error}", 8000
+                _refused_output(kwargs["save_path"], error), 8000
             )
 
     def update_avg_info(self):

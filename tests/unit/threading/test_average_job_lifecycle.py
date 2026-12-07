@@ -620,3 +620,17 @@ def test_a_refused_output_is_the_last_status_bar_message(tmp_path):
     message = viewer.statusbar.showMessage.call_args.args[0]
     save_path = os.path.join(str(tmp_path), "nodir", "x.h5")
     assert message.startswith(f"Cannot use the average output {save_path}: ")
+
+
+def test_an_output_folder_that_cannot_be_made_is_reported(tmp_path):
+    save_dir = tmp_path / "missing" / "out"  # os.mkdir makes one level only
+    viewer = MagicMock()
+    viewer.vk.target = ["a.h5", "b.h5"]
+    viewer.avg_save_path.text.return_value = str(save_dir)
+    viewer.avg_save_name.text.return_value = "x.h5"
+
+    XpcsViewer.submit_job(viewer)
+
+    message = viewer.statusbar.showMessage.call_args.args[0]
+    assert message.startswith(f"Cannot use the average output {save_dir / 'x.h5'}: ")
+    viewer.vk.submit_job.assert_not_called()
