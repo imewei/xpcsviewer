@@ -11,6 +11,9 @@ and the Diffusion tab.  Contains:
 from __future__ import annotations
 
 import logging
+import os
+from collections.abc import Callable, Hashable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -34,6 +37,8 @@ from xpcsviewer.gui.qt_compat import (
     QVBoxLayout,
     QWidget,
 )
+from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
+from xpcsviewer.utils.qmap_notice import PLACEHOLDER_QMAP_WARNING
 
 if TYPE_CHECKING:
     from xpcsviewer.fitting.results import FitDiagnostics, FitResult
@@ -42,6 +47,32 @@ logger = logging.getLogger(__name__)
 
 # NOTE: Do not call matplotlib.use() here — backend is managed by
 # plothandler/matplot_qt.py or the application entry point.
+
+
+# ---------------------------------------------------------------------------
+# What a window shows
+# ---------------------------------------------------------------------------
+
+_ANY: Any = object()  # "any bin" for BayesianDiagnosisWindow.shows
+
+
+@dataclass(frozen=True, eq=False)
+class DiagnosisIdentity:
+    """The identity of what a diagnosis window shows.
+
+    ``path`` / ``revision``: the data file and its on-disk revision the
+    posterior was fitted from; ``bin_id``: absolute bin ID (``None`` for a
+    diffusion fit); ``bundle``: the posterior with the observations it was
+    fitted to.  Invalidation and navigation ask the window about this identity,
+    never a store that may hold a newer object by now.
+    """
+
+    path: str | None
+    revision: tuple[int, ...] | None
+    bin_id: Hashable | None
+    bundle: Any = None
+    #: the file runs on the placeholder Q map (``has_placeholder_qmap``), set at launch
+    placeholder_qmap: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -61,6 +92,9 @@ class ConvergenceSummaryWidget(QWidget):
         self._label.setTextFormat(Qt.TextFormat.RichText)
         self._label.setText("<i>No results yet</i>")
         layout.addWidget(self._label)
+
+    def clear(self) -> None:
+        self._label.setText("<i>No results yet</i>")
 
     def update_diagnostics(self, diag: FitDiagnostics) -> None:
         """Refresh the summary from a ``FitDiagnostics`` instance."""
@@ -98,8 +132,18 @@ class ConvergenceSummaryWidget(QWidget):
             rows.append(
                 f"<b>BFMI:</b> <span style='color:{bfmi_color};'>{diag.bfmi:.3f}</span>"
             )
+        else:
+            # A missing BFMI fails convergence; say so rather than hide the row.
+            rows.append(
+                "<b>BFMI:</b> <span style='color:red;'>unavailable "
+                "(fit not converged)</span>"
+            )
 
         self._label.setText("<br>".join(rows))
+
+
+def _norm(path: str | None) -> str | None:
+    return None if path is None else os.path.normpath(path)
 
 
 # ---------------------------------------------------------------------------
@@ -221,10 +265,89 @@ class BayesianDiagnosisWindow(QMainWindow):
         self._y_data: np.ndarray | None = None
         self._yerr: np.ndarray | None = None
         self._q_value: float | None = None
+        self._q_axis: tuple[str, str] | None = None  # (name, unit) of _q_value
+        self._identity: DiagnosisIdentity | None = None
+        self._set_exports_enabled(False)
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
+
+    @property
+    def identity(self) -> DiagnosisIdentity | None:
+        """What the window shows now; ``None`` when it is empty."""
+        return self._identity
+
+    def shows(
+        self,
+        path: str | None,
+        revision: tuple[int, ...] | None,
+        bin_id: Hashable | None = _ANY,
+    ) -> bool:
+        """True if the window shows a posterior of ``path`` at ``revision``
+        (and, when given, of absolute bin ``bin_id``)."""
+        ident = self._identity
+        if ident is None or self._result is None:
+            return False
+        if _norm(ident.path) != _norm(path) or ident.revision != revision:
+            return False
+        return bin_id is _ANY or ident.bin_id == bin_id
+
+    def matches(self, predicate: Callable[[str | None, tuple | None], bool]) -> bool:
+        """True if the window shows something whose ``(path, revision)``
+        satisfies ``predicate``."""
+        ident = self._identity
+        return (
+            ident is not None
+            and self._result is not None
+            and bool(predicate(ident.path, ident.revision))
+        )
+
+    def clear(self, title: str = "Bayesian Diagnosis") -> None:
+        """Explicit empty state: drop the result, empty every canvas, disable
+        the exports and retitle (nothing of the old posterior stays visible)."""
+        self._identity = None
+        self._result = None
+        self._model_func = None
+        self._x_data = self._y_data = self._yerr = None
+        self._q_value = None
+        self._q_axis = None
+        self._pp_canvas.figure.clear()
+        self._pp_canvas.draw()
+        for canvas in self._arviz_canvases.values():
+            canvas.figure.clear()
+            canvas.draw()
+        self._summary.clear()
+        self._set_exports_enabled(False)
+        self.setWindowTitle(title)
+
+    def _placeholder_note(self) -> bool:
+        ident = getattr(self, "_identity", None)  # the title is first set in __init__
+        return ident is not None and ident.placeholder_qmap
+
+    def setWindowTitle(self, title: str) -> None:
+        """Every title (also the viewer's own retitling) carries the placeholder-Q
+        warning exactly while the shown file runs on the placeholder map."""
+        suffix = f" — {PLACEHOLDER_QMAP_WARNING}"
+        title = title.removesuffix(suffix)
+        super().setWindowTitle(title + suffix if self._placeholder_note() else title)
+
+    def _q_text(self, q_value: float | None) -> str:
+        """``q_value`` with the axis name and unit it is on (``Q = v`` if unknown)."""
+        if q_value is None:
+            return ""
+        if self._q_axis is None:
+            return f"Q = {q_value:.4g}"
+        return f"{self._q_axis[0]} = {q_value:.4g} {self._q_axis[1]}"
+
+    def _set_exports_enabled(self, enabled: bool) -> None:
+        for button in (
+            self._btn_export_fit_plot,
+            self._btn_export_fit_data,
+            self._btn_export_diag_plots,
+            self._btn_export_traces,
+        ):
+            button.setEnabled(enabled)
 
     def set_axis_labels(self, xlabel: str, ylabel: str) -> None:
         """Set axis labels for the posterior predictive plot."""
@@ -240,6 +363,9 @@ class BayesianDiagnosisWindow(QMainWindow):
         yerr: Any | None = None,
         q_value: float | None = None,
         title: str | None = None,
+        *,
+        identity: DiagnosisIdentity,
+        q_axis: tuple[str, str] | None = None,
     ) -> None:
         """Refresh all panels with new fit results.
 
@@ -257,16 +383,23 @@ class BayesianDiagnosisWindow(QMainWindow):
             Q value for display in the title.
         title : str, optional
             Window title override.
+        identity : DiagnosisIdentity
+            What the result belongs to (file, revision, bin, bundle); the
+            window answers :meth:`shows` / :meth:`matches` from it.
+        q_axis : (name, unit), optional
+            The file axis ``q_value`` is on; it is named wherever the value is
+            shown or exported.
         """
-        if title is not None:
-            self.setWindowTitle(title)
-
+        self._identity = identity
+        self.setWindowTitle(self.windowTitle() if title is None else title)
+        self._set_exports_enabled(True)
         self._result = result
         self._model_func = model_func
         self._x_data = np.asarray(x_data)
         self._y_data = np.asarray(y_data)
         self._yerr = np.asarray(yerr) if yerr is not None else None
         self._q_value = q_value
+        self._q_axis = q_axis
         self._update_posterior_predictive(
             result, model_func, x_data, y_data, yerr, q_value
         )
@@ -341,7 +474,7 @@ class BayesianDiagnosisWindow(QMainWindow):
         ax.set_xscale("log")
         ax.set_xlabel(self._xlabel)
         ax.set_ylabel(self._ylabel)
-        subtitle = f"Q = {q_value:.4g}" if q_value is not None else ""
+        subtitle = self._q_text(q_value)
         ax.set_title(f"Posterior Predictive {subtitle}".strip())
 
         fig.tight_layout()
@@ -399,8 +532,25 @@ class BayesianDiagnosisWindow(QMainWindow):
     # Export handlers
     # ------------------------------------------------------------------
 
+    def _new_guard(self) -> ExportGuard:
+        """One guard per export action; the source data file is an input."""
+        ident = self._identity
+        return ExportGuard([ident.path] if ident is not None and ident.path else [])
+
+    def _claim(self, guard: ExportGuard, path: Any, what: str) -> bool:
+        """Claim ``path``; a refusal is logged and shown, nothing is written."""
+        try:
+            guard.claim(path, what)
+        except ExportCollisionError as exc:
+            logger.error("Export refused: %s", exc)
+            self.statusBar().showMessage(f"Export refused: {exc}", 10000)
+            return False
+        return True
+
     def _export_fit_plot(self) -> None:
         """Save the Fit + 95% CI plot to file."""
+        if self._result is None:
+            return
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Export Fit Plot",
@@ -409,8 +559,30 @@ class BayesianDiagnosisWindow(QMainWindow):
         )
         if not path:
             return
+        if not self._claim(self._new_guard(), path, "fit plot"):
+            return
         fig = self._pp_canvas.figure
-        fig.savefig(path, dpi=300, bbox_inches="tight")
+        notes = []
+        if self._result is not None and not self._result.diagnostics.converged:
+            # a posterior that did not converge is not a measurement
+            notes.append(
+                fig.text(
+                    0.5,
+                    0.995,
+                    "NOT CONVERGED - not a measurement",
+                    color="red",
+                    va="top",
+                )
+            )
+        if self._placeholder_note():  # the figure shows this file's Q value
+            notes.append(
+                fig.text(0.5, 0.005, PLACEHOLDER_QMAP_WARNING, color="red", va="bottom")
+            )
+        try:
+            fig.savefig(path, dpi=300, bbox_inches="tight")
+        finally:
+            for note in notes:
+                note.remove()
         logger.info("Exported fit plot to %s", path)
 
     def _export_fit_data(self) -> None:
@@ -429,6 +601,8 @@ class BayesianDiagnosisWindow(QMainWindow):
             "CSV (*.csv)",
         )
         if not path:
+            return
+        if not self._claim(self._new_guard(), path, "fit data"):
             return
         import csv
         from pathlib import Path
@@ -456,7 +630,14 @@ class BayesianDiagnosisWindow(QMainWindow):
         with Path(path).open("w", newline="") as f:
             writer = csv.writer(f)
             # Header with metadata comment
-            f.write(f"# Q = {self._q_value}\n" if self._q_value is not None else "")
+            if self._placeholder_note():
+                f.write(f"# {PLACEHOLDER_QMAP_WARNING}\n")
+            if self._q_value is not None:
+                unit = f" {self._q_axis[1]}" if self._q_axis else ""
+                name = self._q_axis[0] if self._q_axis else "Q"
+                f.write(f"# {name} = {self._q_value}{unit}\n")
+            if not result.diagnostics.converged:
+                f.write("# NOT CONVERGED: not a measurement (diagnosis only)\n")
             header = [
                 self._xlabel,
                 self._ylabel,
@@ -485,17 +666,22 @@ class BayesianDiagnosisWindow(QMainWindow):
         """Save all 6 diagnostic plots as individual files."""
         from pathlib import Path
 
+        if self._result is None:
+            return
         dir_path = QFileDialog.getExistingDirectory(self, "Select Export Directory")
         if not dir_path:
             return
         out = Path(dir_path)
+        guard = self._new_guard()
+        written = 0
         for name, canvas in self._arviz_canvases.items():
             fig = canvas.figure
             filepath = out / f"mcmc_{name}.png"
+            if not self._claim(guard, filepath, f"{name} plot"):
+                continue
             fig.savefig(str(filepath), dpi=300, bbox_inches="tight")
-        logger.info(
-            "Exported %d diagnostic plots to %s", len(self._arviz_canvases), out
-        )
+            written += 1
+        logger.info("Exported %d diagnostic plots to %s", written, out)
 
     def _export_traces(self) -> None:
         """Save ArviZ DataTree as netCDF."""
@@ -509,8 +695,52 @@ class BayesianDiagnosisWindow(QMainWindow):
         )
         if not path:
             return
-        self._result.arviz_data.to_netcdf(path)
-        logger.info("Exported ArviZ traces to %s", path)
+        if not self._claim(self._new_guard(), path, "traces"):
+            return
+        # One rule with the All-Q writer (fitting.viz.export_bayesian_diagnostics):
+        # a file carries ``bin_status`` (and the bin's identity). The All-Q export
+        # leaves non-converged posteriors out; this window exists to DIAGNOSE one,
+        # so it writes it, but only marked ``not_converged``, and says so.
+        from xpcsviewer.fitting.viz import _tagged
+
+        converged = bool(self._result.diagnostics.converged)
+        attrs: dict[str, Any] = {"bin_status": "ok" if converged else "not_converged"}
+        ident = self._identity
+        if ident is not None and ident.bin_id is not None:
+            try:
+                attrs["bin_id"] = int(ident.bin_id)  # type: ignore[call-overload]
+            except (TypeError, ValueError):
+                pass
+        if self._q_value is not None:
+            attrs["q_value"] = float(self._q_value)
+            if self._q_axis is not None:  # the value is meaningless without these
+                attrs["axis0_name"], attrs["axis0_unit"] = self._q_axis
+        if self._placeholder_note():  # as the All-Q writer (fitting.viz) marks it
+            attrs["q_map_is_placeholder"] = 1
+            attrs["q_map_warning"] = PLACEHOLDER_QMAP_WARNING
+        data = _tagged(self._result.arviz_data, attrs)
+        if getattr(data, "attrs", {}).get("bin_status") != attrs["bin_status"]:
+            # the posterior could not be tagged: never write an unmarked file
+            logger.error("Export Traces refused: the posterior cannot be tagged")
+            self.statusBar().showMessage(
+                "Export refused: the traces cannot be marked with their status", 10000
+            )
+            return
+        try:
+            data.to_netcdf(path)
+        except ValueError as e:  # xarray: no netCDF backend installed
+            logger.warning("netCDF export needs netCDF4 or h5netcdf: %s", e)
+            self.setWindowTitle(
+                f"{self.windowTitle()} — netCDF export needs netCDF4 or h5netcdf"
+            )
+            return
+        logger.info("Exported ArviZ traces to %s (%s)", path, attrs["bin_status"])
+        if not converged:
+            self.statusBar().showMessage(
+                "Traces exported and marked bin_status=not_converged: "
+                "not a measurement (diagnosis only)",
+                10000,
+            )
 
     def closeEvent(self, event: Any) -> None:
         """Clean up matplotlib figures to avoid memory leaks."""

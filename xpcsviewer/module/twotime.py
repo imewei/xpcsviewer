@@ -247,6 +247,14 @@ def plot_twotime(
             f"High memory pressure detected before loading c2 data for {xfile.label}"
         )
 
+    processed = getattr(xfile, "c2_processed_bins", None)
+    if processed is not None and np.size(processed) == 0:
+        # no processed bin: show no C2 rather than the previous file's image
+        logger.warning(f"{xfile.label} has no processed two-time bins")
+        hdl["tt"].clear()
+        hdl["c2g2"].clear()
+        return
+
     c2_result = xfile.get_twotime_c2(selection=selection, correct_diag=correct_diag)
     if c2_result is None:
         return
@@ -324,7 +332,7 @@ def plot_twotime_g2(hdl, c2_result, g2_style: G2Style = DEFAULT_G2_STYLE) -> Non
         hdl["c2g2"].plot(
             x=xaxis[1:],
             y=g2_partial_clean[n][1:],
-            pen=pg.mkPen(color=PG_COLORS[n], width=1),
+            pen=pg.mkPen(color=PG_COLORS[n % len(PG_COLORS)], width=1),
             name=f"g2_partial_{n}",
         )
     hdl["c2g2"].setLogMode(x=(g2_style == "semilogx"), y=False)

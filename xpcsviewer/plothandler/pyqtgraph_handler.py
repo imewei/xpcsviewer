@@ -33,6 +33,9 @@ class ImageViewDev(ImageView):
             super().__init__(*args, **kwargs)
         self.roi_record: dict[str, Any] = {}
         self.roi_idx = 0
+        # Saxs2dFrame of the last SAXS-2D draw (set by saxs2d.draw only): the
+        # one record of which file (path + revision + rotate) this view shows.
+        self.rendered_frame: Any = None
         logger.debug("ImageViewDev initialized")
 
     def apply_theme(self, theme: str) -> None:
@@ -76,6 +79,7 @@ class ImageViewDev(ImageView):
     def clear(self):
         logger.debug("Clearing ImageViewDev")
         super().clear()
+        self.rendered_frame = None  # nothing is shown any more
 
         self.remove_rois()
         self.reset_limits()
@@ -277,27 +281,98 @@ class ImageViewDev(ImageView):
         for key in keys:
             self.remove_roi(key)
 
+    # The two circles of a Ring (``Circle`` / ``Phi-Ring``) are one ROI: they
+    # are added, replaced and removed together, and exported as one Ring.
+    RING_PARTS = ("RingA", "RingB")
+
     def remove_roi(self, roi_key):
-        t = self.roi_record.pop(roi_key, None)
-        if t is not None:
-            self.removeItem(t)
+        keys = self.RING_PARTS if roi_key in self.RING_PARTS else (roi_key,)
+        for key in keys:
+            t = self.roi_record.pop(key, None)
+            if t is not None:
+                self.removeItem(t)
+
+    def pixel_centre(self, col, row, parent=None):
+        """Display position (x, y) of the point ``(col, row)`` of the pixel-INDEX frame.
+
+        Calibrated coordinates (beam centre, ``QMap.compute_qmap``) put the centre
+        of pixel i at coordinate i, while the image item draws pixel i over the
+        unit square [i, i+1]; so index (col, row) is item point (col + 0.5,
+        row + 0.5). The item's real transform (rotation, shift) then carries it
+        to the frame ``parent`` (default: the item's parent, where the view
+        draws markers and ROIs).
+        """
+        item = self.getImageItem()
+        point = QtCore.QPointF(col + 0.5, row + 0.5)
+        mapped = (
+            parent.mapFromItem(item, point)
+            if parent is not None
+            else item.mapToParent(point)
+        )
+        return mapped.x(), mapped.y()
+
+    def pixel_index_at(self, x, y):
+        """``(col, row)`` of the pixel drawn under the display position (x, y)."""
+        mapped = self.getImageItem().mapFromParent(QtCore.QPointF(x, y))
+        return int(np.floor(mapped.x())), int(np.floor(mapped.y()))
+
+    def _pixel_frame(self, roi):
+        """Where the image item draws its pixel centres, in ``roi``'s parent frame.
+
+        An ``ImageItem`` draws pixel (row, col) over the unit square starting at
+        (col, row) in its own coordinates, so the pixel's centre is the centre of
+        that square; the real item transform then places it in the frame the ROI
+        is positioned in. The export tests pixel centres in exactly this frame.
+        """
+        parent = roi.parentItem()
+
+        def centre(col, row):
+            return self.pixel_centre(col, row, parent)
+
+        ox, oy = centre(0, 0)
+        cx, cy = centre(1, 0)
+        rx, ry = centre(0, 1)
+        return {
+            "origin": (ox, oy),
+            "col_step": (cx - ox, cy - oy),
+            "row_step": (rx - ox, ry - oy),
+        }
 
     def get_roi_list(self):
         parameter = []
         for key, roi in self.roi_record.items():
             if key == "Center":
                 continue
+            if key in self.RING_PARTS and not all(
+                part in self.roi_record for part in self.RING_PARTS
+            ):
+                logger.warning(
+                    f"ROI list: skipping incomplete ring ({key} without its pair)"
+                )
+                continue
             if key.startswith("RingB"):
+                state = roi.getState()
                 temp = {
                     "sl_type": "Ring",
+                    # [pixel] radii of the two drawn circles (CircleROI size = 2r)
                     "radius": (
-                        roi.getState()["size"][1] / 2.0,
+                        state["size"][1] / 2.0,
                         self.roi_record["RingA"].getState()["size"][1] / 2.0,
                     ),
+                    # [pixel-index frame, (x=column, y=row)] centre of the drawn
+                    # circles: CircleROI pos is its bounding-square corner and the
+                    # ring is not movable or rotatable, so centre = pos + size/2.
+                    "center": (
+                        float(state["pos"][0]) + state["size"][0] / 2.0,
+                        float(state["pos"][1]) + state["size"][1] / 2.0,
+                    ),
+                    # where pixel centres are drawn in that same frame
+                    "pixel_frame": self._pixel_frame(roi),
                 }
                 parameter.append(temp)
             elif key.startswith("roi"):
                 temp = roi.get_parameter()
+                temp["pixel_frame"] = self._pixel_frame(roi)
                 parameter.append(temp)
         return parameter
 
@@ -402,8 +477,28 @@ class PieROI(pg.ROI):
         self.poly = None
         self.poly = poly
 
+    def drawn_polygon(self):
+        """Vertices of the drawn wedge in the ROI's LOCAL frame.
+
+        The local shape (``shape()``) is a circular sector whose apex is the
+        local point (0, h/2) (the middle of the left edge, NOT ``pos``), with
+        radius hypot(w, h/2) and half-angle atan(h / 2w), approximated by the
+        16-segment polygon that Qt both paints and hit-tests. Local units are
+        image pixels; the parent (image) frame is x = column, y = row (the
+        frame of the beam centre and ``QMap.r_pixel``: pixel (row, col) at
+        (col, row)), reached by ``parent = pos + R(angle) @ local`` with R the
+        Qt rotation x' = x cos a - y sin a, y' = x sin a + y cos a.
+        """
+        pts = [(p.x(), p.y()) for p in self.shape().toSubpathPolygons()[0]]
+        if len(pts) > 1 and pts[0] == pts[-1]:
+            pts.pop()
+        return pts
+
     def get_parameter(self):
         state = self.getState()
+        # half_angle is refreshed by shape(); recompute it for the current size
+        # so a resize that Qt has not repainted yet cannot leave it stale.
+        self.create_poly(*state["size"])
         angle_range = np.array([-1, 1]) * self.half_angle + state["angle"]
         # shift angle_range's origin to 6 clock
         angle_range = angle_range - 90
@@ -415,11 +510,18 @@ class PieROI(pg.ROI):
             "dist": dist,
             "angle_range": angle_range,
             "pos": tuple(self.pos()),
+            # The exact drawn region (see drawn_polygon): local-frame vertices
+            # [pixel], the parent-frame position of the local origin [pixel] and
+            # the rotation [degree]; the export averages the pixels inside it.
+            "polygon": self.drawn_polygon(),
+            "origin": (float(self.pos().x()), float(self.pos().y())),
+            "rotation": float(state["angle"]),
         }
         return ret
 
     def paint(self, p, *args):
         r = self.boundingRect()
+        self.create_poly(r.width(), r.height())  # same polygon shape() hit-tests
         p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         p.scale(r.width(), r.height())
         p.setPen(self.currentPen)

@@ -4,6 +4,7 @@ This module provides comprehensive unit tests for Q-space mapping utilities,
 covering Q-space calculations and detector geometry.
 """
 
+from collections.abc import MutableMapping
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -20,12 +21,13 @@ class TestQMapManager:
         manager = QMapManager()
 
         assert hasattr(manager, "db")
-        assert isinstance(manager.db, dict)
+        assert isinstance(manager.db, MutableMapping)
         assert len(manager.db) == 0
 
+    @patch("xpcsviewer.fileIO.qmap_utils._calibration_digest", return_value="cal")
     @patch("xpcsviewer.fileIO.qmap_utils.get_hash")
     @patch("xpcsviewer.fileIO.qmap_utils.QMap")
-    def test_get_qmap_new(self, mock_qmap_class, mock_get_hash):
+    def test_get_qmap_new(self, mock_qmap_class, mock_get_hash, _mock_digest):
         """Test getting new QMap."""
         mock_get_hash.return_value = "test_hash_123"
         mock_qmap = Mock()
@@ -35,22 +37,23 @@ class TestQMapManager:
         result = manager.get_qmap("/test/file.hdf")
 
         assert result is mock_qmap
-        assert "test_hash_123" in manager.db
-        assert manager.db["test_hash_123"] is mock_qmap
+        # shared key = partition hash + calibration digest (R4-05)
+        assert manager.db[("test_hash_123", "cal")] is mock_qmap
 
         mock_get_hash.assert_called_once_with("/test/file.hdf")
         mock_qmap_class.assert_called_once_with(fname="/test/file.hdf")
 
+    @patch("xpcsviewer.fileIO.qmap_utils._calibration_digest", return_value="cal")
     @patch("xpcsviewer.fileIO.qmap_utils.get_hash")
     @patch("xpcsviewer.fileIO.qmap_utils.QMap")
-    def test_get_qmap_cached(self, mock_qmap_class, mock_get_hash):
+    def test_get_qmap_cached(self, mock_qmap_class, mock_get_hash, _mock_digest):
         """Test getting cached QMap."""
         mock_get_hash.return_value = "test_hash_123"
         mock_qmap = Mock()
 
         manager = QMapManager()
         # Manually add to cache
-        manager.db["test_hash_123"] = mock_qmap
+        manager.db[("test_hash_123", "cal")] = mock_qmap
 
         result = manager.get_qmap("/test/file.hdf")
 
@@ -661,9 +664,11 @@ def test_qmap_manager_cache_behavior(manager_cache_size, expected_behavior):
     """Test QMapManager cache behavior with different sizes."""
     manager = QMapManager()
 
-    # Pre-populate cache
+    # Pre-populate cache (the manager holds maps weakly, so keep owners alive)
+    owners = []
     for i in range(manager_cache_size):
         mock_qmap = Mock()
+        owners.append(mock_qmap)
         manager.db[f"hash_{i}"] = mock_qmap
 
     assert len(manager.db) == manager_cache_size

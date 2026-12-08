@@ -1,5 +1,8 @@
+from typing import NamedTuple
+
 import numpy as np
 
+from xpcsviewer.fileIO.qmap_utils import Q_UNIT_DISPLAY, convert_q, convert_q_range
 from xpcsviewer.plothandler.plot_constants import BASIC_COLORS as colors
 from xpcsviewer.plothandler.plot_constants import EXTENDED_MARKERS as shapes
 from xpcsviewer.utils.exceptions import XPCSValidationError
@@ -11,6 +14,60 @@ from xpcsviewer.utils.validation import (
 )
 
 logger = get_logger(__name__)
+
+
+def fit_success_mask(fit_summary):
+    """Per-Q mask of usable G2 fits (lazy import: the fitting package pulls in JAX)."""
+    from xpcsviewer.fitting.legacy import fit_success_mask as _mask
+
+    return _mask(fit_summary)
+
+
+class TauqRows(NamedTuple):
+    """Observations of the tau-q power law and what the selection dropped."""
+
+    q: np.ndarray  # inverse angstrom
+    tau: np.ndarray
+    err: np.ndarray
+    n_in_range: int  # fitted Q bins in the range (G2 fit ok or not)
+    n_g2_failed: int  # of those, bins whose G2 fit failed
+    n_dropped: int  # of the rest, rows with a non-positive or non-finite q or tau
+
+
+def tauq_rows(fit_summary, q_range) -> TauqRows:
+    """The rows of the tau-q power-law fit for ``q_range`` (inverse angstrom).
+
+    THE one row selection of the NLSQ fit (``XpcsFile.fit_tauq``) and the Bayesian
+    launch (``_extract_diffusion_for_bayesian``), so they cannot disagree. The
+    range is converted to the unit the file's Q values are stored in
+    (``convert_q_range``, inclusive bounds), the rows are selected THERE, and only
+    the selected rows are converted to inverse angstrom. ``fit_summary`` carries
+    its native values as ``q_val_native`` / ``q_native_unit`` when its ``q_val``
+    is already converted (``viewer_kernel._in_diffusion_unit``); without them
+    ``q_val`` is inverse angstrom. Rows: Q bins whose G2 fit succeeded, with
+    finite positive q and tau and a positive finite uncertainty.
+    """
+    unit = fit_summary.get("q_native_unit", Q_UNIT_DISPLAY)
+    x = np.asarray(fit_summary.get("q_val_native", fit_summary["q_val"])).ravel()
+    fit_val = np.asarray(fit_summary["fit_val"])
+    n = min(len(x), fit_val.shape[0])
+    x, fit_val = x[:n], fit_val[:n]
+    lo, hi = convert_q_range(q_range, Q_UNIT_DISPLAY, unit)
+    in_range = (x >= lo) & (x <= hi)
+    g2_ok = fit_success_mask({**fit_summary, "fit_val": fit_val})[:n]
+    chosen = in_range & g2_ok
+    q = convert_q(x[chosen], unit, Q_UNIT_DISPLAY)
+    tau, err = fit_val[chosen, 0, 1], fit_val[chosen, 1, 1]
+    usable = (err > 0) & np.isfinite(tau) & np.isfinite(err)
+    domain = np.isfinite(q) & (q > 0) & (tau > 0)
+    return TauqRows(
+        q[usable & domain],
+        tau[usable & domain],
+        err[usable & domain],
+        int(np.count_nonzero(in_range)),
+        int(np.count_nonzero(in_range & ~g2_ok)),
+        int(np.count_nonzero(usable & ~domain)),
+    )
 
 
 def plot(xf_list, hdl, q_range, offset, plot_type=3):
@@ -72,6 +129,10 @@ def plot(xf_list, hdl, q_range, offset, plot_type=3):
                 x = np.array(x)
             y = fit_summary["fit_val"][:, 0, 1]
             e = fit_summary["fit_val"][:, 1, 1]
+            # a Q bin whose G2 fit failed is not a tau measurement
+            ok = fit_success_mask(fit_summary)
+            if ok.shape == np.shape(x) == y.shape:
+                x, y, e = x[ok], y[ok], e[ok]
 
         # Validate all arrays have the same length (raises on mismatch)
         file_label = get_file_label_safe(xf)
@@ -83,7 +144,7 @@ def plot(xf_list, hdl, q_range, offset, plot_type=3):
 
         # Filter invalid points (redundant for tauq path but needed
         # for the fit_val fallback where sigma=0 marks failed fits)
-        valid_idx = e > 0
+        valid_idx = (e > 0) & np.isfinite(y) & np.isfinite(e)
         if not np.any(valid_idx):
             logger.debug(
                 f"Skipping file {getattr(xf, 'label', 'unknown')} - no valid data points"
@@ -226,6 +287,9 @@ def plot_pre(xf_list, hdl):
             min_length = min(len(x), fit_val.shape[0])
             x = x[:min_length]
             fit_val = fit_val[:min_length]
+            # failed Q bins are not parameter measurements: NaN is never drawn
+            failed = ~fit_success_mask(fit_summary)[:min_length]
+            fit_val = np.where(failed[:, None, None], np.nan, fit_val)
 
             # Plot all parameters at once with vectorized operations
             for n in range(4):

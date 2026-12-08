@@ -46,12 +46,42 @@ MEMORY_PRESSURE_HIGH = 0.80  # 80% - High memory pressure
 MEMORY_PRESSURE_MODERATE = 0.70  # 70% - Moderate memory pressure
 
 
+def _file_identity(path: str) -> tuple[int, ...] | None:
+    """Identify the file revision currently at ``path`` (None if unreadable).
+
+    This is the single revision identity of the package: the connection pool,
+    read caches, QMap keys, C2 cache and FileLocator all compare it, so they
+    invalidate together. It is ``(inode, device, mtime_ns, size, ctime_ns)``.
+
+    An atomic replace changes the inode. An in-place rewrite that restores the
+    old mtime and size (``shutil.copy2`` of a corrected file) is still seen
+    because the kernel sets ctime on every content or metadata change and it
+    cannot be set from user space. The same property means that a ``chmod``,
+    ``chown`` or rename of the file also changes ctime and therefore triggers a
+    reload of an unchanged file: a spurious reload is accepted, a stale read is
+    not. On Windows ctime is the creation time, so there the in-place
+    rewrite with restored mtime and size is not detected.
+    """
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_dev, st.st_mtime_ns, st.st_size, st.st_ctime_ns)
+
+
 class PooledConnection:
     """Wrapper for pooled HDF5 connections with metadata."""
 
-    def __init__(self, file_handle: h5py.File, file_path: str):
+    def __init__(
+        self,
+        file_handle: h5py.File,
+        file_path: str,
+        identity: tuple[int, ...] | None = None,
+    ):
         self.file_handle = file_handle
         self.file_path = file_path
+        # ``_file_identity`` of the path when the handle was opened.
+        self.identity = identity
         self.created_at = time.time()
         self.last_accessed = self.created_at
         self.access_count = 0
@@ -189,6 +219,11 @@ class HDF5ConnectionPool:
         # LRU cache for connections
         self._pool: OrderedDict[str, PooledConnection] = OrderedDict()
         self._pool_lock = threading.RLock()
+        # Active borrows per pooled connection (id -> count) and connections
+        # removed from the pool while borrowed (closed by the last releaser).
+        # Both are guarded by ``_pool_lock``.
+        self._borrowed: dict[int, int] = {}
+        self._retired: dict[int, PooledConnection] = {}
         self._file_locks: dict[str, threading.RLock] = {}
         self._file_locks_lock = threading.RLock()
         # Track last-access time per file lock to prune stale entries (BUG-032)
@@ -207,9 +242,10 @@ class HDF5ConnectionPool:
         self._pressure_adaptation_interval = 30.0  # seconds
 
         # Read-ahead cache for batch operations
-        self._read_cache: dict[str, dict[str, Any]] = {}
+        self._read_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._read_cache_lock = threading.RLock()
         self._read_cache_max_size = 50  # Maximum cached read results per file
+        self._read_cache_max_files = 20  # Maximum files with cached results (LRU)
 
         logger.info(
             f"HDF5ConnectionPool initialized: max_size={max_pool_size}, health_check_interval={health_check_interval}s"
@@ -316,18 +352,34 @@ class HDF5ConnectionPool:
         except Exception as e:
             logger.warning(f"Failed to adapt pool size to memory pressure: {e}")
 
-    def _evict_lru_connections(self, count: int = 1) -> int:
-        """Evict least recently used connections.
+    def _close_if_idle(self, connection: PooledConnection) -> None:
+        """Close ``connection`` now, or when its last borrower releases it.
 
-        The pool is an OrderedDict with move_to_end() on access,
-        so the front is always the LRU entry — O(1) eviction.
+        Must be called with ``_pool_lock`` held.
+        """
+        if self._borrowed.get(id(connection), 0) > 0:
+            self._retired[id(connection)] = connection
+        else:
+            connection.close()
+
+    def _evict_lru_connections(self, count: int = 1) -> int:
+        """Evict up to ``count`` least recently used *idle* connections.
+
+        The pool is an OrderedDict with move_to_end() on access, so iterating
+        from the front visits LRU entries first. Borrowed connections are
+        skipped, so fewer than ``count`` (possibly zero) may be evicted.
 
         Must be called with ``_pool_lock`` held, or will acquire it.
         """
         evicted = 0
         with self._pool_lock:
-            for _ in range(min(count, len(self._pool))):
-                fname, connection = self._pool.popitem(last=False)
+            for fname in list(self._pool):
+                if evicted >= count:
+                    break
+                connection = self._pool[fname]
+                if self._borrowed.get(id(connection), 0) > 0:
+                    continue
+                del self._pool[fname]
                 connection.close()
                 self.stats.record_connection_evicted()
                 logger.debug(f"Evicted LRU connection: {fname}")
@@ -370,7 +422,7 @@ class HDF5ConnectionPool:
             # Remove unhealthy connections
             for fname in unhealthy_connections:
                 if fname in self._pool:
-                    self._pool[fname].close()
+                    self._close_if_idle(self._pool[fname])
                     del self._pool[fname]
                     logger.info(f"Removed unhealthy connection: {fname}")
 
@@ -378,7 +430,7 @@ class HDF5ConnectionPool:
             for fname in aged_connections:
                 if fname in self._pool:
                     connection_age = current_time - self._pool[fname].created_at
-                    self._pool[fname].close()
+                    self._close_if_idle(self._pool[fname])
                     del self._pool[fname]
                     logger.info(
                         f"Removed aged connection: {fname} (age: {connection_age:.1f}s)"
@@ -456,14 +508,21 @@ class HDF5ConnectionPool:
                     connection = self._pool[fname]
                     self._pool.move_to_end(fname)
 
-                    if connection.check_health():
+                    if connection.identity != _file_identity(fname):
+                        # The path now names a different file (e.g. atomic
+                        # replace); the old handle still reads the old data.
+                        logger.info(f"File replaced on disk, reopening: {fname}")
+                        self._close_if_idle(connection)
+                        del self._pool[fname]
+                        connection = None
+                    elif connection.check_health():
                         connection.touch()
                         self.stats.record_connection_reused()
                         logger.debug(f"Reusing healthy connection for {fname}")
                         file_handle_to_yield = connection.file_handle
                     else:
                         logger.info(f"Removing unhealthy connection: {fname}")
-                        connection.close()
+                        self._close_if_idle(connection)
                         del self._pool[fname]
                         self._unhealthy_files.add(fname)
                         connection = None
@@ -472,25 +531,37 @@ class HDF5ConnectionPool:
                     # Need a new connection.
                     self.stats.record_cache_miss()
 
-                    if len(self._pool) >= self.max_pool_size:
-                        self._evict_lru_connections(1)
-
                     try:
-                        logger.debug(f"Creating new connection for {fname}")
-                        fh = h5py.File(fname, mode)
-                        connection = PooledConnection(fh, fname)
-                        self._pool[fname] = connection
-                        self.stats.record_connection_created()
-                        file_handle_to_yield = fh
+                        if (
+                            len(self._pool) >= self.max_pool_size
+                            and self._evict_lru_connections(1) == 0
+                        ):
+                            # Every slot is borrowed: serve an uncached handle
+                            # rather than closing one that is in use.
+                            logger.debug(f"Pool busy; direct connection for {fname}")
+                            file_handle_to_yield = h5py.File(fname, mode)
+                            is_direct_connection = True
+                        else:
+                            logger.debug(f"Creating new connection for {fname}")
+                            # Stat before open: a replace in between is caught
+                            # as a mismatch on the next reuse.
+                            identity = _file_identity(fname)
+                            fh = h5py.File(fname, mode)
+                            connection = PooledConnection(fh, fname, identity)
+                            self._pool[fname] = connection
+                            self.stats.record_connection_created()
+                            file_handle_to_yield = fh
                     except Exception as e:
                         logger.error(f"Failed to open HDF5 file {fname}: {e}")
                         self._unhealthy_files.add(fname)
                         raise
 
-        # --- Phase 3: yield the file handle (no lock held) ---
-        if connection is not None:
-            connection.touch()
+                if connection is not None:
+                    connection.touch()
+                    key = id(connection)
+                    self._borrowed[key] = self._borrowed.get(key, 0) + 1
 
+        # --- Phase 3: yield the file handle (no lock held) ---
         try:
             yield file_handle_to_yield
             # On success, clear the unhealthy flag for direct connections.
@@ -498,16 +569,29 @@ class HDF5ConnectionPool:
                 self._unhealthy_files.discard(fname)
         except Exception:
             # Mark pooled connection as potentially unhealthy on error.
-            if not is_direct_connection:
+            if connection is not None:
                 with self._pool_lock:
-                    if fname in self._pool:
+                    # Retire only the handle this borrower used; a borrower on
+                    # a different/newer handle for the same path is unaffected.
+                    if self._pool.get(fname) is connection:
                         logger.warning(
                             f"Removing connection due to usage error: {fname}"
                         )
-                        self._pool[fname].close()
                         del self._pool[fname]
+                        self._close_if_idle(connection)
             raise
         finally:
+            if connection is not None:
+                with self._pool_lock:
+                    key = id(connection)
+                    remaining = self._borrowed.get(key, 0) - 1
+                    if remaining > 0:
+                        self._borrowed[key] = remaining
+                    else:
+                        self._borrowed.pop(key, None)
+                        retired = self._retired.pop(key, None)
+                        if retired is not None:
+                            retired.close()
             if is_direct_connection and file_handle_to_yield is not None:
                 file_handle_to_yield.close()
 
@@ -528,7 +612,7 @@ class HDF5ConnectionPool:
 
             for fname, connection in self._pool.items():
                 try:
-                    connection.close()
+                    self._close_if_idle(connection)
                 except Exception as e:
                     if not from_destructor:
                         logger.debug(f"Error closing connection {fname}: {e}")
@@ -595,6 +679,25 @@ class HDF5ConnectionPool:
             self._last_health_check = 0  # Force immediate check
             self._perform_health_check()
 
+    def _purge_read_cache_locked(
+        self, fname: str, identity: tuple[int, ...] | None
+    ) -> None:
+        """Drop expired entries everywhere and stale revisions of ``fname``.
+
+        Must be called with ``_read_cache_lock`` held.
+        """
+        now = time.time()
+        for name in list(self._read_cache):
+            bucket = self._read_cache[name]
+            for key in list(bucket):
+                entry = bucket[key]
+                if now - entry["timestamp"] >= CACHE_ENTRY_TIMEOUT or (
+                    name == fname and entry["identity"] != identity
+                ):
+                    del bucket[key]
+            if not bucket:
+                del self._read_cache[name]
+
     def batch_read_datasets(
         self, fname: str, dataset_paths: list[str], use_cache: bool = True
     ) -> dict[str, Any]:
@@ -620,17 +723,30 @@ class HDF5ConnectionPool:
         results = {}
         cache_key = f"batch_{hash(tuple(sorted(dataset_paths)))}"
 
+        # Taken before reading so a replace during the read is seen as a
+        # mismatch (and a re-read) on the next lookup.
+        identity = _file_identity(fname)
+
         # Check read cache first
         if use_cache:
             with self._read_cache_lock:
-                if fname in self._read_cache and cache_key in self._read_cache[fname]:
-                    cached_result = self._read_cache[fname][cache_key]
-                    # Check if cache entry is recent (within 5 minutes)
-                    if time.time() - cached_result["timestamp"] < CACHE_ENTRY_TIMEOUT:
+                bucket = self._read_cache.get(fname)
+                cached_result = bucket.get(cache_key) if bucket else None
+                if bucket is not None and cached_result is not None:
+                    # Hit only if recent (within 5 minutes) and for the same
+                    # file revision; otherwise drop the dead entry now.
+                    if (
+                        time.time() - cached_result["timestamp"] < CACHE_ENTRY_TIMEOUT
+                        and cached_result["identity"] == identity
+                    ):
+                        self._read_cache.move_to_end(fname)
                         logger.debug(
                             f"Using cached batch read for {len(dataset_paths)} datasets from {fname}"
                         )
                         return cached_result["data"]
+                    del bucket[cache_key]
+                    if not bucket:
+                        del self._read_cache[fname]
 
         # Perform batch read
         with self.get_connection(fname, "r") as f:
@@ -656,6 +772,9 @@ class HDF5ConnectionPool:
         # Cache the results
         if use_cache:
             with self._read_cache_lock:
+                # Expired entries of *any* file and entries of a replaced
+                # revision of this file are dead weight: drop them now.
+                self._purge_read_cache_locked(fname, identity)
                 if fname not in self._read_cache:
                     self._read_cache[fname] = {}
 
@@ -671,7 +790,12 @@ class HDF5ConnectionPool:
                 self._read_cache[fname][cache_key] = {
                     "data": results,
                     "timestamp": time.time(),
+                    "identity": identity,
                 }
+                # Bound total retention: evict least recently used files.
+                self._read_cache.move_to_end(fname)
+                while len(self._read_cache) > self._read_cache_max_files:
+                    self._read_cache.popitem(last=False)
 
         read_time = time.time() - start_time
         logger.debug(

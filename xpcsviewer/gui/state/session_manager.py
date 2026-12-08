@@ -44,10 +44,12 @@ class AnalysisParameters:
     saxs2d_colormap: str = "viridis"
     saxs2d_auto_level: bool = True
     saxs2d_log_scale: bool = False
+    saxs2d_type: str = ""  # cb_saxs2D_type text ("log" / "linear")
 
     # Tab 1: SAXS 1D
     saxs1d_log_x: bool = False
     saxs1d_log_y: bool = True
+    saxs1d_type: str = ""  # cb_saxs_type text ("I - q", ...)
 
     # Tab 2: Stability
     stability_metric: str = "mean"
@@ -64,7 +66,11 @@ class AnalysisParameters:
     diffusion_model: str = "free"
 
     # Tab 6: Two-time
-    twotime_selected_q: int = 0
+    twotime_selected_q: int = 0  # POSITION in the combo; legacy fallback only
+    # Identity of the selected bin: the file it belongs to (absolute path) and its
+    # absolute processed-bin ID. Absent in older session files (-1 / empty).
+    twotime_source_file: str = ""
+    twotime_selected_bin: int = -1
     twotime_colormap: str = "viridis"
     twotime_symmetric: bool = True
     twotime_g2_style: str = "semilogx"
@@ -92,6 +98,10 @@ class SessionState:
 
     # Analysis state
     analysis_params: AnalysisParameters = field(default_factory=AnalysisParameters)
+    # Names of the analysis fields the loaded file actually held (None: all of
+    # them, as for a state collected in-process). A restore must not apply the
+    # defaults of fields an older session file never saved.
+    saved_params: frozenset[str] | None = field(default=None, compare=False)
 
 
 def get_session_path() -> Path:
@@ -219,6 +229,8 @@ class SessionManager:
                 saxs2d_colormap=params_data.get("saxs2d_colormap", "viridis"),
                 saxs2d_auto_level=params_data.get("saxs2d_auto_level", True),
                 saxs2d_log_scale=params_data.get("saxs2d_log_scale", False),
+                saxs2d_type=params_data.get("saxs2d_type", ""),
+                saxs1d_type=params_data.get("saxs1d_type", ""),
                 saxs1d_log_x=params_data.get("saxs1d_log_x", False),
                 saxs1d_log_y=params_data.get("saxs1d_log_y", True),
                 stability_metric=params_data.get("stability_metric", "mean"),
@@ -228,6 +240,19 @@ class SessionManager:
                 g2_show_fit=params_data.get("g2_show_fit", True),
                 diffusion_model=params_data.get("diffusion_model", "free"),
                 twotime_selected_q=params_data.get("twotime_selected_q", 0),
+                twotime_source_file=(
+                    source
+                    if isinstance(source := params_data.get("twotime_source_file"), str)
+                    else ""
+                ),
+                twotime_selected_bin=(
+                    bin_id
+                    if isinstance(
+                        bin_id := params_data.get("twotime_selected_bin"), int
+                    )
+                    and not isinstance(bin_id, bool)
+                    else -1
+                ),
                 twotime_colormap=params_data.get("twotime_colormap", "viridis"),
                 twotime_symmetric=params_data.get("twotime_symmetric", True),
                 twotime_g2_style=params_data.get("twotime_g2_style", "semilogx"),
@@ -243,6 +268,7 @@ class SessionManager:
                 active_tab = 0
 
             session = SessionState(
+                saved_params=frozenset(params_data) & frozenset(asdict(params)),
                 version=version,
                 timestamp=data.get("timestamp", ""),
                 data_path=data.get("data_path"),

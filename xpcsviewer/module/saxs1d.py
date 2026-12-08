@@ -16,6 +16,12 @@ import numpy as np
 import pyqtgraph as pg
 
 from xpcsviewer.backends._conversions import ensure_numpy
+from xpcsviewer.fileIO.qmap_utils import (
+    SaxsNormalizationRefused,
+    axis_mismatch,
+    convert_q,
+    convert_q_range,
+)
 from xpcsviewer.utils.logging_config import get_logger
 
 from ..plothandler.plot_constants import get_color_marker
@@ -289,7 +295,8 @@ def pg_plot(
         plot_offset: Vertical offset exponent applied per file for
             visual separation. 0 means no offset.
         title: Plot title string, or None for no title.
-        rows: List of file indices to highlight at full opacity.
+        rows: Positions in ``xf_list`` (not target rows) to highlight at
+            full opacity; positions outside the list are ignored.
             Remaining files are drawn at alpha 0.35.
         qmax: Upper bound of the q-range to display (1/A).
         qmin: Lower bound of the q-range to display (1/A).
@@ -337,11 +344,15 @@ def pg_plot(
 
     # Vectorized alpha computation with early termination
     num_files = len(xf_list)
-    if rows:
-        alpha = np.full(num_files, 0.35, dtype=np.float32)
-        alpha[rows] = 1.0
-    else:
-        alpha = np.ones(num_files, dtype=np.float32)
+    # ``rows`` are positions in ``xf_list``; one outside it highlights nothing
+    # (and with nothing left to highlight, no file is dimmed)
+    highlight = [r for r in (rows or ()) if 0 <= r < num_files]
+    if len(highlight) != len(rows or ()):
+        logger.warning(f"pg_plot: ignoring highlight rows outside {num_files} files")
+    alpha = np.ones(num_files, dtype=np.float32)
+    if highlight:
+        alpha[:] = 0.35
+        alpha[highlight] = 1.0
 
     # Optimize background handling
     if not subtract_background:
@@ -356,19 +367,53 @@ def pg_plot(
 
     plot_id = 0
     xlabel, ylabel = None, None
+    # One axis for every curve: the (name, unit) of the first plotted file. The
+    # q range, the plotted q and the q^2 / q^4 weighting are all in that unit.
+    display = None
+    left_out: dict[str, str] = {}  # label -> why, returned for the GUI to report
 
     # Batch data extraction for parallel processing potential
     plot_data = []
     for n, fi in enumerate(xf_list):
         try:
+            axis = fi._static_axis() if hasattr(fi, "_static_axis") else None
+            scale, q_range = 1.0, (qmin, qmax)
+            if display is not None and axis is not None:
+                # the one axis rule: same NAME and a convertible unit
+                why = axis_mismatch(axis, display)
+                if why is not None:
+                    logger.warning(
+                        f"SAXS 1D: skipping {fi.label}: {why}; the plot is on "
+                        f"{display[0]} in {display[1]} (the first plotted file)"
+                    )
+                    left_out[fi.label] = why
+                    continue
+                if axis[1] != display[1]:
+                    scale = float(convert_q(1.0, axis[1], display[1]))
+                    q_range = convert_q_range(q_range, display[1], axis[1])
+            if display is None:
+                # the FIRST selected file owns the axis, whether or not it has a
+                # bin in range: the Q boxes are typed in its unit
+                display = axis
             q, Iq, xlabel, ylabel = fi.get_saxs1d_data(
                 bkg_xf=bkg_file,
                 bkg_weight=weight,
-                qrange=(qmin, qmax),
+                qrange=q_range,
                 sampling=sampling,
                 norm_method=norm_method,
                 use_absolute_crosssection=absolute_crosssection,
             )
+            if np.size(q) == 0:
+                # nothing of this file lies in the range: leave it out of the plot
+                # and say so
+                unit = (display or axis or ("", ""))[1]
+                left_out[fi.label] = f"no Q bin in [{qmin:g}, {qmax:g}] {unit}".rstrip()
+                logger.warning(f"SAXS 1D: skipping {fi.label}: {left_out[fi.label]}")
+                continue
+            if scale != 1.0:
+                # q is stored in the file's unit; Iq*q^k was weighted with it too
+                q = q * scale
+                Iq = Iq * scale ** {"q2": 2, "q4": 4}.get(norm_method, 0)
 
             # Vectorized intensity offset application
             if plot_offset > 0:
@@ -378,6 +423,11 @@ def pg_plot(
 
             plot_data.append((q, Iq, fi, n))
 
+        except SaxsNormalizationRefused as e:
+            # shown on the status bar through ``left_out``, not only logged
+            left_out[fi.label] = str(e)
+            logger.warning(f"SAXS 1D: skipping {fi.label}: {left_out[fi.label]}")
+            continue
         except Exception as e:
             logger.warning(f"Failed to extract data for file {fi.label}: {e}")
             continue
@@ -416,13 +466,16 @@ def pg_plot(
             else "Intensity (photon/pixel/frame)"
         )
 
-    # Set labels efficiently
+    # Set labels efficiently; the axis is the first plotted file's, never the last's
+    if display is not None:
+        xlabel = f"{display[0]} ({display[1]})"
     if xlabel:
         plot_item.setLabel("bottom", xlabel)
     if ylabel:
         plot_item.setLabel("left", ylabel)
 
     plot_item.showGrid(x=True, y=True, alpha=0.3)
+    return left_out
 
 
 def vectorized_q_binning(q_values, intensities, q_min, q_max, num_bins):

@@ -1,6 +1,9 @@
 # Standard library imports
+import hashlib
 import logging
+import threading
 import warnings
+import weakref
 
 # Third-party imports
 import numpy as np
@@ -9,7 +12,7 @@ from xpcsviewer.utils.logging_config import get_logger
 
 # Local imports
 from .aps_8idi import key as key_map
-from .hdf_reader import _connection_pool
+from .hdf_reader import _connection_pool, _file_identity
 
 logger = get_logger(__name__)
 
@@ -73,24 +76,287 @@ def _decode_unit(raw: bytes) -> str:
     return _normalize_unit(decoded)
 
 
+# Reciprocal-length units a Q value can be converted between, as "how many of
+# this unit make one inverse Angstrom". 1 nm = 10 A, so 1 A^-1 = 1 / (0.1 nm)
+# = 10 nm^-1: a Q of 0.1 A^-1 is 1.0 nm^-1.
+_Q_UNITS_PER_INVERSE_ANGSTROM: dict[str, float] = {Q_UNIT_DISPLAY: 1.0, "nm⁻¹": 10.0}
+
+
+def convert_q(values, from_unit: str, to_unit: str):
+    """``values`` (a Q-like number or array) expressed in ``to_unit``.
+
+    Two spellings of the same unit are returned unchanged (as float), so a unit
+    that is not a reciprocal length (``px``, ``deg``, ...) converts only to
+    itself. Raises ``ValueError`` when the units differ and are not both
+    reciprocal lengths (Angstrom^-1 / nm^-1): there is no conversion between,
+    say, detector pixels and a scattering vector.
+    """
+    src, dst = _normalize_unit(str(from_unit)), _normalize_unit(str(to_unit))
+    arr = np.asarray(values, dtype=np.float64)
+    if src == dst:
+        return arr
+    a = _Q_UNITS_PER_INVERSE_ANGSTROM.get(src)
+    b = _Q_UNITS_PER_INVERSE_ANGSTROM.get(dst)
+    if a is None or b is None:
+        raise ValueError(
+            f"cannot convert {from_unit!r} to {to_unit!r}: not both reciprocal lengths"
+        )
+    return arr * b / a
+
+
+class SaxsNormalizationRefused(ValueError):
+    """A SAXS normalisation not defined on the file's axis (I*q^2 off a radial ``q``)."""
+
+
+def map_axis(qmap, index: int = 0) -> tuple[str, str]:
+    """``(name, unit)`` of axis ``index`` of the file's Q map.
+
+    The file stores ONE ``map_names`` / ``map_units`` pair; it describes both
+    the static (SAXS) and the dynamic (G2, two-time) partition, so the static
+    and the dynamic axis of a file share a name and a unit. Falls back to ``q`` /
+    inverse Angstrom, axis 1 to ``phi`` / degree, only when the map carries none.
+    """
+    names = getattr(qmap, "map_names", None)
+    units = getattr(qmap, "map_units", None)
+    if not isinstance(names, (list, tuple, np.ndarray)):
+        names = None  # anything else carries no axis names
+    if not isinstance(units, (list, tuple, np.ndarray)):
+        units = None
+    default = (("q", Q_UNIT_DISPLAY), ("phi", "degree"))[min(index, 1)]
+    name = str(names[index]) if names is not None and len(names) > index else default[0]
+    unit = str(units[index]) if units is not None and len(units) > index else default[1]
+    return name, unit
+
+
+def normalize_unit(unit) -> str:
+    """Canonical spelling of a unit string (``1/A`` -> ``Å⁻¹``, ``1/nm`` -> ``nm⁻¹``)."""
+    return _normalize_unit(str(unit))
+
+
+def axis_mismatch(axis, shared) -> str | None:
+    """Why a file on ``axis`` cannot share the plot axis ``shared``; None if it can.
+
+    Both are ``(name, unit)``. THE one compatibility rule of every shared-axis
+    consumer (G2 panels, SAXS-1D overlays, the G2 fit ranges): the axis NAME
+    must be equal (``x`` and ``y`` in the same unit are different coordinates)
+    and the units must be equal or both reciprocal lengths (``convert_q``).
+    """
+    if axis[0] != shared[0]:
+        return f"its axis is {axis[0]!r}, not {shared[0]!r}"
+    try:
+        convert_q(1.0, axis[1], shared[1])
+    except ValueError:
+        return f"its unit {axis[1]!r} cannot be converted to {shared[1]!r}"
+    return None
+
+
+# Converting an inclusive bound between units leaves float64 roundoff (0.28 * 10
+# is 2.8000000000000003), which would drop a bin stored exactly at the bound.
+_Q_RANGE_RTOL = 1e-12
+
+
+def convert_q_range(q_range, from_unit: str, to_unit: str):
+    """``(lo, hi)`` of an INCLUSIVE Q range in ``to_unit``; ``None`` stays ``None``.
+
+    The ONE range conversion. A range already in ``to_unit`` is returned as given;
+    a converted one is widened by ``_Q_RANGE_RTOL`` (relative) per side so a bin
+    stored at the bound in the other unit is still inside. Raises ``ValueError``
+    when the units are not both reciprocal lengths.
+    """
+    if q_range is None or _normalize_unit(str(from_unit)) == _normalize_unit(
+        str(to_unit)
+    ):
+        return q_range
+    lo, hi = (float(v) for v in convert_q(q_range, from_unit, to_unit))
+    return (lo - abs(lo) * _Q_RANGE_RTOL, hi + abs(hi) * _Q_RANGE_RTOL)
+
+
+# Angle units a second (azimuth) axis is stored in, as "degrees per unit". The
+# spellings are the ones files and docs use (docs/explanation/xpcs_data_formats.rst:
+# "radians or degrees"; ``map_units`` ``deg`` / ``degree`` / ``rad``).
+_ANGLE_UNITS_IN_DEGREES: dict[str, float] = {
+    "deg": 1.0,
+    "degs": 1.0,
+    "degree": 1.0,
+    "degrees": 1.0,
+    "°": 1.0,
+    "rad": 180.0 / np.pi,
+    "rads": 180.0 / np.pi,
+    "radian": 180.0 / np.pi,
+    "radians": 180.0 / np.pi,
+}
+
+#: Two azimuths closer than this (degrees, shortest way round the circle) are
+#: the same bin coordinate: above float32 storage noise at 360 deg (~3e-5), far
+#: below any real sector spacing.
+ANGLE_TOLERANCE_DEG = 1e-3
+
+
+def is_angle_unit(unit) -> bool:
+    """True when ``unit`` is a spelling of degrees or radians."""
+    return str(unit).strip().lower() in _ANGLE_UNITS_IN_DEGREES
+
+
+def to_degrees(values, unit):
+    """``values`` of an angle axis in ``unit`` as degrees (float array).
+
+    Raises ``ValueError`` for a unit that is not degrees or radians.
+    """
+    scale = _ANGLE_UNITS_IN_DEGREES.get(str(unit).strip().lower())
+    if scale is None:
+        raise ValueError(f"{unit!r} is not an angle unit (degrees or radians)")
+    return np.asarray(values, dtype=np.float64) * scale
+
+
+def angular_difference(a_deg, b_deg):
+    """Shortest way round the circle between angles in degrees, in [0, 180]."""
+    diff = np.asarray(a_deg, dtype=np.float64) - np.asarray(b_deg, dtype=np.float64)
+    return np.abs((diff + 180.0) % 360.0 - 180.0)
+
+
+def same_bin_coordinate(a, a_axis, b, b_axis):
+    """Whether second-axis value(s) ``a`` and ``b`` are the same bin coordinate.
+
+    THE one second-axis comparison (G2 panels, anything that pairs bins of two
+    files). ``a_axis`` / ``b_axis`` are ``(name, unit)``. Different axis names are
+    never the same coordinate. An ANGLE axis (unit degrees or radians) is
+    periodic and compared in degrees by the shortest way round the circle
+    (``ANGLE_TOLERANCE_DEG``), so -15 deg == 345 deg and 0.17453 rad == 10 deg.
+    Any other axis is compared linearly in a common reciprocal-length unit
+    (relative 1e-6, absolute 1e-9) and units that cannot be converted never match.
+    """
+    (a_name, a_unit), (b_name, b_unit) = a_axis, b_axis
+    if a_name != b_name:
+        return np.zeros(np.broadcast(a, b).shape, dtype=bool)
+    if is_angle_unit(a_unit) and is_angle_unit(b_unit):
+        return (
+            angular_difference(to_degrees(a, a_unit), to_degrees(b, b_unit))
+            <= ANGLE_TOLERANCE_DEG
+        )
+    try:
+        other = convert_q(b, b_unit, a_unit)
+    except ValueError:
+        return np.zeros(np.broadcast(a, b).shape, dtype=bool)
+    return np.isclose(a, other, rtol=1e-6, atol=1e-9)
+
+
+def q_axis_label(name: str, unit: str, *, mathtext: bool = False) -> str:
+    """Axis / colour-bar label ``name (unit)`` of a Q-like coordinate.
+
+    The one display helper for a file's coordinate: it states the file's OWN
+    axis name and unit. ``mathtext`` renders the inverse units for matplotlib.
+    """
+    unit = _normalize_unit(str(unit))
+    if mathtext:
+        unit = {Q_UNIT_DISPLAY: r"$\AA^{-1}$", "nm⁻¹": r"$\mathrm{nm}^{-1}$"}.get(
+            unit, unit
+        )
+    return f"{name} ({unit})"
+
+
 # Detector and beam constants
 DEFAULT_DETECTOR_SIZE = 1024
 DEFAULT_BEAM_CENTER = DEFAULT_DETECTOR_SIZE // 2  # 512
 
 
+# Every dataset QMap.load_dataset reads from the file.
+_QMAP_FILE_KEYS = (
+    "mask",
+    "dqmap",
+    "sqmap",
+    "dqlist",
+    "sqlist",
+    "dplist",
+    "splist",
+    "bcx",
+    "bcy",
+    "X_energy",
+    "static_index_mapping",
+    "dynamic_index_mapping",
+    "pixel_size",
+    "det_dist",
+    "dynamic_num_pts",
+    "static_num_pts",
+    "map_names",
+    "map_units",
+)
+# Scalar calibration fields a file may store as a one-element array.
+_SCALAR_CALIBRATION = ("bcx", "bcy", "pixel_size", "det_dist", "X_energy")
+# Detector-sized datasets: too large to read just to build a key. Their shape and
+# dtype are keyed; their content is covered by the stored partition hash.
+_QMAP_BULK_KEYS = frozenset({"mask", "dqmap", "sqmap"})
+
+
+def _calibration_digest(fname) -> str | None:
+    """Digest of every small per-file input a QMap loads (None if unreadable).
+
+    Covers X-ray energy, detector distance, beam centre, pixel size, the
+    partition value lists, index mappings, point counts, map names and units,
+    plus shape and dtype of the detector-sized datasets. Missing datasets are
+    part of the digest (the QMap substitutes defaults for them).
+    """
+    digest = hashlib.blake2b(digest_size=16)
+    try:
+        with _connection_pool.get_connection(fname, "r") as f:
+            for name in sorted(_QMAP_FILE_KEYS):
+                ds = f.get(key_map["nexus"][name])
+                if ds is None:
+                    digest.update(f"{name}:missing;".encode())
+                elif name in _QMAP_BULK_KEYS:
+                    digest.update(f"{name}:{ds.shape}:{ds.dtype.str};".encode())
+                else:
+                    value = np.asarray(ds[()]).tolist()  # repr of floats round-trips
+                    digest.update(f"{name}:{ds.dtype.str}:{value!r};".encode())
+    except MemoryError:
+        raise  # says nothing about the file
+    except Exception as e:
+        logger.warning(f"Could not read QMap calibration from {fname}: {e}")
+        return None
+    return digest.hexdigest()
+
+
 class QMapManager:
+    """Share one QMap between files that agree on everything the map holds.
+
+    The sharing key is the stored partition hash plus a digest of every
+    per-file calibration input (see ``_calibration_digest``), so files that
+    merely copy a partition hash but differ in energy, distance, beam centre or
+    pixel size never share q/phi arrays. Files without a stored hash, or whose
+    calibration cannot be read, are keyed by path *and* file revision (no
+    sharing). Values are weak: a map lives only while some XpcsFile owns it, so
+    removing files releases their detector-sized arrays.
+    """
+
     def __init__(self):
-        self.db = {}
+        self.db: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
+        self._lock = threading.Lock()
 
     def get_qmap(self, fname):
+        identity = _file_identity(fname)  # before the read
         hash_value = get_hash(fname)  # Compute hash
-        if hash_value not in self.db:
-            qmap = QMap(fname=fname)
-            self.db[hash_value] = qmap
-        return self.db[hash_value]
+        digest = None
+        if not (isinstance(hash_value, str) and hash_value == fname):
+            digest = _calibration_digest(fname)
+        if digest is None:  # hash-less or unreadable: no sharing across files
+            key: object = (fname, identity)
+        else:
+            key = (hash_value, digest)
+        with self._lock:
+            qmap = self.db.get(key)
+        if qmap is None:
+            qmap = QMap(fname=fname)  # I/O outside the lock
+            if _file_identity(fname) != identity:
+                return qmap  # replaced while loading: usable once, never shared
+            with self._lock:
+                qmap = self.db.setdefault(key, qmap)
+        return qmap
 
 
 class QMap:
+    #: True when the map is a substituted placeholder (the file's own map was
+    #: missing or could not be loaded), so its q / phi values are not the file's.
+    is_default = False
+
     def __init__(self, fname=None, root_key="/xpcs/qmap"):
         self.root_key = root_key
         self.fname = fname
@@ -131,28 +397,7 @@ class QMap:
                     return self._create_default_qmap()
 
                 # Batch read all required keys in one file operation
-                keys_to_load = [
-                    "mask",
-                    "dqmap",
-                    "sqmap",
-                    "dqlist",
-                    "sqlist",
-                    "dplist",
-                    "splist",
-                    "bcx",
-                    "bcy",
-                    "X_energy",
-                    "static_index_mapping",
-                    "dynamic_index_mapping",
-                    "pixel_size",
-                    "det_dist",
-                    "dynamic_num_pts",
-                    "static_num_pts",
-                    "map_names",
-                    "map_units",
-                ]
-
-                for key in keys_to_load:
+                for key in _QMAP_FILE_KEYS:
                     try:
                         path = key_map["nexus"][key]
                         if path in f:
@@ -169,6 +414,14 @@ class QMap:
                             f"Error reading qmap key '{key}' from {self.fname}: {e}"
                         )
                         info[key] = self._get_default_value(key)
+
+            # A scalar stored as a one-element array (any rank) is that scalar; a
+            # longer array raises here and is reported by the fallback below. The
+            # NumPy scalar (not .item()'s Python float) keeps the dtype semantics
+            # of a file that stores the same value as a scalar.
+            for key in _SCALAR_CALIBRATION:
+                if key in info and np.ndim(info[key]) > 0:
+                    info[key] = np.asarray(info[key]).reshape(())[()]
 
             # Post-process data after reading all at once
             # Handle division by zero for X_energy
@@ -210,7 +463,11 @@ class QMap:
         except MemoryError:
             raise
         except Exception as e:
-            logger.error(f"Failed to load qmap from {self.fname}: {e}")
+            logger.error(
+                f"Failed to load qmap from {self.fname}: {e!r}; substituting a "
+                "DEFAULT calibration and partition: its q / phi values are NOT "
+                "this file's (QMap.is_default)"
+            )
             return self._create_default_qmap()
 
     def _normalize_num_pts(self, num_pts, corresponding_list):
@@ -278,7 +535,11 @@ class QMap:
 
     def _create_default_qmap(self):
         """Create a minimal default qmap when file doesn't have qmap data."""
-        logger.info(f"Creating default qmap for {self.fname}")
+        logger.warning(
+            f"Using a DEFAULT qmap for {self.fname}: its calibration and q / phi "
+            "values are placeholders, not this file's"
+        )
+        self.is_default = True
 
         info = {}
         for key in [
@@ -349,7 +610,11 @@ class QMap:
         self.map_names = ["q", "phi"]
         self.map_units = [Q_UNIT_DISPLAY, "degree"]
         self.is_loaded = False
-        logger.warning(f"Created minimal fallback qmap for {self.fname}")
+        self.is_default = True
+        logger.error(
+            f"Created a minimal FALLBACK qmap for {self.fname}: a 10x10 detector "
+            "with placeholder calibration; its q / phi values are NOT this file's"
+        )
 
     def reshape_phi_analysis(self, compressed_data_raw, label="data", mode="saxs_1d"):
         """
@@ -402,24 +667,22 @@ class QMap:
         shape = (num_samples, len(self.sqlist), len(self.splist))
         compressed_data = compressed_data_raw.reshape(num_samples, -1)
 
-        if shape[2] == 1:
-            labels = [label]
-            avg = compressed_data.reshape(shape[0], -1)
-        else:
-            full_data = np.full((shape[0], shape[1] * shape[2]), fill_value=np.nan)
-            for i in range(num_samples):
-                full_data[i, self.static_index_mapping] = compressed_data[i]
-            full_data = full_data.reshape(shape)
+        # Always expand through static_index_mapping (also for a single azimuth
+        # bin) so empty static bins stay NaN and the result aligns with sqlist.
+        full_data = np.full((shape[0], shape[1] * shape[2]), fill_value=np.nan)
+        for i in range(num_samples):
+            full_data[i, self.static_index_mapping] = compressed_data[i]
+        full_data = full_data.reshape(shape)
 
-            # Handle empty slice warning by avoiding the problematic call when data is all NaN
-            with warnings.catch_warnings():
-                warnings.filterwarnings(
-                    "ignore", category=RuntimeWarning, message=".*Mean of empty slice.*"
-                )
-                warnings.filterwarnings("ignore", message="Mean of empty slice")
-                # Also use numpy error state suppression as backup
-                with np.errstate(all="ignore"):
-                    avg = np.nanmean(full_data, axis=2)
+        # Handle empty slice warning by avoiding the problematic call when data is all NaN
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore", category=RuntimeWarning, message=".*Mean of empty slice.*"
+            )
+            warnings.filterwarnings("ignore", message="Mean of empty slice")
+            # Also use numpy error state suppression as backup
+            with np.errstate(all="ignore"):
+                avg = np.nanmean(full_data, axis=2)
 
         if mode == "saxs_1d":
             if num_samples != 1:
@@ -587,10 +850,9 @@ class QMap:
         if qrange_key in self._qbin_cache:
             return self._qbin_cache[qrange_key]
 
-        if self.map_names[0] != "q":
-            logger.info("qrange is only supported for qmaps with 0-axis as q")
-            qrange = None
-
+        # ``qrange`` is read on the map's FIRST axis whatever it is called (q, qx,
+        # x ...) and in that axis' own unit; callers convert it first
+        # (``q_range_in_file_unit``). Never widened to "all bins" for a non-q axis.
         # Optimize qlist computation using broadcasting
         qlist = np.broadcast_to(
             self.dqlist[:, np.newaxis], (len(self.dqlist), self.dynamic_num_pts[1])
@@ -604,9 +866,10 @@ class QMap:
 
         qselected_flat = qselected.flatten()
 
-        # Handle edge case where no q-bins are selected
+        # A range that matches no bin selects nothing (callers handle empty);
+        # only qrange=None means "all bins".
         if not np.any(qselected_flat):
-            qselected_flat = np.ones_like(qlist, dtype=bool).flatten()
+            logger.warning(f"qrange {qrange} matches no q-bin")
 
         # Vectorized approach to finding valid q-bins
         # Use boolean indexing instead of loops
@@ -619,8 +882,9 @@ class QMap:
         valid_mask = qselected_flat[index_nature]
         qbin_valid = index_compressed[valid_mask]
 
-        # Get corresponding q-values efficiently
-        qvalues = qlist.flatten()[qselected_flat]
+        # q-values for exactly the occupied bins in qbin_valid (same mapping and
+        # mask), so qvalues[i] labels curve qbin_valid[i] even for sparse maps.
+        qvalues = qlist.flatten()[index_nature[valid_mask]]
 
         if not zero_based:
             qbin_valid = qbin_valid + 1
@@ -695,7 +959,7 @@ class QMap:
         # Use memory-efficient data types where precision allows
         qmap = {
             "phi": phi_deg,  # Keep as float64 for precision
-            "alpha": alpha.astype(np.float32),
+            "alpha": np.rad2deg(alpha).astype(np.float32),  # displayed in degrees
             "q": qr,  # Keep as float64 for precision
             "qx": qx.astype(np.float32),
             "qy": qy.astype(np.float32),
