@@ -3,7 +3,11 @@ import json
 import os
 import shutil
 from collections import OrderedDict
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 # Third-party imports
@@ -29,7 +33,8 @@ from .backends._conversions import ensure_numpy
 # Import async components
 from .constants import MIN_AVERAGING_FILES
 from .fileIO.g2_regroup import G2RegroupResult
-from .fileIO.qmap_utils import Q_UNIT_DISPLAY
+from .fileIO.hdf_reader import _file_identity
+from .fileIO.qmap_utils import Q_UNIT_DISPLAY, map_axis, q_axis_label
 from .gui.g2_regroup_dialog import G2RegroupDialog, G2RegroupExportWorker
 from .gui.layout_helpers import apply_all_layout_improvements
 from .gui.shortcuts.shortcut_manager import ShortcutManager
@@ -59,14 +64,213 @@ from .threading.async_kernel import AsyncDataPreloader, AsyncViewerKernel
 from .threading.progress_manager import ProgressManager
 from .utils import get_logger, log_system_info, sanitize_path, setup_exception_logging
 from .utils.log_utils import RateLimitedLogger
-from .viewer_kernel import ViewerKernel
+from .utils.qmap_notice import PLACEHOLDER_QMAP_WARNING, has_placeholder_qmap
+from .viewer_kernel import (
+    ViewerKernel,
+    _diffusion_axis_problem,
+    _diffusion_fit,
+    _in_diffusion_unit,
+)
 from .viewer_ui import Ui_mainWindow as Ui
+
+if TYPE_CHECKING:  # the fitting package is imported lazily (JAX start-up cost)
+    from .fitting.bayesian_assembly import BayesianBundle
 
 # Initialize centralized logging and get logger
 logger = get_logger(__name__)
 
 # Cap on remembered per-file twotime qbin selections (LRU-evicted).
 _TWOTIME_QBIN_MEMORY_MAX = 256
+
+
+def _remember_twotime_qbin(memory, fname, index):
+    memory[fname] = index
+    memory.move_to_end(fname)
+    if len(memory) > _TWOTIME_QBIN_MEMORY_MAX:
+        memory.popitem(last=False)
+
+
+def _resolve_twotime_selection(xf, ordinal, remembered_bins):
+    """Resolve a remembered two-time bin ordinal against the loaded revision.
+
+    The ordinal is a position in ``xf.c2_processed_bins``, so it only means
+    something for the revision it was chosen on. ``remembered_bins`` is that
+    revision's processed-bin tuple (None when unknown). Returns
+    ``(ordinal, bins)``: the bin ID the ordinal named is followed into the
+    loaded revision; if it is gone, or the ordinal is out of range, the first
+    bin is used. ``ordinal`` is None when the file has no processed bins at
+    all; ``bins`` is None when ``xf`` does not expose them (nothing to check).
+    """
+    processed = getattr(xf, "c2_processed_bins", None)
+    if processed is None:
+        return ordinal, None
+    bins = tuple(np.ravel(processed).tolist())
+    if not bins:
+        return None, bins
+    if remembered_bins is not None and remembered_bins != bins:
+        ident = (
+            remembered_bins[ordinal] if 0 <= ordinal < len(remembered_bins) else None
+        )
+        ordinal = bins.index(ident) if ident in bins else 0
+    elif not 0 <= ordinal < len(bins):
+        ordinal = 0
+    return ordinal, bins
+
+
+# --- Session persistence: ONE table of (AnalysisParameters field, widget
+# attribute, getter, setter, sync). _collect_session_state reads every row and
+# _restore_session writes every row, so the two cannot drift. Fields without a
+# widget in the window (intensity_t_normalize, g2_q_index, diffusion_model,
+# twotime_symmetric, qmap_show_rings) and the legacy saxs2d_log_scale /
+# saxs1d_log_* flags (never read from a widget; superseded by saxs2d_type /
+# saxs1d_type) are not in the table and keep their dataclass defaults.
+# One name per entry of the stability plot-type combo (4 entries); the first three
+# are the names older session files hold, the fourth keeps the last entry lossless.
+_STAB_METRICS = ("mean", "sigma", "contrast", "log-log")
+
+
+def _get_text(widget):
+    return widget.currentText()
+
+
+def _set_text(_viewer, widget, value):
+    index = widget.findText(str(value))
+    if index >= 0:
+        widget.setCurrentIndex(index)
+
+
+def _get_checked(widget):
+    return widget.isChecked()
+
+
+def _set_checked(_viewer, widget, value):
+    widget.setChecked(bool(value))
+
+
+def _get_stability_metric(widget):
+    index = widget.currentIndex()
+    return _STAB_METRICS[index] if 0 <= index < len(_STAB_METRICS) else "mean"
+
+
+def _set_stability_metric(_viewer, widget, value):
+    if value in _STAB_METRICS:
+        widget.setCurrentIndex(_STAB_METRICS.index(value))
+
+
+def _get_index(widget):
+    return widget.currentIndex()
+
+
+def _report_vanished_twotime_bin(viewer, kind, gone, fname, shown):
+    """Status-bar notice that a remembered two-time bin left the file (the first
+    bin is shown instead): never a silent substitution."""
+    bar = getattr(viewer, "statusbar", None)
+    if bar is not None:
+        bar.showMessage(
+            f"{kind} two-time bin {gone} is no longer in {fname}; showing bin {shown}",
+            10000,
+        )
+
+
+def _restore_twotime_bin(viewer, widget, source, bin_id):
+    """Select the saved two-time bin by its absolute processed-bin ID in the file
+    it was chosen on (a position would name another bin once the file is
+    reprocessed in a different bin order). A bin that is gone selects the first."""
+    vk = viewer.vk
+    if vk is None:
+        return
+    source = os.path.abspath(source)
+    # The restored identity is state of its own: a save made before the tab ever
+    # drew (the combo is still empty) writes it back unchanged.
+    viewer._twotime_restored_identity = (source, bin_id)
+    row = next(
+        (
+            r
+            for r in range(len(vk.target))
+            if os.path.abspath(os.path.join(vk.path, str(vk.target[r]))) == source
+        ),
+        None,
+    )
+    xf_list = [] if row is None else vk.get_xf_list([row], filter_atype="Twotime")
+    if not xf_list:
+        return  # that file is not in this workspace: nothing to follow
+    xf = xf_list[0]
+    bins = tuple(np.ravel(getattr(xf, "c2_processed_bins", [])).tolist())
+    if bin_id not in bins:
+        logger.warning("saved two-time bin %s is not in %s: first bin", bin_id, source)
+        if bins:  # the user is told once; the choice (first bin) is unchanged
+            _report_vanished_twotime_bin(
+                viewer, "saved", bin_id, os.path.basename(source), bins[0]
+            )
+    ordinal = bins.index(bin_id) if bin_id in bins else 0
+    if bins and bin_id not in bins:  # what is shown is the first bin: so is the key
+        viewer._twotime_restored_identity = (source, int(bins[0]))
+    viewer._twotime_restored_position = ordinal
+    # the ordinal is recorded together with the bins it is a position in
+    _remember_twotime_qbin(viewer._twotime_qbin_memory, xf.fname, ordinal)
+    _remember_twotime_qbin(viewer._twotime_qbin_bins, xf.fname, bins)
+    if viewer._current_twotime_fname() == xf.fname and ordinal < widget.count():
+        widget.setCurrentIndex(ordinal)
+
+
+def _set_twotime_q(viewer, widget, value):
+    """Restore the two-time Q bin. A session that saved the bin's identity
+    (``viewer._session_twotime_bin``: file path and absolute bin ID) restores it
+    by ID; an older session only holds a position, which is remembered for the
+    current two-time file (plot_twotime resolves it against the loaded revision)
+    and shown if the combo already lists that many bins."""
+    identity = getattr(viewer, "_session_twotime_bin", None)
+    if identity is not None:
+        _restore_twotime_bin(viewer, widget, *identity)
+        return
+    if not isinstance(value, int) or value < 0:
+        return
+    viewer._twotime_restored_position = value
+    fname = viewer._current_twotime_fname()
+    if fname is not None:
+        _remember_twotime_qbin(viewer._twotime_qbin_memory, fname, value)
+    if value < widget.count():
+        widget.setCurrentIndex(value)
+
+
+_SESSION_CONTROLS = (
+    ("saxs2d_colormap", "cb_saxs2D_cmap", _get_text, _set_text, None),
+    ("saxs2d_type", "cb_saxs2D_type", _get_text, _set_text, None),
+    ("saxs1d_type", "cb_saxs_type", _get_text, _set_text, None),
+    (
+        "saxs2d_auto_level",
+        "saxs2d_autolevel",
+        _get_checked,
+        _set_checked,
+        lambda viewer: viewer.update_saxs2d_level(viewer.saxs2d_autolevel.isChecked()),
+    ),
+    (
+        "stability_metric",
+        "cb_stab_type",
+        _get_stability_metric,
+        _set_stability_metric,
+        None,
+    ),
+    (
+        "g2_fit_function",
+        "g2_fitting_function",
+        _get_text,
+        _set_text,
+        lambda viewer: viewer.update_g2_fitting_function(),
+    ),
+    ("g2_show_fit", "g2_show_fit", _get_checked, _set_checked, None),
+    (
+        "twotime_selected_q",
+        "comboBox_twotime_selection",
+        _get_index,
+        _set_twotime_q,
+        None,
+    ),
+    ("twotime_colormap", "cb_twotime_cmap", _get_text, _set_text, None),
+    ("twotime_g2_style", "comboBox_g2_style", _get_text, _set_text, None),
+    ("qmap_colormap", "cb_qmap_cmap", _get_text, _set_text, None),
+)
+
 
 # Setup exception logging
 setup_exception_logging()
@@ -95,6 +299,125 @@ tab_mapping = {
     10: "average",
     11: "metadata",
 }
+
+
+def _revision_of(path: str | None) -> tuple[int, ...] | None:
+    """On-disk revision of a data file: the identity the locator records for
+    the file it loaded (inode, device, mtime, size, ctime); None if unreadable."""
+    return None if path is None else _file_identity(os.path.normpath(path))
+
+
+def _detector_shape(xf) -> tuple[int, ...] | None:
+    """Shape of the file's detector image (None if it has none)."""
+    image = getattr(xf, "saxs_2d", None)
+    return None if image is None else tuple(np.shape(image))
+
+
+def _same_file(a, b) -> bool:
+    """True if two paths name one file (by identity, else by resolved name)."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.realpath(str(a)) == os.path.realpath(str(b))
+
+
+def _split_by_detector_shape(xf_list, arrays):
+    """Partition ``xf_list`` into files an import may be applied to and the rest.
+
+    One array (a SimpleMask mask or partition map) is pushed onto several
+    targets whose detectors can differ. A file takes it only if EVERY array in
+    ``arrays`` has that file's own detector shape; this is the only place that
+    decides, so no import can leave a file holding an array of the wrong shape.
+
+    Returns ``(accepted, skipped)``; ``skipped`` is ``[(file name, reason)]``.
+    """
+    accepted, skipped = [], []
+    for xf in xf_list:
+        shape = _detector_shape(xf)
+        name = os.path.basename(str(getattr(xf, "fname", "?")))
+        wrong = [tuple(np.shape(a)) for a in arrays if tuple(np.shape(a)) != shape]
+        if shape is None:
+            skipped.append((name, "its detector shape is unknown"))
+        elif wrong:
+            skipped.append(
+                (name, f"detector {shape} does not match the imported {wrong[0]}")
+            )
+        else:
+            accepted.append(xf)
+    return accepted, skipped
+
+
+# Free parameters of the Bayesian G2 models (fitting/models.py): single =
+# tau, baseline, contrast; double = tau1, tau2_factor, baseline, contrast1,
+# contrast2. A test counts the sample sites of the real models against this.
+_G2_BAYES_FREE_PARAMS = {"single": 3, "double": 5}
+
+
+def _g2_bayesian_observations(x, y, yerr, model_name):
+    """Observations a Bayesian G2 fit may use: ``(valid mask, refusal or None)``.
+
+    Same rule as the deterministic fit (``xpcs_file._positive_delay_fit_data``,
+    plus finite positive errors): only finite, strictly positive delays with
+    finite positive errors count, because the delay-0 likelihood does not depend
+    on tau and NUTS would then "converge" on the prior. The selection must offer
+    at least as many such observations as the model has free parameters;
+    otherwise ``refusal`` says why. ONE rule for the single-Q and the all-Q launch.
+    """
+    x, y, yerr = (np.asarray(a, dtype=float) for a in (x, y, yerr))
+    valid = np.isfinite(x) & (x > 0) & np.isfinite(y) & np.isfinite(yerr) & (yerr > 0)
+    need = _G2_BAYES_FREE_PARAMS["single" if model_name == "single" else "double"]
+    n = int(np.count_nonzero(valid))
+    if n >= need:
+        return valid, None
+    return valid, (
+        f"only {n} observation(s) with a finite positive delay and a positive "
+        f"error for {need} free parameters ({model_name} exponential): the "
+        "selection cannot identify them"
+    )
+
+
+def _skipped_text(skipped) -> str:
+    return "; ".join(f"{name} ({reason})" for name, reason in skipped)
+
+
+def _tauq_rows(fit_summary, q_range):
+    """``(q, tau, tau_err)`` rows of the tau-q power-law fit for *q_range*.
+
+    Not a second implementation: ``module.tauq.tauq_rows``, the very function
+    ``XpcsFile.fit_tauq`` selects with (range applied in the file's native Q
+    unit, then the kept rows converted).  ``fit_tauq`` and the Bayesian launch
+    can therefore never disagree about which rows are observations.
+    """
+    from .module.tauq import tauq_rows
+
+    rows = tauq_rows(fit_summary, q_range)
+    return rows.q, rows.tau, rows.err
+
+
+@dataclass(frozen=True)
+class _BayesianExportSnapshot:
+    """What a modeless All-Q dialog shows: summary, results, file, revision.
+
+    Taken when the figure is created; the figure and every export of that
+    dialog read it, never the viewer's current (mutable) state.
+    """
+
+    summary: Mapping[str, Any] | None
+    results: Mapping[Any, Any] | None
+    fname: str | None
+    revision: tuple[int, ...] | None
+
+
+def _bayesian_export_snapshot(xf) -> _BayesianExportSnapshot:
+    """Freeze what the All-Q figure about to be shown was built from."""
+    summary = getattr(xf, "bayesian_fit_summary", None)
+    results = getattr(xf, "bayesian_results", None)
+    return _BayesianExportSnapshot(
+        summary=None if summary is None else MappingProxyType(dict(summary)),
+        results=None if results is None else MappingProxyType(dict(results)),
+        fname=xf.fname,
+        revision=_revision_of(xf.fname),
+    )
 
 
 def create_param_tree(data_dict):
@@ -178,12 +501,22 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
     >>> viewer.show()
     """
 
-    def __init__(self, path=None, label_style=None):
+    #: status-bar note of the last submit when the baseline Q index was lowered
+    _avg_qindex_note = ""
+
+    def __init__(self, path=None, label_style=None, path_explicit=None):
         super().__init__()
         self.setupUi(self)
         self._init_g2_style_control()
         self.home_dir = home_dir
         self.label_style = label_style
+        # True when the caller named the startup directory: it then wins over
+        # the workspace stored in the saved session (see _restore_session).
+        # A supplied path is explicit unless the caller marks it as an
+        # automatic default with path_explicit=False.
+        self._path_explicit = (
+            (path is not None) if path_explicit is None else bool(path_explicit)
+        )
 
         self.tabWidget.setCurrentIndex(0)  # show scattering 2d
         self.plot_kwargs_record = {}
@@ -226,6 +559,13 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         # Track active async operations
         self.active_plot_operations = {}  # operation_id -> plot_type
+        self._plot_op_requests = {}  # operation_id -> kwargs it was started with
+        # Tabs whose newer request was suppressed while an older operation ran.
+        self._plot_pending: set[str] = set()
+        self._retiring_plots = False  # True while callers retire ops on purpose
+        # Bumped whenever the display partition of the loaded files changes
+        # (import, or loss of the override by a reload): part of every plot request.
+        self._display_partition_version = 0
         self._g2_fit_bounds_initialized = False
 
         # list widget models
@@ -266,23 +606,44 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         # Prompt for start path only after start_wd is defined
         self._maybe_prompt_start_path()
 
-        self.pushButton_plot_saxs2d.clicked.connect(self.plot_saxs_2d)
-        self.pushButton_plot_saxs1d.clicked.connect(self.plot_saxs_1d)
-        self.pushButton_plot_stability.clicked.connect(self.plot_stability)
-        self.pushButton_plot_intt.clicked.connect(self.plot_intensity_t)
+        # Zero-argument adapters: clicked(bool) must not reach the plot
+        # functions' first parameter (an index / the dryrun flag).
+        self.pushButton_plot_saxs2d.clicked.connect(lambda: self.plot_saxs_2d())
+        self.pushButton_plot_saxs1d.clicked.connect(lambda: self.plot_saxs_1d())
+        self.pushButton_plot_stability.clicked.connect(lambda: self.plot_stability())
+        self.pushButton_plot_intt.clicked.connect(lambda: self.plot_intensity_t())
         self.pushButton_8.clicked.connect(
-            self.plot_diffusion
+            lambda: self.plot_diffusion()
         )  # Diffusion "fit plot" button
+        # viewer_ui.py (generated, not editable) wires these signals straight to
+        # slots whose first parameter is a path / the dryrun flag: the combo's
+        # int index (> 0) made plot_twotime a dry run that drew nothing.
+        self._rewire_without_args(
+            self.cb_twotime_cmap.currentIndexChanged, "plot_twotime"
+        )
+        self._rewire_without_args(self.pushButton_12.clicked["bool"], "plot_twotime")
+        self._rewire_without_args(self.pushButton_4.clicked, "plot_g2")
+        self._rewire_without_args(self.pushButton.clicked, "load_path")
         # self.saxs1d_lb_type.currentIndexChanged.connect(self.switch_saxs1d_line)
 
         self.tabWidget.currentChanged.connect(self.update_plot)
         self.list_view_target.clicked.connect(self.update_plot)
 
         self.mp_2t_hdls = None
+        self._placeholder_qmap_label: QtWidgets.QLabel | None = None
         # fname -> last selected qbin index; bounded LRU so a long session
         # analyzing many files doesn't grow this without limit.
         self._twotime_qbin_memory: OrderedDict[str, int] = OrderedDict()
+        # the processed-bin tuple each remembered ordinal refers to (R6-11)
+        self._twotime_qbin_bins: OrderedDict[str, tuple] = OrderedDict()
         self._twotime_last_fname = None
+        # (path, absolute bin ID) restored from the session and not yet
+        # superseded by a drawn two-time selection (see _twotime_session_identity)
+        self._twotime_restored_identity: tuple[str, int] | None = None
+        # the position that identity (or an older session) had in the combo
+        self._twotime_restored_position: int | None = None
+        # (path, revision, token) of the file the Mask Editor was last handed
+        self._simplemask_handoff: tuple[str, Any, object] | None = None
         self._init_twotime_tab()
         self.init_twotime_plot_handler()
 
@@ -299,31 +660,41 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self._simplemask_window: SimpleMaskWindow | None = None
 
         # Bayesian fitting state — G2 (single-Q)
-        self._g2_bayesian_results: dict[int, object] = {}
+        # Invariant: a posterior is only ever shown, diagnosed or plotted with
+        # the exact observations and physical bin it was fitted to.  Results
+        # are therefore committed as BayesianBundle objects (result + captured
+        # observations + file + absolute bin ID), keyed by (file name,
+        # absolute bin ID) -- never by the relative index in the current Q range.
+        # The key also carries the file's on-disk revision at launch:
+        # (file name, revision, absolute bin ID).
+        self._g2_bayesian_store: dict[tuple, BayesianBundle] = {}
+        self._g2_bayesian_launch: BayesianBundle | None = None  # fit in flight
+        # Revision of the launch's file when it was launched.  A diagnosis
+        # window carries its own identity (file, revision, bin, bundle); the
+        # viewer never tracks "the bundle a window shows".
+        self._g2_bayesian_launch_revision: tuple | None = None
+        self._bayesian_plot_dialog = None
+        self._bayesian_plot_snapshot: _BayesianExportSnapshot | None = None
         self._g2_diagnosis_window = None
         self._g2_bayesian_worker_active: bool = False
         self._g2_bayesian_worker: object | None = None  # current single-Q worker
-        self._g2_bayesian_model_func = None  # single-Q only
-        self._g2_bayesian_data: tuple | None = None
 
-        # Bayesian fitting state — G2 (batch all-Q)
-        self._g2_batch_model_func = None
-        self._g2_batch_q_range: tuple[float, float] | None = None
-        self._g2_batch_t_range: tuple[float, float] | None = None
-        self._g2_batch_t_el: np.ndarray | None = None
-        self._g2_batch_q_arr: np.ndarray | None = None
-        self._g2_batch_fit_func_name: str | None = None
-        self._g2_batch_target_xf: object | None = None
+        # Bayesian fitting state — G2 (batch all-Q): everything captured when
+        # the batch was launched (None when idle or after a workspace reset).
+        self._g2_batch_launch: dict | None = None
 
         # Grid metadata for Q-bin subplot highlighting
         self._g2_fitting_num_col: int = 4
         self._g2_fitting_plot_type: str = "multiple"
 
-        # Bayesian fitting state — Diffusion
-        self._diff_bayesian_result = None
+        # Bayesian fitting state — Diffusion (same bundle rule, keyed by file)
+        # keyed (file name, revision at launch)
+        self._diff_bayesian_store: dict[tuple, BayesianBundle] = {}
+        self._diff_bayesian_launch: BayesianBundle | None = None
+        self._diff_bayesian_launch_revision: tuple | None = None
+        self._diff_bayesian_worker: object | None = None
         self._diff_diagnosis_window = None
         self._diff_bayesian_worker_active: bool = False
-        self._diff_bayesian_data: tuple | None = None
 
         self.avg_job_pop.clicked.connect(self.remove_avg_job)
         self.btn_submit_job.clicked.connect(self.submit_job)
@@ -444,10 +815,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         self.pg_saxs.getView().scene().sigMouseMoved.connect(self.saxs2d_mouseMoved)
 
-        # Connect progress manager to show/hide progress dialog
-        # Add keyboard shortcut to show progress dialog
+        # Connect progress manager to show/hide progress dialog (the Ctrl+Shift+P
+        # shortcut is the View > Show Progress action, registered once there)
         self.setup_async_connections()
-        self.setup_progress_shortcut()
 
         # Apply layout improvements AFTER all dynamic widgets are created
         # (e.g. btn_g2_bayesian_all at line ~322 must exist before rearrangement)
@@ -1165,48 +1535,24 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             maximized=self.isMaximized(),
         )
 
-        # Helper to safely get checkbox state
-        def get_checkbox_state(attr_name: str, default: bool = True) -> bool:
-            widget = getattr(self, attr_name, None)
-            if widget is not None and hasattr(widget, "isChecked"):
-                return widget.isChecked()
-            return default
-
-        # Helper to safely get combobox text
-        def get_combobox_text(attr_name: str, default: str = "") -> str:
-            widget = getattr(self, attr_name, None)
-            if widget is not None and hasattr(widget, "currentText"):
-                return widget.currentText()
-            return default
-
-        # Helper to safely get combobox index
-        def get_combobox_index(attr_name: str, default: int = 0) -> int:
-            widget = getattr(self, attr_name, None)
-            if widget is not None and hasattr(widget, "currentIndex"):
-                return widget.currentIndex()
-            return default
-
-        # Map stability combobox index to metric name
-        _stab_metric_map = {0: "mean", 1: "sigma", 2: "contrast"}
-        stab_idx = get_combobox_index("cb_stab_type", 0)
-
-        # Collect analysis parameters from UI widgets — extract VALUES, not widgets.
-        # Fields without widget mappings (intensity_t_normalize, diffusion_model,
-        # twotime_symmetric, qmap_show_rings) keep their dataclass defaults.
+        # Collect analysis parameters from UI widgets -- VALUES, not widgets --
+        # from the one table the restore also uses. A control the window does
+        # not have keeps its dataclass default.
+        param_values = {}
+        for fld, attr, getter, _setter, _sync in _SESSION_CONTROLS:
+            widget = getattr(self, attr, None)
+            if widget is not None:
+                param_values[fld] = getter(widget)
+        source, bin_id = self._twotime_session_identity()
+        if (
+            param_values.get("twotime_selected_q", 0) < 0
+            and self._twotime_restored_position is not None
+        ):
+            # the combo has not been filled since the restore: its position is
+            # the restored one, not -1 (same rule as the identity above)
+            param_values["twotime_selected_q"] = self._twotime_restored_position
         analysis_params = AnalysisParameters(
-            saxs2d_colormap=get_combobox_text("cb_saxs2D_cmap", "viridis"),
-            saxs2d_auto_level=get_checkbox_state("saxs2d_autolevel", True),
-            saxs2d_log_scale=get_checkbox_state("saxs2d_log_scale", False),
-            saxs1d_log_x=get_checkbox_state("saxs1d_log_x", False),
-            saxs1d_log_y=get_checkbox_state("saxs1d_log_y", True),
-            stability_metric=_stab_metric_map.get(stab_idx, "mean"),
-            g2_fit_function=get_combobox_text("g2_fitting_function", "single_exp"),
-            g2_q_index=get_combobox_index("g2_q_selection", 0),
-            g2_show_fit=get_checkbox_state("g2_show_fit", True),
-            twotime_selected_q=get_combobox_index("comboBox_twotime_selection", 0),
-            twotime_colormap=get_combobox_text("cb_twotime_cmap", "viridis"),
-            twotime_g2_style=get_combobox_text("comboBox_g2_style", G2_STYLES[0]),
-            qmap_colormap=get_combobox_text("cb_qmap_cmap", "viridis"),
+            **param_values, twotime_source_file=source, twotime_selected_bin=bin_id
         )
 
         return SessionState(
@@ -1220,6 +1566,19 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             window_geometry=window_geometry,
             analysis_params=analysis_params,
         )
+
+    def _twotime_session_identity(self) -> tuple[str, int]:
+        """``(absolute path, absolute processed-bin ID)`` of the two-time bin the
+        combo shows, or ``("", -1)``. The bins are the tuple the combo was filled
+        from (what the user chose among), not a fresh read of the file."""
+        fname = self._twotime_last_fname
+        bins = self._twotime_qbin_bins.get(fname) if fname is not None else None
+        index = self.comboBox_twotime_selection.currentIndex()
+        if bins is None or not 0 <= index < len(bins):
+            # the tab has not drawn since the restore: the restored identity
+            # (key: path + absolute bin ID) still stands
+            return self._twotime_restored_identity or ("", -1)
+        return os.path.abspath(fname), int(bins[index])
 
     def _restore_session(self) -> None:
         """Restore workspace state from saved session."""
@@ -1243,15 +1602,25 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 session.window_geometry.height,
             )
 
+        # An explicitly requested startup directory wins over the session's
+        # workspace; the session's target files belong to that workspace only.
+        restore_workspace = not (
+            getattr(self, "_path_explicit", False)
+            and session.data_path
+            and os.path.abspath(session.data_path)
+            != os.path.abspath(self.work_dir.text() or ".")
+        )
+
         # Restore data path if it still exists
-        if session.data_path and os.path.isdir(session.data_path):
+        if restore_workspace and session.data_path and os.path.isdir(session.data_path):
             self.load_path(session.data_path)
 
         # Restore target files from session.
         # Guard against self.vk being None when data_path was absent or
         # load_path() was skipped (e.g. directory no longer exists).
         if (
-            self.vk is not None
+            restore_workspace
+            and self.vk is not None
             and hasattr(session, "target_files")
             and session.target_files
         ):
@@ -1282,21 +1651,42 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.tabWidget.setCurrentIndex(session.active_tab)
             self.tabWidget.blockSignals(False)
 
-        # Restore analysis parameters
+        # Restore analysis parameters from the same table the save used: signals
+        # blocked while setting, a field the (older) session file does not hold
+        # is left alone, then ONE redraw of the active tab.
         params = session.analysis_params
-        if hasattr(self, "saxs2d_autolevel"):
-            self.saxs2d_autolevel.setChecked(params.saxs2d_auto_level)
-        if hasattr(self, "g2_fitting_function"):
-            idx = self.g2_fitting_function.findText(params.g2_fit_function)
-            if idx >= 0:
-                self.g2_fitting_function.setCurrentIndex(idx)
-        if hasattr(self, "comboBox_g2_style"):
-            idx = self.comboBox_g2_style.findText(params.twotime_g2_style)
-            if idx >= 0:
-                # Signals blocked: the style is read at the next two-time plot.
-                self.comboBox_g2_style.blockSignals(True)
-                self.comboBox_g2_style.setCurrentIndex(idx)
-                self.comboBox_g2_style.blockSignals(False)
+        saved = getattr(session, "saved_params", None)  # None: every field is saved
+        restored = []
+        # the saved bin's identity, when this session file holds one
+        identity_saved = saved is None or {
+            "twotime_source_file",
+            "twotime_selected_bin",
+        } <= set(saved)
+        source = getattr(params, "twotime_source_file", "")
+        bin_id = getattr(params, "twotime_selected_bin", -1)
+        self._session_twotime_bin = (
+            (source, bin_id) if identity_saved and source and bin_id >= 0 else None
+        )
+        for fld, attr, _getter, setter, sync in _SESSION_CONTROLS:
+            widget = getattr(self, attr, None)
+            value = getattr(params, fld, None)
+            if (
+                widget is None
+                or value is None
+                or (saved is not None and fld not in saved)
+            ):
+                continue
+            widget.blockSignals(True)
+            try:
+                setter(self, widget, value)
+            finally:
+                widget.blockSignals(False)
+            if sync is not None:
+                sync(self)
+            restored.append(fld)
+        self._session_twotime_bin = None
+        if restored and self.vk is not None and self.vk.target:
+            self.update_plot()
 
         logger.info("Session restored successfully")
 
@@ -1403,14 +1793,6 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         dialog.exec()
 
-    def setup_progress_shortcut(self):
-        """Set up keyboard shortcut to show progress dialog."""
-        from xpcsviewer.gui.qt_compat import QKeySequence, QShortcut
-
-        # Ctrl+Shift+P to show progress dialog (Ctrl+P is command palette)
-        shortcut = QShortcut(QKeySequence("Ctrl+Shift+P"), self)
-        shortcut.activated.connect(self.show_progress_dialog)
-
     def show_progress_dialog(self):
         """Show the progress dialog."""
         self.progress_manager.show_progress_dialog()
@@ -1424,6 +1806,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             # Connect async signals
             self.async_vk.plot_ready.connect(self.on_async_plot_ready)
             self.async_vk.operation_error.connect(self.on_async_operation_error)
+            self.async_vk.operation_cancelled.connect(self.on_async_operation_cancelled)
             self.async_vk.operation_progress.connect(
                 self.progress_manager.update_progress
             )
@@ -1435,9 +1818,58 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if self.async_vk:
             self.async_vk.cancel_operation(operation_id)
 
-        # Remove from active operations — pop() avoids KeyError if on_async_plot_ready
-        # already removed the entry (P1-02).
-        self.active_plot_operations.pop(operation_id, None)
+        # An explicit retirement (selection changed, workspace reset) is
+        # followed by the caller's own redraw; a user cancel is not.
+        self._settle_plot_operation(
+            operation_id, failed=True, reschedule=not self._retiring_plots
+        )
+
+    def _settle_plot_operation(
+        self, operation_id: str, *, failed: bool, reschedule: bool = True
+    ) -> str | None:
+        """End bookkeeping for a plot operation; whether it finished, failed
+        or was cancelled, the newest request for its tab must still be drawn.
+
+        pop() avoids KeyError if another path already removed the entry
+        (P1-02).  Returns the operation's tab name, or None if unknown.
+        """
+        plot_type = self.active_plot_operations.pop(operation_id, None)
+        request = self._plot_op_requests.pop(operation_id, None)
+        if plot_type is None:
+            return None
+        pending = plot_type in self._plot_pending
+        self._plot_pending.discard(plot_type)
+        if failed and request is not None and not self._retiring_plots:
+            # A failed/cancelled request drew nothing: let the same request
+            # be issued again instead of being skipped as "unchanged".  (A
+            # deliberate retirement is followed by the caller's own redraw.)
+            if self.plot_kwargs_record.get(plot_type) == request:
+                self.plot_kwargs_record[plot_type] = {}
+        # After a success the staleness was already checked before drawing, and
+        # drawing itself may change the kwargs (e.g. auto bounds): only a
+        # request suppressed meanwhile (`pending`) is replayed then.
+        if reschedule and (
+            pending
+            or (
+                failed
+                and request is not None
+                and self._plot_request_is_stale(plot_type, request)
+            )
+        ):
+            self.update_plot_async(plot_type)
+        return plot_type
+
+    def _plot_request_is_stale(self, plot_type, request) -> bool:
+        """True if the current selection no longer yields *request*'s kwargs."""
+        try:
+            current = getattr(self, "plot_" + plot_type)(dryrun=True)
+            if not current:
+                return True
+            current["target_timestamp"] = self.vk.timestamp
+            return bool(self._plot_request(current) != request)
+        except Exception:
+            logger.debug("stale-plot check failed for %s", plot_type, exc_info=True)
+            return False
 
     def on_async_plot_ready(self, operation_id: str, result):
         """Handle async plot completion."""
@@ -1445,6 +1877,16 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return
 
         plot_type = self.active_plot_operations[operation_id]
+        self._update_placeholder_qmap_notice()  # the worker has loaded its files
+
+        # Selection/targets changed while the worker ran: drop the result and
+        # queue a refresh for the newest selection instead of painting old data.
+        request = self._plot_op_requests.get(operation_id)
+        if request is not None and self._plot_request_is_stale(plot_type, request):
+            logger.info("Discarding stale %s plot result", plot_type)
+            self.progress_manager.complete_operation(operation_id, True)
+            self._settle_plot_operation(operation_id, failed=True)
+            return
 
         try:
             # Apply the plot result to the GUI
@@ -1473,9 +1915,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             )
             self.toast_manager.show_error(f"Plot error: {e!s}")
 
-        # Clean up — use pop() to avoid KeyError if operation was already
-        # removed by a concurrent cancel_async_operation call (P1-02).
-        self.active_plot_operations.pop(operation_id, None)
+        # Clean up; a request suppressed while this operation ran is drawn now.
+        self._settle_plot_operation(operation_id, failed=False)
 
     def on_async_operation_error(
         self, operation_id: str, error_msg: str, traceback_str: str
@@ -1493,9 +1934,17 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.progress_manager.complete_operation(operation_id, False, error_msg)
         self.toast_manager.show_error(f"Operation failed: {error_msg}")
 
-        # Clean up
-        if operation_id in self.active_plot_operations:
-            del self.active_plot_operations[operation_id]
+        # The newest request for the tab must still be drawn.
+        self._settle_plot_operation(operation_id, failed=True)
+
+    def on_async_operation_cancelled(self, operation_id: str):
+        """A worker was cancelled without the viewer asking for it."""
+        if operation_id not in self.active_plot_operations:
+            return
+        self.progress_manager.complete_operation(operation_id, False, "Cancelled")
+        self._settle_plot_operation(
+            operation_id, failed=True, reschedule=not self._retiring_plots
+        )
 
     def apply_saxs_2d_result(self, result):
         """Apply SAXS 2D plot result to the GUI."""
@@ -1510,12 +1959,13 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             )
             return
 
-        image_data = result["image_data"]
-        levels = result["levels"]
+        # The worker's frame (image, orientation, beam centre of ONE file) and
+        # the options it was made for are drawn by the same function as the
+        # synchronous plot; nothing is recombined here.
+        from .module import saxs2d
 
-        # Convert JAX arrays to NumPy before passing to PyQtGraph (BUG-027)
-        set_image(self.pg_saxs, ensure_numpy(image_data), levels=levels)
-        # Apply colormap if needed
+        saxs2d.draw(self.pg_saxs, result["frame"], **result["display"])
+        self._sync_saxs2d_selection()
 
     def apply_g2_result(self, result):
         """Apply G2 plot result to the GUI.
@@ -1564,14 +2014,17 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 labels=labels,
                 num_figs=num_figs,
                 fit_results=fit_results,
+                # t_range/y_range are forwarded so the renderer applies the manual
+                # axis ranges (it ignores them itself when t_auto/y_auto is set).
                 **{
                     k: v
                     for k, v in plot_params.items()
-                    if k
-                    not in {"q_range", "t_range", "y_range", "rows", "target_timestamp"}
+                    if k not in {"q_range", "rows", "target_timestamp"}
                 },
             )
             self._initialize_g2_fit_bounds(result.get("fit_delay_extent"))
+            # a file on another Q axis is not drawn: say so where the user looks
+            self.vk.report_left_out("G2", result.get("left_out"))
             logger.info("G2 plot applied successfully from async worker result")
 
         except Exception as e:
@@ -1812,6 +2265,18 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
     ) -> None:
         if self._g2_regroup_export is not None:
             return
+        from .utils.export_guard import ExportCollisionError, ExportGuard
+
+        try:  # the source file is an input of this export
+            ExportGuard([result.source_path]).claim(destination, "regrouped G2")
+        except ExportCollisionError as exc:
+            logger.error("Regroup export refused: %s", exc)
+            message = f"Export refused: {exc}"
+            self.statusbar.showMessage(message, 10000)
+            self.toast_manager.show_error(message)
+            if self._g2_regroup_dialog is not None:
+                self._g2_regroup_dialog.set_export_active(False, message)
+            return
         worker = G2RegroupExportWorker(result, destination)
         self._g2_regroup_export = worker
         if self._g2_regroup_dialog is not None:
@@ -1848,6 +2313,33 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self._release_g2_regroup_export(message)
         self.toast_manager.show_error(message)
 
+    def _update_placeholder_qmap_notice(self) -> None:
+        """Permanent status-bar warning while a selected file runs on the
+        substituted placeholder Q map (``QMap.is_default``); hidden otherwise.
+        Looks at the files already loaded only (it loads nothing: it runs on every
+        tab switch) and never raises: it must not stop a plot."""
+        names: list[str] = []
+        try:
+            if self.vk is not None and self.vk.target:
+                for row in self.get_selected_rows():
+                    path = os.path.normpath(
+                        os.path.join(self.vk.path, self.vk.target[row])
+                    )
+                    xf = self.vk.cache.get(path)
+                    if xf is not None and has_placeholder_qmap(xf):
+                        names.append(str(xf.label))
+        except Exception:
+            logger.debug("placeholder Q-map check failed", exc_info=True)
+        label = getattr(self, "_placeholder_qmap_label", None)  # first call is in init
+        if label is None and names:
+            label = QtWidgets.QLabel()
+            label.setStyleSheet("color: #d9534f; font-weight: bold;")
+            self.statusbar.addPermanentWidget(label)
+            self._placeholder_qmap_label = label
+        if label is not None:
+            label.setText(f"{PLACEHOLDER_QMAP_WARNING}: {', '.join(names)}")
+            label.setVisible(bool(names))
+
     def update_plot(self):
         """
         Update plot display based on current tab and selected files.
@@ -1868,6 +2360,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         tab_name = tab_mapping.get(idx, "")
         logger.debug(f"update_plot called for tab: {tab_name} (index: {idx})")
 
+        self._update_placeholder_qmap_notice()
         if not tab_name:
             logger.debug(f"No tab mapping for index {idx}, skipping update")
             return
@@ -1917,6 +2410,38 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.update_plot_async(tab_name)
         else:
             self.update_plot_sync(tab_name)
+            self._update_placeholder_qmap_notice()  # the plot has loaded its files
+
+    def _plot_request(self, kwargs: dict) -> dict:
+        """The plot kwargs plus everything else that decides what is drawn.
+
+        Recorded and compared instead of the bare kwargs, so a request is only
+        "unchanged" if the same rows still hold the same on-disk revisions of
+        their files and the display partition is the same.  (The call itself
+        keeps using *kwargs*.)
+        """
+        rows = kwargs.get("rows")
+        if rows is None:
+            rows = self.get_selected_rows()
+        names = self.vk.target
+        revisions = tuple(
+            (names[r], self.vk.file_revision(names[r]))
+            for r in rows
+            if isinstance(r, int) and not isinstance(r, bool) and 0 <= r < len(names)
+        )
+        return {
+            **kwargs,
+            "source_revisions": revisions,
+            "display_partition": self._display_partition_version,
+            # a replaced or re-selected SAXS background changes what SAXS-1D draws
+            "saxs1d_background": self.vk.background_revision() if self.vk else None,
+        }
+
+    def _invalidate_plots(self) -> None:
+        """Forget what is drawn: in-flight plot operations are retired and no
+        tab's last request is "unchanged" any more (caller redraws)."""
+        self._retire_plot_operations()
+        self.plot_kwargs_record = {v: {} for _, v in tab_mapping.items()}
 
     def update_plot_sync(self, tab_name):
         """Synchronous plot update (original behavior)."""
@@ -1948,11 +2473,12 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 return
 
             kwargs["target_timestamp"] = self.vk.timestamp
-            if self.plot_kwargs_record[tab_name] != kwargs:
+            request = self._plot_request(kwargs)
+            if self.plot_kwargs_record[tab_name] != request:
                 logger.debug(f"Plot parameters changed for {tab_name}")
                 logger.debug(f"Old params: {self.plot_kwargs_record[tab_name]}")
-                logger.debug(f"New params: {kwargs}")
-                self.plot_kwargs_record[tab_name] = kwargs
+                logger.debug(f"New params: {request}")
+                self.plot_kwargs_record[tab_name] = request
                 func(dryrun=False)
             else:
                 logger.debug(f"No parameter changes for {tab_name}, skipping update")
@@ -2015,6 +2541,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         for _op_id, plot_type in list(self.active_plot_operations.items()):
             if plot_type == tab_name:
                 logger.info(f"Async {tab_name} plot already in progress, skipping")
+                # Remember the newer request: whichever way the running
+                # operation ends (done, failed, cancelled), it is drawn then.
+                self._plot_pending.add(tab_name)
                 return
 
         operation_id = None
@@ -2034,16 +2563,17 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 return
 
             kwargs["target_timestamp"] = self.vk.timestamp
+            request = self._plot_request(kwargs)
 
             # Check if parameters changed
-            if self.plot_kwargs_record[tab_name] == kwargs:
+            if self.plot_kwargs_record[tab_name] == request:
                 logger.debug(f"No parameter changes for async {tab_name}, skipping")
                 return  # No change needed
             logger.debug(f"Async plot parameters changed for {tab_name}")
             logger.debug(f"Old params: {self.plot_kwargs_record[tab_name]}")
-            logger.debug(f"New params: {kwargs}")
+            logger.debug(f"New params: {request}")
 
-            self.plot_kwargs_record[tab_name] = kwargs
+            self.plot_kwargs_record[tab_name] = request
 
             # Start async plotting
             operation_id = f"plot_{tab_name}_{uuid4().hex}"
@@ -2056,6 +2586,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
             # Track this operation
             self.active_plot_operations[operation_id] = tab_name
+            self._plot_op_requests[operation_id] = request
 
             # Map tab names to async methods
             # Note: twotime is included here for manual async calls but is
@@ -2134,16 +2665,77 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return
         if self.pg_saxs.view.sceneBoundingRect().contains(pos):
             mouse_point = self.pg_saxs.getView().mapSceneToView(pos)
-            x, y = int(mouse_point.x()), int(mouse_point.y())
-            rows = self.get_selected_rows()
-            payload = self.vk.get_info_at_mouse(rows, x, y)
+            # the pixel drawn there, through the item's own (possibly rotated) mapping
+            x, y = self.pg_saxs.pixel_index_at(mouse_point.x(), mouse_point.y())
+            # the file the view RENDERS, not the highlighted row (the spinbox
+            # can draw another one)
+            rows = self._saxs2d_rendered_rows()
+            if not rows and self._saxs2d_rendered_row()[1]:
+                # not the last value of a file that has since been replaced
+                self.saxs2d_display.setText("file changed on disk")
+                return
+            payload = self.vk.get_info_at_mouse(rows, x, y) if rows else None
             if payload:
                 self.saxs2d_display.setText(payload)
                 self._rate_limited_logger.debug(f"SAXS 2D mouse at ({x}, {y})")
 
     def plot_saxs_2d_selection(self):
         selection = self.spinBox_saxs2d_selection.value()
+        # The direct draw below supersedes any in-flight async SAXS plot, whose
+        # request (target rows) cannot tell it apart from this selection.
+        self._retire_plot_operations("saxs_2d")
         self.plot_saxs_2d(selection=selection)
+        # The last recorded request (the highlighted rows) no longer describes
+        # what is drawn: forget it, so the next list click reaches the renderer.
+        self.plot_kwargs_record["saxs_2d"] = {}
+
+    def _saxs2d_rendered_rows(self) -> list[int]:
+        """Target row of the file the SAXS-2D view shows, as a one-item list
+        (empty if nothing is shown, or its file is gone / replaced since).
+
+        The identity is the rendered frame's (path, revision): the row is only
+        a position in the CURRENT target list, found by path. Cursor readout,
+        default ROI origin and the spinbox all use this and nothing else.
+        """
+        row, changed = self._saxs2d_rendered_row()
+        return [] if row is None or changed else [row]
+
+    def _saxs2d_rendered_row(self) -> tuple[int | None, bool]:
+        """``(row, changed)`` of the file the SAXS-2D view shows: its position in
+        the target list (``None`` if nothing is shown or the file left the list)
+        and whether the file on disk is no longer the revision that was drawn."""
+        frame = getattr(self.pg_saxs, "rendered_frame", None)
+        if frame is None or self.vk is None:
+            return None, False
+        for row, name in enumerate(self.vk.target):
+            full = os.path.normpath(os.path.join(self.vk.path, name))
+            if full == frame.path:
+                return row, _revision_of(full) != frame.revision
+        return None, False
+
+    def _sync_saxs2d_selection(self) -> None:
+        """Make the file spinbox / slider say which file the view shows.
+
+        They hold a row ORDINAL, so they follow the rendered file's row when
+        the list is reordered, shrunk or grown, and are clamped to the list
+        (never below 0, even for an empty list). Signals are blocked: this
+        reports a draw, it does not request one.
+        """
+        top = max(len(self.vk.target) - 1 if self.vk else 0, 0)
+        rows = self._saxs2d_rendered_rows()
+        value = rows[0] if rows else self.spinBox_saxs2d_selection.value()
+        value = min(max(value, 0), top)
+        for widget in (
+            self.spinBox_saxs2d_selection,
+            self.horizontalSlider_saxs2d_selection,
+        ):
+            widget.blockSignals(True)
+            try:
+                widget.setMinimum(0)
+                widget.setMaximum(top)
+                widget.setValue(value)
+            finally:
+                widget.blockSignals(False)
 
     def _current_twotime_fname(self):
         """Return fname of the currently selected Twotime file, or None."""
@@ -2176,10 +2768,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         # happened to be showing.
         fname = self._current_twotime_fname()
         if fname is not None and index >= 0:
-            self._twotime_qbin_memory[fname] = index
-            self._twotime_qbin_memory.move_to_end(fname)
-            if len(self._twotime_qbin_memory) > _TWOTIME_QBIN_MEMORY_MAX:
-                self._twotime_qbin_memory.popitem(last=False)
+            _remember_twotime_qbin(self._twotime_qbin_memory, fname, index)
 
         # Now trigger the plot update
         logger.debug("TWOTIME Q SELECTION CHANGED: Calling update_plot()")
@@ -2195,7 +2784,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "vmin": self.saxs2d_min.value(),
             "vmax": self.saxs2d_max.value(),
         }
-        if selection and selection >= 0:
+        if selection is not None and selection >= 0:  # row 0 is a row
             kwargs["rows"] = [selection]
         else:
             kwargs["rows"] = self.get_selected_rows()
@@ -2206,6 +2795,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if dryrun:
             return kwargs
         self.vk.plot_saxs_2d(pg_hdl=self.pg_saxs, **kwargs)
+        self._sync_saxs2d_selection()
         return None
 
     def saxs2d_roi_add(self):
@@ -2227,7 +2817,21 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         }
 
         logger.debug(f"GUI: Attempting to add ROI with kwargs: {kwargs}")
-        result = self.vk.add_roi(self.pg_saxs, **kwargs)
+        # the ROI starts at the beam centre of the file the view RENDERS
+        rows = self._saxs2d_rendered_rows()
+        if not rows:
+            if self._saxs2d_rendered_row()[1]:
+                message = (
+                    "The displayed SAXS 2D file changed on disk: re-plot it "
+                    "before adding an ROI"
+                )
+            else:
+                message = (
+                    "No SAXS 2D image is displayed: draw a file before adding an ROI"
+                )
+            self.statusbar.showMessage(message, 4000)
+            return
+        result = self.vk.add_roi(self.pg_saxs, rows=rows, **kwargs)
         if result is None:
             logger.warning(f"GUI: ROI addition failed for type '{kwargs['sl_type']}'")
         else:
@@ -2524,7 +3128,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         # Plot button
         self.btn_plot_g2map = QtWidgets.QPushButton("Update G2 Map")
-        self.btn_plot_g2map.clicked.connect(self.plot_g2_map)
+        self.btn_plot_g2map.clicked.connect(lambda: self.plot_g2_map())
         controls_layout.addWidget(self.btn_plot_g2map)
 
         main_layout.addWidget(controls_widget)
@@ -2536,9 +3140,10 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.spinBox_g2map_qbin.valueChanged.connect(self._update_g2map_profile)
 
         # Changing colormap or scale re-plots immediately (same as SAXS2D)
-        self.cb_g2map_cmap.currentIndexChanged.connect(self.plot_g2_map)
-        self.cb_g2map_scale.currentIndexChanged.connect(self.plot_g2_map)
-        self.cb_g2map_qmap_cmap.currentIndexChanged.connect(self.plot_g2_map)
+        # (the combo's int index must not become plot_g2_map's dryrun flag)
+        self.cb_g2map_cmap.currentIndexChanged.connect(lambda: self.plot_g2_map())
+        self.cb_g2map_scale.currentIndexChanged.connect(lambda: self.plot_g2_map())
+        self.cb_g2map_qmap_cmap.currentIndexChanged.connect(lambda: self.plot_g2_map())
 
         logger.info("g2 map tab initialized")
 
@@ -2682,9 +3287,16 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         # Create window if it doesn't exist (reuse existing instance if open)
         if self._simplemask_window is None:
             self._simplemask_window = SimpleMaskWindow(parent_viewer=self)
-            self._simplemask_window.mask_exported.connect(self.import_mask)
+            # mask_applied carries the seed and the source file along with the mask
+            self._simplemask_window.mask_applied.connect(self.import_mask)
             self._simplemask_window.qmap_exported.connect(self.import_partition)
             logger.info("Created new SimpleMask window")
+
+        if self._simplemask_window.isVisible():
+            # Reloading would discard the editor's unsaved mask edits; just focus.
+            self._simplemask_window.raise_()
+            self._simplemask_window.activateWindow()
+            return
 
         # Get detector image and metadata from current file
         detector_image, metadata = self._get_simplemask_data()
@@ -2703,16 +3315,20 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         Returns:
             Tuple of (detector_image, metadata) or (None, None) if no data loaded
         """
+        self._simplemask_handoff = None
         if not self.vk or not self.vk.target or len(self.vk.target) == 0:
             logger.debug("No files loaded for SimpleMask")
             return None, None
 
         try:
-            xf_list = self.vk.get_xf_list()
+            # The highlighted target (the first highlighted row; with nothing
+            # highlighted get_selected_rows() is every row, so the first valid
+            # target). Rows are compared as lists, never by truthiness: 0 is a row.
+            xf_list = self.vk.get_xf_list(self.get_selected_rows())
             if not xf_list:
                 return None, None
 
-            xf = xf_list[0]  # Use first file
+            xf = xf_list[0]
 
             # Get detector image (SAXS 2D)
             detector_image = xf.saxs_2d
@@ -2725,15 +3341,41 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             ):
                 detector_image = detector_image[0]
 
-            # Extract geometry metadata
+            # Extract geometry metadata. QMap stores lengths in metres; the
+            # SimpleMask kernel expects millimetres.
+            det_dist = getattr(xf, "det_dist", None)
+            pix_dim = getattr(xf, "pixel_size", None)
             metadata = {
                 "bcx": getattr(xf, "bcx", None),
                 "bcy": getattr(xf, "bcy", None),
-                "det_dist": getattr(xf, "det_dist", None),
-                "pix_dim": getattr(xf, "pix_dim_x", None),
+                "det_dist": det_dist * 1000.0 if det_dist is not None else None,
+                "pix_dim": pix_dim * 1000.0 if pix_dim is not None else None,
                 "energy": getattr(xf, "X_energy", None),
                 "shape": detector_image.shape if detector_image is not None else None,
+                # The editor protects this file from Save Mask/Partition for as
+                # long as it shows its data, whatever the viewer later does with it.
+                "source_file": str(xf.fname),
             }
+            # Identity of the editor's source: path AND on-disk revision, plus one
+            # token for this editor session (import_mask keys its per-target
+            # records on it). The editor sends the path only; the revision stays
+            # here, so a same-path file with another revision is not "the source".
+            self._simplemask_handoff = (
+                str(xf.fname),
+                _revision_of(str(xf.fname)),
+                object(),
+            )
+            # The EFFECTIVE mask the viewer applies to this file right now (an
+            # imported mask, else the file's own): the editor starts from it, so
+            # an untouched "Apply to Viewer" changes nothing. 2-D, image shape,
+            # nonzero = valid pixel.
+            effective = getattr(xf, "mask", None)
+            if (
+                effective is not None
+                and detector_image is not None
+                and np.shape(effective) == detector_image.shape
+            ):
+                metadata["mask"] = np.asarray(effective) != 0
 
             logger.debug(
                 f"SimpleMask data: shape={metadata.get('shape')}, "
@@ -2745,11 +3387,22 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             logger.error(f"Failed to get SimpleMask data: {e}")
             return None, None
 
-    def import_mask(self, mask: np.ndarray) -> None:
+    def import_mask(
+        self,
+        mask: np.ndarray,
+        seed: np.ndarray | None = None,
+        source: str | None = None,
+    ) -> None:
         """Import mask from SimpleMask into current analysis.
 
         Args:
             mask: Boolean mask array from SimpleMask (True = keep, False = masked)
+            seed: The mask the editor started from (the source file's applied
+                mask), or None for an all-valid start (a caller that sends only
+                a mask: every pixel the mask excludes counts as an edit)
+            source: Path of the file the editor was opened on, or None when the
+                editor shows no viewer file (then every target is treated as the
+                source, the behaviour before the editor was seeded)
         """
         if not self.vk or not self.vk.target or len(self.vk.target) == 0:
             QtWidgets.QMessageBox.warning(
@@ -2764,34 +3417,122 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             if not xf_list:
                 return
 
-            # Validate dimensions
-            xf = xf_list[0]
-            if xf.saxs_2d is not None:
-                detector_shape = xf.saxs_2d.shape
-                if mask.shape != detector_shape:
-                    QtWidgets.QMessageBox.warning(
-                        self,
-                        "Dimension Mismatch",
-                        f"Mask dimensions {mask.shape} do not match\n"
-                        f"detector dimensions {detector_shape}.\n\n"
-                        "Cannot import mask.",
-                    )
-                    return
+            # Each target is checked against its OWN detector: files of another
+            # shape are left untouched, never given a mask of the wrong shape.
+            accepted, skipped = _split_by_detector_shape(xf_list, [mask])
+            if skipped:
+                logger.warning(
+                    f"Mask {np.shape(mask)} not applied to {len(skipped)} "
+                    f"file(s): {_skipped_text(skipped)}"
+                )
+            if not accepted:
+                QtWidgets.QMessageBox.warning(
+                    self,
+                    "Dimension Mismatch",
+                    f"Mask dimensions {np.shape(mask)} match no loaded file:\n"
+                    f"{_skipped_text(skipped)}\n\nCannot import mask.",
+                )
+                return
 
-            # Apply mask to all loaded XpcsFile objects (BUG-001 fix)
-            for xf in xf_list:
-                xf.mask = mask
+            # RULE (R7-01). The editor's mask holds the SOURCE file's own
+            # exclusions (its seed) plus the user's edits.
+            #  * The source file (captured at hand-off, not the selected row)
+            #    receives the editor's mask.
+            #  * Every other target loses only what the user excluded beyond the
+            #    seed (editor False where seed True) and gains nothing: its new
+            #    mask is its BASE mask minus those edits.
+            #  * No target ever gets a pixel its own canonical mask (xf.qmap.mask)
+            #    excludes.
+            # BASE of another target = the mask it had before the previous Apply
+            # of THIS editor session (so Apply -> undo -> Apply returns it to
+            # where it started); otherwise its current mask, which keeps any mask
+            # imported by other means.
+            import weakref
+
+            # per file: (base, mask this method assigned, seed of that Apply)
+            records = self.__dict__.setdefault(
+                "_mask_import_records", weakref.WeakKeyDictionary()
+            )
+            keep = np.asarray(mask) != 0
+            edits = ~keep  # no usable seed: an all-valid seed
+            if seed is not None and np.shape(seed) == keep.shape:
+                edits = (np.asarray(seed) != 0) & ~keep
+            # Identity of "the source": the hand-off's (path, revision). Only an
+            # Apply that names that same path can use it (a caller that sends its
+            # own source path has no recorded revision: path alone, as before).
+            handoff = getattr(self, "_simplemask_handoff", None)
+            if handoff is not None and (
+                source is None or not _same_file(handoff[0], source)
+            ):
+                handoff = None
+            # One key per editor session for the per-target records: the hand-off
+            # token, else the seed array (a seedless Apply -> undo -> Apply is
+            # still one session).
+            session = handoff[2] if handoff is not None else seed
+            changed_on_disk: list[str] = []
+            for xf in accepted:
+                canonical = getattr(getattr(xf, "qmap", None), "mask", None)
+                canonical = None if canonical is None else np.asarray(canonical) != 0
+                if canonical is not None and canonical.shape != np.shape(mask):
+                    canonical = None
+                is_source = source is None or _same_file(xf.fname, source)
+                if (
+                    is_source
+                    and handoff is not None
+                    and _revision_of(str(xf.fname)) != handoff[1]
+                ):
+                    # same path, other revision: the editor's mask holds the OLD
+                    # file's exclusions. Treat it like any other target.
+                    is_source = False
+                    changed_on_disk.append(os.path.basename(str(xf.fname)))
+                if is_source:
+                    combined = np.asarray(mask) != 0
+                    if canonical is not None:
+                        narrowed = combined & canonical
+                        # nothing re-enabled: the editor's own array is kept as is
+                        combined = (
+                            mask if np.array_equal(narrowed, combined) else narrowed
+                        )
+                    else:
+                        combined = mask
+                    xf.mask = combined
+                    continue
+                record = records.get(xf)
+                if (
+                    record is not None
+                    and session is not None
+                    and record[2] is session
+                    and xf.mask is record[1]
+                ):
+                    base = record[0]
+                else:
+                    base = xf.mask
+                result = (np.asarray(base) != 0) & ~edits
+                if canonical is not None:
+                    result &= canonical
+                xf.mask = result
+                records[xf] = (base, result, session)
 
             logger.info(
                 f"Mask exported from SimpleMask: shape {mask.shape}, "
-                f"{np.sum(mask)} pixels unmasked — applied to {len(xf_list)} file(s)"
+                f"{np.sum(mask)} pixels unmasked - applied to {len(accepted)} file(s)"
             )
 
-            self.statusbar.showMessage(
+            message = (
                 f"Mask imported: {np.sum(mask):,} of {mask.size:,} pixels unmasked"
             )
-
+            if skipped:
+                message += f". Skipped (other detector shape): {_skipped_text(skipped)}"
+            if changed_on_disk:
+                names = ", ".join(changed_on_disk)
+                logger.warning(f"Mask Editor source changed on disk: {names}")
+                message += (
+                    f". The editor's file changed on disk ({names}): it got only "
+                    "your edits, not the editor's whole mask"
+                )
             self.update_plot()
+            # after the redraw: starting a plot writes its own status message
+            self.statusbar.showMessage(message)
 
         except Exception as e:
             logger.error(f"Failed to import mask: {e}")
@@ -2832,27 +3573,53 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 else 0
             )
 
-            xf_list = self.vk.get_xf_list()
-            if xf_list:
-                # Apply partition maps to all loaded XpcsFile objects (BUG-001 fix)
-                dqmap = partition.get("dynamic_roi_map")
-                sqmap = partition.get("static_roi_map")
-                for xf in xf_list:
-                    if dqmap is not None:
-                        xf.dqmap = dqmap
-                    if sqmap is not None:
-                        xf.sqmap = sqmap
+            xf_list = self.vk.get_xf_list() or []
+            dqmap = partition.get("dynamic_roi_map")
+            sqmap = partition.get("static_roi_map")
+            # Each target takes the maps only if they have ITS detector shape.
+            accepted, skipped = _split_by_detector_shape(
+                xf_list, [m for m in (dqmap, sqmap) if m is not None]
+            )
+            if skipped:
+                logger.warning(
+                    f"Partition not applied to {len(skipped)} file(s): "
+                    f"{_skipped_text(skipped)}"
+                )
+            if xf_list and not accepted:
+                self.statusbar.showMessage(
+                    f"Partition not imported: {_skipped_text(skipped)}"
+                )
+                return
+
+            # Apply partition maps to the matching loaded XpcsFile objects
+            # (BUG-001 fix). DISPLAY ONLY: stored under separate names that only
+            # the Q-map displays read (XpcsFile.get_display_qmap). xf.dqmap /
+            # xf.sqmap stay the file's own maps, which the G2/two-time bins, the
+            # ROI calculations and the G2 map's detector image are bound to.
+            for xf in accepted:
+                if dqmap is not None:
+                    xf.display_dqmap = dqmap
+                if sqmap is not None:
+                    xf.display_sqmap = sqmap
+
+            self._display_partition_version += 1
+            self._invalidate_plots()
 
             logger.info(
                 f"Partition exported from SimpleMask: {dq_num} dynamic bins, "
-                f"{sq_num} static bins — applied to {len(xf_list) if xf_list else 0} file(s)"
+                f"{sq_num} static bins - applied to {len(accepted)} file(s)"
             )
 
-            self.statusbar.showMessage(
-                f"Partition imported: {dq_num} dynamic Q-bins, {sq_num} static Q-bins"
+            message = (
+                f"Partition imported for display: {dq_num} dynamic Q-bins, "
+                f"{sq_num} static Q-bins (existing G2/two-time results keep "
+                "the file's own Q bins)"
             )
-
+            if skipped:
+                message += f". Skipped (other detector shape): {_skipped_text(skipped)}"
             self.update_plot()
+            # after the redraw: starting a plot writes its own status message
+            self.statusbar.showMessage(message)
 
         except Exception as e:
             logger.error(f"Failed to import partition: {e}")
@@ -3000,6 +3767,61 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             # New file: use its remembered qbin (default 0), not the old
             # combobox index left over from the previous file.
             current_selection = self._twotime_qbin_memory.get(fname, 0)
+
+        # Resolve the remembered bin against the LOADED revision before any
+        # panel is drawn: after a replaced file is reloaded the ordinal may name
+        # another bin or none. Every panel is then drawn from this one bin.
+        no_c2_bins = False
+        xf_two = None
+        if fname is not None and self.vk is not None:
+            xf_two = next(
+                iter(
+                    self.vk.get_xf_list(
+                        self.get_selected_rows(), filter_atype="Twotime"
+                    )
+                ),
+                None,
+            )
+        if xf_two is not None:
+            bins_memory = self._twotime_qbin_bins
+            bins_memory_before = bins_memory.get(fname)
+            resolved_sel, bins = _resolve_twotime_selection(
+                xf_two, current_selection, bins_memory.get(fname)
+            )
+            if bins is not None:
+                _remember_twotime_qbin(bins_memory, fname, bins)
+                before = bins_memory_before
+                if (
+                    resolved_sel is not None
+                    and before is not None
+                    and before != bins
+                    and 0 <= current_selection < len(before)
+                    and before[current_selection] not in bins
+                ):  # the remembered bin left the reloaded file: say what is shown
+                    _report_vanished_twotime_bin(
+                        self,
+                        "previously selected",
+                        before[current_selection],
+                        os.path.basename(fname),
+                        bins[resolved_sel],
+                    )
+            no_c2_bins = resolved_sel is None
+            if resolved_sel is not None and resolved_sel != current_selection:
+                current_selection = resolved_sel
+                _remember_twotime_qbin(
+                    self._twotime_qbin_memory, fname, current_selection
+                )
+                combo = self.comboBox_twotime_selection
+                slider = self.horizontalSlider_twotime_selection
+                if 0 <= current_selection < combo.count():
+                    combo.blockSignals(True)
+                    slider.blockSignals(True)
+                    try:
+                        combo.setCurrentIndex(current_selection)
+                        slider.setValue(current_selection)
+                    finally:
+                        combo.blockSignals(False)
+                        slider.blockSignals(False)
         logger.debug(
             f"plot_twotime called: dryrun={dryrun}, ComboBox currentIndex={current_selection}, count={self.comboBox_twotime_selection.count()}"
         )
@@ -3027,6 +3849,26 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if not self.mp_2t_hdls:
             self.init_twotime_plot_handler()
         new_labels = self.vk.plot_twotime(self.mp_2t_hdls, **kwargs)
+        if no_c2_bins:
+            self.statusbar.showMessage(
+                "This two-time file has no processed Q bins: no C2 to show"
+            )
+        if highlight_xy is not None:
+            # The renderer plotted the bin under the click; make the controls and
+            # the remembered selection show that bin, not the previous one.
+            xf_list = self.vk.get_xf_list(kwargs["rows"], filter_atype="Twotime")
+            if xf_list:
+                resolved = xf_list[0].get_twotime_maps(
+                    auto_crop=kwargs["auto_crop"],
+                    highlight_xy=highlight_xy,
+                    selection=current_selection,
+                )[2]
+                if resolved is not None:
+                    current_selection = int(resolved)
+                    if fname is not None:
+                        _remember_twotime_qbin(
+                            self._twotime_qbin_memory, fname, current_selection
+                        )
         if new_labels is not None:
             logger.debug(f"Repopulating ComboBox with new labels: {new_labels}")
             # current_selection already holds the right target: the
@@ -3154,27 +3996,53 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             rows = self.get_selected_rows()
             xf_list = self.vk.get_xf_list(rows)
 
-            # Force fresh G2 fitting for all files to ensure fresh input data
-            for xf in xf_list:
-                if hasattr(xf, "fit_summary") and xf.fit_summary is not None:
-                    # Get current G2 parameters from UI
-                    g2_bounds, g2_fit_flag, g2_fit_func = self.check_g2_fitting_number()
-                    g2_params = self.check_g2_number()
-                    g2_q_range = (g2_params[0], g2_params[1])
-                    g2_t_range = (g2_params[2], g2_params[3])
+            # Force fresh G2 fitting for all files to ensure fresh input data.
+            # The G2 Q boxes are in the FIRST file's unit (like every G2 plot):
+            # each file is refitted with the range in its own unit, and a file
+            # with no Q bin in it is set aside individually (it keeps its
+            # previous results) instead of aborting the whole rebuild.
+            from .module import g2mod
 
-                    # Force fresh G2 fitting to provide fresh input for tau-q
-                    logger.info(
-                        f"Forcing fresh G2 fitting for {xf.label} before tau-q analysis"
-                    )
+            g2_bounds, g2_fit_flag, g2_fit_func = self.check_g2_fitting_number()
+            g2_params = self.check_g2_number()
+            g2_q_range = g2mod.effective_q_range(
+                self.g2_qauto.isChecked(), (g2_params[0], g2_params[1])
+            )
+            g2_t_range = (
+                None if self.g2_tauto.isChecked() else (g2_params[2], g2_params[3])
+            )
+            shared = g2mod._shared_q_axis(xf_list) if xf_list else None
+            refits, not_refitted = [], {}
+            for xf in xf_list:
+                if not (hasattr(xf, "fit_summary") and xf.fit_summary is not None):
+                    continue
+                try:
+                    own_range = g2mod.q_range_in_file_unit(xf, g2_q_range, shared)
+                    if not len(xf.qmap.get_qbin_in_qrange(own_range)[0]):
+                        raise ValueError(f"no Q bins in range {g2_q_range}")
+                except ValueError as exc:
+                    not_refitted[xf.label] = str(exc)
+                    continue
+                refits.append((xf, own_range))
+            for xf, own_range in refits:
+                # Force fresh G2 fitting to provide fresh input for tau-q
+                logger.info(
+                    f"Forcing fresh G2 fitting for {xf.label} before tau-q analysis"
+                )
+                try:
                     xf.fit_g2(
-                        g2_q_range,
+                        own_range,
                         g2_t_range,
                         g2_bounds,
                         g2_fit_flag,
                         g2_fit_func,
                         force_refit=True,
                     )
+                except MemoryError:
+                    raise  # says nothing about the file
+                except Exception as exc:
+                    logger.exception("G2 refit of %s failed", xf.label)
+                    not_refitted[xf.label] = str(exc)
 
             # Now force fresh tau-q fitting with the fresh G2 results
             kwargs["force_refit"] = True
@@ -3188,6 +4056,14 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             # ALSO update left panel parameter plots with fresh data
             logger.info("Updating diffusion parameter plots with fresh results")
             self.init_diffusion()
+
+            if not_refitted:
+                self.statusbar.showMessage(
+                    "Diffusion: G2 not refitted for "
+                    + "; ".join(f"{name} ({why})" for name, why in not_refitted.items())
+                    + " - its previous fit is kept",
+                    10000,
+                )
 
             logger.info("plot_diffusion completed successfully")
             return None
@@ -3261,6 +4137,27 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 save_name = "Avg" + self.vk.target[0]
                 self.avg_save_name.setText(save_name)
 
+    def _baseline_qindex_for_job(self) -> int:
+        """The baseline Q index of the job; lowered to the last bin of the selected
+        file with the fewest Q bins when the box asks for one beyond it (the
+        status-bar note is shown by ``submit_job`` once the list has refreshed)."""
+        index = self.avg_qindex.value()
+        self._avg_qindex_note = ""
+        counts = []
+        for xf in self.vk.get_xf_list(filter_atype="Multitau"):
+            g2 = getattr(xf, "g2", None)
+            if g2 is not None and np.ndim(g2) == 2:
+                counts.append(int(np.shape(g2)[1]))
+        if not counts or index < min(counts) or min(counts) < 1:
+            return index
+        fewest = min(counts)
+        self.avg_qindex.setValue(fewest - 1)
+        self._avg_qindex_note = (
+            f"baseline Q index lowered from {index} to {fewest - 1}: "
+            f"the selected files have {fewest} Q bins"
+        )
+        return fewest - 1
+
     def submit_job(self):
         if self.vk is None:
             self.statusbar.showMessage("No directory loaded", 2000)
@@ -3301,7 +4198,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "chunk_size": int(self.cb_avg_chunk_size.currentText()),
             "avg_blmin": self.avg_blmin.value(),
             "avg_blmax": self.avg_blmax.value(),
-            "avg_qindex": self.avg_qindex.value(),
+            "avg_qindex": self._baseline_qindex_for_job(),
             "avg_window": self.avg_window.value(),
             "fields": avg_fields,
         }
@@ -3314,11 +4211,14 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         error = self.vk.submit_job(**kwargs)
         if not self.vk.target:
             self._close_g2_regroup()
+            self._clear_saxs2d_view()  # the list was emptied into the job
         self.update_box(self.vk.target, mode="target")
         if error:  # after update_box, which writes to the status bar too
             self.statusbar.showMessage(
                 _refused_output(kwargs["save_path"], error), 8000
             )
+        elif self._avg_qindex_note:
+            self.statusbar.showMessage(self._avg_qindex_note, 8000)
 
     def update_avg_info(self):
         if self.vk is None:
@@ -3535,7 +4435,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "show_fit": False,  # G2 tab shows raw data only (fitting is on g2 fitting tab)
             "show_label": self.g2_show_label.isChecked(),
             "plot_type": self.g2_plot_type.currentText(),
-            "q_range": (p[0], p[1]),
+            "q_range": self._g2_q_range(),
             "t_range": (p[2], p[3]),
             "y_range": (p[4], p[5]),
             "y_auto": self.g2_yauto.isChecked(),
@@ -3582,7 +4482,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "show_fit": True,  # Always show fit when refitting
             "show_label": self.g2_show_label.isChecked(),
             "plot_type": self.g2_plot_type.currentText(),
-            "q_range": (p[0], p[1]),
+            "q_range": self._g2_q_range(),
             "t_range": (p[2], p[3]),
             "y_range": (p[4], p[5]),
             "y_auto": self.g2_yauto.isChecked(),
@@ -3644,7 +4544,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "show_fit": True,  # Always show fit on the fitting tab
             "show_label": self.g2_show_label.isChecked(),
             "plot_type": self.g2_plot_type.currentText(),
-            "q_range": (p[0], p[1]),
+            "q_range": self._g2_q_range(),
             "t_range": (p[2], p[3]),
             "y_range": (p[4], p[5]),
             "y_auto": self.g2_yauto.isChecked(),
@@ -3870,10 +4770,41 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.update_box(self.vk.source, mode="source")
             self.apply_filter_to_source()
             logger.info(f"reload_source: completed, {len(self.vk.source)} files loaded")
+            self._on_reloaded_files()
         finally:
             self.pushButton_11.setText("reload")
             self.pushButton_11.setEnabled(True)
             self.pushButton_11.parent().repaint()
+
+    def _on_reloaded_files(self) -> None:
+        """React to Reload: everything shown or stored for a target file whose
+        revision changed on disk belongs to the old revision and is dropped."""
+        replaced = self.vk.replaced_paths
+        changed = [
+            n
+            for n in self.vk.target
+            if os.path.normpath(os.path.join(self.vk.path, n)) in replaced
+        ]
+        bkg_replaced = bool(getattr(self.vk, "background_replaced", False))
+        if bkg_replaced and self.vk.meta.get("saxs1d_bkg_path") is None:
+            # the kernel dropped a vanished background: do not show its path
+            self.le_bkg_fname.clear()
+        if not self.vk.target:
+            return
+        # Bundles of any other stale revision (file rewritten, then read again
+        # before this reload) go too.
+        evicted = self._evict_stale_bayesian()
+        if not changed and not evicted:
+            if bkg_replaced:
+                # SAXS-1D's request carries the background revision, so it is redrawn
+                self.update_plot()
+            return
+        # The loaded files' own display partition died with their old objects.
+        self._display_partition_version += 1
+        self._invalidate_plots()
+        if changed and hasattr(self, "mp_g2_fitting"):
+            self.mp_g2_fitting.clear()  # a fit of the old revision (view-only tab)
+        self.update_plot()
 
     def load_path(self, path=None, debug=False):
         """
@@ -3927,6 +4858,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         folder = os.path.abspath(folder)
         self._close_g2_regroup()
         self._reset_g2_fit_bounds()
+        # New directory: no in-flight plot (any tab) may repaint the new workspace.
+        self._retire_plot_operations()
         self.work_dir.setText(folder)
         logger.info(f"Loading data from: {sanitize_path(folder)}")
 
@@ -3961,22 +4894,44 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         # do not leak into the new session.
         self.plot_kwargs_record = {v: {} for _, v in tab_mapping.items()}
 
-        # Clear Bayesian fitting state from previous dataset
-        self._g2_bayesian_results = {}
-        self._g2_bayesian_data = None
-        self._g2_bayesian_model_func = None
-        self._g2_bayesian_worker = None
-        self._g2_batch_model_func = None
-        self._g2_batch_q_range = None
-        self._g2_batch_t_range = None
-        self._g2_batch_t_el = None
-        self._g2_batch_q_arr = None
-        self._g2_batch_fit_func_name = None
-        self._g2_batch_target_xf = None
-        self._diff_bayesian_result = None
-        self._diff_bayesian_data = None
+        self._reset_bayesian_state()
+
+        # Trigger plot update to show proper empty states since no files are auto-added
+        self.update_plot()
+
+    def _reset_bayesian_state(self):
+        """Forget every Bayesian result and in-flight fit of the old dataset.
+
+        Running fits are asked to stop and their launch records are dropped,
+        so a late completion callback no longer matches and is ignored.
+        """
+        # Stop the running batch BEFORE clearing the state its callbacks use.
         if self._g2_batch_coordinator is not None:
             self._cancel_g2_bayesian_batch()
+        self._g2_batch_launch = None
+
+        # Buttons are restored only for a fit that was actually running, so a
+        # button disabled at start-up (NumPyro missing) stays disabled.
+        g2_was_running = getattr(self, "_g2_bayesian_worker_active", False)
+        diff_was_running = getattr(self, "_diff_bayesian_worker_active", False)
+        for name in ("_g2_bayesian_worker", "_diff_bayesian_worker"):
+            worker = getattr(self, name, None)
+            if worker is not None and hasattr(worker, "cancel"):
+                worker.cancel()
+            setattr(self, name, None)
+        self._g2_bayesian_worker_active = False
+        self._diff_bayesian_worker_active = False
+        self._g2_bayesian_launch = None
+        self._diff_bayesian_launch = None
+        self._g2_bayesian_store = {}
+        self._diff_bayesian_store = {}
+        self._close_bayesian_windows(everything=True)
+        if g2_was_running:
+            self.btn_g2_bayesian.setEnabled(True)
+            self.btn_g2_bayesian.setText(f"Fit Q-{self.sb_g2_bayesian_qidx.value()}")
+        if diff_was_running:
+            self.btn_diff_bayesian.setEnabled(True)
+            self.btn_diff_bayesian.setText("Fit Bayesian")
         if hasattr(self, "btn_g2_diagnosis"):
             self.btn_g2_diagnosis.setEnabled(False)
         if hasattr(self, "btn_diff_diagnosis"):
@@ -3984,8 +4939,133 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if hasattr(self, "btn_g2_plot_all_q"):
             self.btn_g2_plot_all_q.setEnabled(False)
 
-        # Trigger plot update to show proper empty states since no files are auto-added
-        self.update_plot()
+    # ------------------------------------------------------------------
+    # Bayesian state follows the revision / membership of its files
+    # ------------------------------------------------------------------
+
+    def _rewire_without_args(self, signal, slot_name: str) -> None:
+        """Replace ``signal -> self.<slot_name>`` by a zero-argument adapter."""
+        try:
+            signal.disconnect(getattr(self, slot_name))
+        except (RuntimeError, TypeError):
+            logger.warning("could not re-wire %s", slot_name, exc_info=True)
+            return
+        signal.connect(lambda: getattr(self, slot_name)())
+
+    def _forget_window(self, attr: str, window) -> None:
+        """Drop ``self.<attr>`` if it is still *window* (a destroyed old window
+        must not clear the reference to the newer one that replaced it)."""
+        if getattr(self, attr, None) is window:
+            setattr(self, attr, None)
+            if attr == "_bayesian_plot_dialog":
+                self._bayesian_plot_snapshot = None
+
+    def _close_bayesian_windows(self, *, everything=False, is_gone=None) -> int:
+        """Close the diagnosis / All-Q windows whose OWN identity satisfies
+        ``is_gone(file name, revision)`` (every one when *everything*).
+        Returns how many were closed.
+
+        The windows are asked, not the stores: a window keeps showing the
+        bundle it was built from even after a refit replaced it in the store.
+        """
+        closed = 0
+        for win_attr in ("_g2_diagnosis_window", "_diff_diagnosis_window"):
+            win = getattr(self, win_attr, None)
+            if win is not None and (
+                everything or (is_gone is not None and win.matches(is_gone))
+            ):
+                # closed AND released: a hidden window would keep the evicted
+                # posterior and its observations alive
+                win.close()
+                win.deleteLater()
+                setattr(self, win_attr, None)
+                closed += 1
+        dialog = getattr(self, "_bayesian_plot_dialog", None)
+        snapshot = getattr(self, "_bayesian_plot_snapshot", None)
+        if dialog is not None and (
+            everything
+            or (
+                is_gone is not None
+                and snapshot is not None
+                and is_gone(snapshot.fname, snapshot.revision)
+            )
+        ):
+            dialog.close()
+            self._forget_window("_bayesian_plot_dialog", dialog)
+            closed += 1
+        return closed
+
+    def _drop_bayesian(self, is_gone) -> int:
+        """Evict every Bayesian result of a ``(file name, revision)`` for which
+        ``is_gone(fname, revision)`` holds: stored bundles, open windows that
+        show such a file (asked directly), fits in flight (cancelled; their late completion no longer
+        matches a launch and is ignored) and an All-Q dialog.  Returns how many
+        things were dropped."""
+        n = 0
+        for store in (self._g2_bayesian_store, self._diff_bayesian_store):
+            for key in [k for k in store if is_gone(k[0], k[1])]:
+                del store[key]
+                n += 1
+
+        launch = self._g2_bayesian_launch
+        if launch is not None and is_gone(
+            launch.fname, self._g2_bayesian_launch_revision
+        ):
+            worker = self._g2_bayesian_worker
+            if worker is not None and hasattr(worker, "cancel"):
+                worker.cancel()
+            self._g2_bayesian_worker = None
+            self._g2_bayesian_launch = None
+            self._g2_bayesian_worker_active = False
+            self.btn_g2_bayesian.setEnabled(True)
+            self.btn_g2_bayesian.setText(f"Fit Q-{self.sb_g2_bayesian_qidx.value()}")
+            n += 1
+        launch = self._diff_bayesian_launch
+        if launch is not None and is_gone(
+            launch.fname, self._diff_bayesian_launch_revision
+        ):
+            worker = self._diff_bayesian_worker
+            if worker is not None and hasattr(worker, "cancel"):
+                worker.cancel()
+            self._diff_bayesian_worker = None
+            self._diff_bayesian_launch = None
+            self._diff_bayesian_worker_active = False
+            self.btn_diff_bayesian.setEnabled(True)
+            self.btn_diff_bayesian.setText("Fit Bayesian")
+            n += 1
+        batch = self._g2_batch_launch
+        if batch is not None and is_gone(batch["fname"], batch.get("revision")):
+            self._cancel_g2_bayesian_batch()
+            self._g2_batch_launch = None  # late per-bin results are ignored
+            n += 1
+
+        n += self._close_bayesian_windows(is_gone=is_gone)
+
+        if n:
+            self._refresh_bayesian_buttons()
+        return n
+
+    def _refresh_bayesian_buttons(self) -> None:
+        q_idx = self.sb_g2_bayesian_qidx.value()
+        has_result = self._g2_current_bundle() is not None
+        self.btn_g2_diagnosis.setEnabled(has_result)
+        self.btn_g2_diagnosis.setText(
+            f"Diagnosis Q-{q_idx}" if has_result else f"Diagnosis Q-{q_idx} (no fit)"
+        )
+        self.btn_diff_diagnosis.setEnabled(bool(self._diff_bayesian_store))
+
+    def _evict_stale_bayesian(self) -> int:
+        """Drop results whose file is no longer the revision they came from."""
+        return self._drop_bayesian(lambda fname, rev: _revision_of(fname) != rev)
+
+    def _sync_bayesian_to_targets(self) -> int:
+        """Drop results of files that are no longer in the target list."""
+        if self.vk is None or not hasattr(self, "_diff_bayesian_store"):
+            return 0
+        live = {os.path.normpath(os.path.join(self.vk.path, n)) for n in self.vk.target}
+        return self._drop_bayesian(
+            lambda fname, _rev: fname is None or os.path.normpath(fname) not in live
+        )
 
     def update_box(self, file_list, mode="source"):
         if file_list is None:
@@ -4004,11 +5084,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             file_list.layoutChanged.emit()
             self.box_target.repaint()
             self.list_view_target.repaint()
-            max_size = len(file_list) - 1
-            self.horizontalSlider_saxs2d_selection.setMaximum(max_size)
-            self.horizontalSlider_saxs2d_selection.setValue(0)
-            self.spinBox_saxs2d_selection.setMaximum(max_size)
-            self.spinBox_saxs2d_selection.setValue(0)
+            self._sync_bayesian_to_targets()
+            self._sync_saxs2d_selection()
         self.statusbar.showMessage("Target file list updated.", 1000)
         return
 
@@ -4224,12 +5301,17 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 self.list_view_target.setCurrentIndex(model.index(idx, 0))
         self.list_view_target.repaint()
         self.update_plot()
+        self._sync_saxs2d_selection()  # the rows moved; the drawn file did not
         return
 
     def remove_target(self):
+        if self.vk is None:
+            return
         rmv_list = []
         for x in self.list_view_target.selectedIndexes():
             rmv_list.append(x.data())
+        if not rmv_list:
+            return
 
         logger.debug(f"remove_target: Removing {len(rmv_list)} files from target list")
 
@@ -4247,16 +5329,42 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if self.vk.target in [[], None] or len(self.vk.target) == 0:
             logger.debug("remove_target: All files removed, resetting GUI")
             self.reset_gui()
+            self._clear_saxs2d_view()
         self.update_box(self.vk.target, mode="target")
+        if (
+            self.vk.target
+            and getattr(self.pg_saxs, "rendered_frame", None) is not None
+            and not self._saxs2d_rendered_rows()
+        ):
+            # the SAXS image on screen is of a file that just left the list
+            self.update_plot()
+
+    def _clear_saxs2d_view(self) -> None:
+        """Nothing is left to show: the SAXS-2D image and its rendered-frame record go."""
+        self._retire_plot_operations("saxs_2d")
+        self.pg_saxs.clear()
+
+    def _retire_plot_operations(self, plot_type: str | None = None) -> None:
+        """Cancel in-flight plot operations (all, or only those of *plot_type*).
+
+        The caller redraws (or has reset) the affected tabs itself, so no
+        deferred request is replayed from here.
+        """
+        self._retiring_plots = True
+        try:
+            for operation_id, op_type in list(self.active_plot_operations.items()):
+                if plot_type is not None and op_type != plot_type:
+                    continue
+                if self.progress_manager.is_operation_active(operation_id):
+                    self.progress_manager.cancel_operation_ui(operation_id)
+                else:
+                    self.cancel_async_operation(operation_id)
+                self._plot_pending.discard(op_type)
+        finally:
+            self._retiring_plots = False
 
     def _reset_g2_fit_bounds(self) -> None:
-        for operation_id, plot_type in list(self.active_plot_operations.items()):
-            if plot_type != "g2":
-                continue
-            if self.progress_manager.is_operation_active(operation_id):
-                self.progress_manager.cancel_operation_ui(operation_id)
-            else:
-                self.cancel_async_operation(operation_id)
+        self._retire_plot_operations("g2")
         self._g2_fit_bounds_initialized = False
 
     def reset_gui(self):
@@ -4296,6 +5404,14 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.source_model = self.vk.source_search
         self.update_box(self.source_model, mode="source")
         self.list_view_source.selectAll()
+
+    def _g2_q_range(self):
+        """The Q range the G2 view is using: ``None`` (every bin) when the "auto"
+        box is checked, else the Q boxes. The one source of the G2 Q selection."""
+        from .module import g2mod
+
+        p = self.check_g2_number()
+        return g2mod.effective_q_range(self.g2_qauto.isChecked(), (p[0], p[1]))
 
     def check_g2_number(self, default_val=(0, 0.0092, 1e-8, 1, 0.95, 1.35)):
         keys = (
@@ -4436,14 +5552,56 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
     # Bayesian fitting — G2 tab
     # ------------------------------------------------------------------
 
+    def _g2_bin_table(self):
+        """``(fname, bins)`` of the first selected file for the current Q range.
+
+        ``bins[j]`` is ``(absolute bin ID, q, label)`` of G2 column ``j``; the
+        Q-bin spinbox is only a position in this table.  ``None`` if no file
+        or bin table is available.
+        """
+        if not self.vk:
+            return None
+        rows = self.get_selected_rows()
+        xf_list = self.vk.get_xf_list(rows) if rows else []
+        if not xf_list:
+            return None
+        from .fitting.bayesian_assembly import resolve_g2_bins
+
+        try:
+            return xf_list[0].fname, resolve_g2_bins(xf_list[0], self._g2_q_range())
+        except MemoryError:
+            raise  # says nothing about the file
+        except Exception:
+            logger.debug("Could not resolve the G2 Q-bin table", exc_info=True)
+            return None
+
+    def _g2_first_axis(self):
+        """``(name, unit)`` of the dynamic axis of the first selected file, the
+        one ``_g2_bin_table`` and the Bayesian fits read their Q values in."""
+        rows = self.get_selected_rows()
+        xf_list = self.vk.get_xf_list(rows) if self.vk and rows else []
+        return map_axis(getattr(xf_list[0], "qmap", None) if xf_list else None, 0)
+
+    def _g2_current_bundle(self):
+        """Stored Bayesian bundle of the currently selected physical bin, or
+        ``None`` (no fit yet for *this* bin of *this* file)."""
+        table = self._g2_bin_table()
+        q_idx = self.sb_g2_bayesian_qidx.value()
+        if table is None or not 0 <= q_idx < len(table[1]):
+            return None
+        fname, bins = table
+        return self._g2_bayesian_store.get((fname, _revision_of(fname), bins[q_idx][0]))
+
     def _extract_g2_for_bayesian(self):
-        """Extract (x, y, yerr, q_idx, q_value, fit_func_name) for one Q-bin.
+        """Capture the observations and physical identity of the selected Q-bin.
 
         Returns
         -------
         tuple or None
-            ``(x, y, yerr, q_idx, q_value, fit_func_name)`` on success,
-            ``None`` if data cannot be extracted.
+            ``(bundle, q_idx)``: a :class:`BayesianBundle` without result
+            (observations, file name, absolute bin ID, label, model name) and
+            the relative spinbox position; ``None`` if data cannot be
+            extracted or the bin cannot be identified.
         """
         if not self._guard_no_data("g2"):
             return None
@@ -4454,7 +5612,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         from .module import g2mod
 
         p = self.check_g2_number()
-        q_range = (p[0], p[1])
+        q_range = self._g2_q_range()
         t_range = (p[2], p[3])
 
         result = g2mod.get_data(xf_list, q_range=q_range, t_range=t_range)
@@ -4473,19 +5631,57 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             )
             return None
 
+        bins = self._g2_resolved_bins(xf_list[0], q_range, q_arr)
+        if bins is None:
+            return None
+        bin_id, _, label = bins[q_idx]
+
         q_value = float(q_arr[q_idx])
         x = np.asarray(tel[0])
         y = np.asarray(g2[0][:, q_idx])
         yerr = np.asarray(g2_err[0][:, q_idx])
 
-        # Filter invalid points
-        valid = np.isfinite(y) & np.isfinite(yerr) & (yerr > 0)
-        if not np.any(valid):
-            self.statusbar.showMessage("No valid G2 data for this Q-index", 2000)
+        _, _, fit_func_name = self.check_g2_fitting_number()
+        # Filter invalid points; refuse a selection that cannot identify the model
+        valid, refusal = _g2_bayesian_observations(x, y, yerr, fit_func_name)
+        if refusal is not None:
+            logger.warning("Bayesian fit refused for Q-index %d: %s", q_idx, refusal)
+            self.statusbar.showMessage(f"Bayesian fit not started: {refusal}", 8000)
             return None
 
-        _, _, fit_func_name = self.check_g2_fitting_number()
-        return x[valid], y[valid], yerr[valid], q_idx, q_value, fit_func_name
+        from .fitting.bayesian_assembly import BayesianBundle
+
+        bundle = BayesianBundle.create(
+            xf_list[0].fname,
+            bin_id,
+            label,
+            q_value,
+            fit_func_name,
+            x[valid],
+            y[valid],
+            yerr[valid],
+            q_axis=map_axis(getattr(xf_list[0], "qmap", None), 0),
+        )
+        return bundle, q_idx
+
+    def _g2_resolved_bins(self, xf, q_range, q_arr):
+        """Absolute bin table of *xf* checked against the extracted columns."""
+        from .fitting.bayesian_assembly import resolve_g2_bins
+
+        try:
+            bins = resolve_g2_bins(xf, q_range)
+            ok = len(bins) == len(q_arr) and np.allclose([b[1] for b in bins], q_arr)
+        except MemoryError:
+            raise  # says nothing about the file
+        except Exception:
+            logger.debug("Could not resolve the G2 Q-bin table", exc_info=True)
+            ok = False
+        if not ok:
+            self.statusbar.showMessage(
+                "Cannot identify the physical Q-bins of this selection", 3000
+            )
+            return None
+        return bins
 
     def _on_g2_qbin_changed(self, q_idx):
         """Handle Q-bin spinbox value change in g2 fitting tab.
@@ -4497,7 +5693,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         #    This provides immediate, visible confirmation that the
         #    spinbox value is connected to the Bayesian actions.
         self.btn_g2_bayesian.setText(f"Fit Q-{q_idx}")
-        has_result = q_idx in self._g2_bayesian_results
+        bundle = self._g2_current_bundle()
+        has_result = bundle is not None
         self.btn_g2_diagnosis.setEnabled(has_result)
         if has_result:
             self.btn_g2_diagnosis.setText(f"Diagnosis Q-{q_idx}")
@@ -4508,17 +5705,15 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         highlighted = self._highlight_g2_subplot(q_idx)
 
         # 3. Show Q-value in status bar
+        # The spinbox addresses a position in the current Q range: name the
+        # physical bin from the same table Fit and Diagnosis use.
         q_label = ""
-        rows = self.get_selected_rows()
-        if rows and self.vk:
-            try:
-                xf_list = self.vk.get_xf_list(rows=rows, filter_atype="Multitau")
-                if xf_list:
-                    q_arr = xf_list[0].qd
-                    if q_idx < len(q_arr):
-                        q_label = f"q = {q_arr[q_idx]:.4g} {Q_UNIT_DISPLAY}"
-            except Exception:
-                pass
+        table = self._g2_bin_table()
+        if table is not None and 0 <= q_idx < len(table[1]):
+            _, q_bin, label = table[1][q_idx]
+            # the bin's value is in the FILE's own axis name and unit
+            axis_name, axis_unit = self._g2_first_axis()
+            q_label = f"{axis_name} = {q_bin:.4g} {axis_unit} ({label})"
 
         if q_label:
             self.statusbar.showMessage(f"Q-bin {q_idx}: {q_label}", 3000)
@@ -4529,21 +5724,16 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             )
 
         # 4. Auto-update diagnosis window if open
-        if (
-            self._g2_diagnosis_window is not None
-            and self._g2_diagnosis_window.isVisible()
-        ):
+        window = self._g2_diagnosis_window
+        if window is not None and window.isVisible():
             if has_result:
-                extracted = self._extract_g2_for_bayesian()
-                if extracted is not None:
-                    x, y, yerr, _, q_value, _ = extracted
-                    fit_result = self._g2_bayesian_results[q_idx]
-                    self._g2_bayesian_data = (x, y, yerr, q_idx, q_value)
-                    self._update_g2_diagnosis(fit_result, x, y, yerr, q_value)
+                # The stored observations are shown with the stored posterior;
+                # nothing is re-extracted from the current selection.
+                self._update_g2_diagnosis(bundle)
             else:
-                # Show placeholder in diagnosis window title
-                title = f"G2 Bayesian Diagnosis \u2014 Q-bin {q_idx} (no fit yet)"
-                self._g2_diagnosis_window.setWindowTitle(title)
+                # Explicit empty state: never another bin's posterior under
+                # this bin's title.
+                window.clear(f"G2 Bayesian Diagnosis \u2014 Q-bin {q_idx} (no fit yet)")
 
     def _highlight_g2_subplot(self, q_idx):
         """Highlight the selected Q-bin subplot in the g2 fitting plot grid.
@@ -4631,20 +5821,14 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if extracted is None:
             return
 
-        x, y, yerr, q_idx, q_value, fit_func_name = extracted
+        bundle, q_idx = extracted
+        x, y, yerr, q_value = bundle.x, bundle.y, bundle.yerr, bundle.q_value
+        self._g2_bayesian_launch_revision = _revision_of(bundle.fname)
 
         from .fitting import fit_double_exp, fit_single_exp
-        from .fitting.models import double_exp_func, single_exp_func
         from .threading.bayesian_worker import BayesianFitWorker
 
-        if fit_func_name == "single":
-            fit_func = fit_single_exp
-            self._g2_bayesian_model_func = single_exp_func
-        else:
-            fit_func = fit_double_exp
-            self._g2_bayesian_model_func = double_exp_func
-
-        self._g2_bayesian_data = (x, y, yerr, q_idx, q_value)
+        fit_func = fit_single_exp if bundle.model_name == "single" else fit_double_exp
 
         warmup = self.sb_g2_bayesian_warmup.value()
         samples = self.sb_g2_bayesian_samples.value()
@@ -4656,11 +5840,12 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             samples,
             chains,
         )
+        # Private writable copies: the bundle's own arrays stay untouched.
         worker = BayesianFitWorker(
             fit_func=fit_func,
-            x=x,
-            y=y,
-            yerr=yerr,
+            x=np.array(x),
+            y=np.array(y),
+            yerr=np.array(yerr),
             q_index=q_idx,
             q_value=q_value,
             context="g2",
@@ -4669,21 +5854,32 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 "num_samples": samples,
                 "num_chains": chains,
             },
+            launch=bundle,
         )
         worker.signals.finished.connect(self._on_g2_bayesian_finished)
         worker.signals.error.connect(self._on_g2_bayesian_error)
         worker.signals.cancelled.connect(self._on_g2_bayesian_cancelled)
 
+        self._g2_bayesian_launch = bundle
         self._g2_bayesian_worker = worker
         self._g2_bayesian_worker_active = True
         self.btn_g2_bayesian.setText(f"Cancel Q-{q_idx}")
-        self.statusbar.showMessage(f"Bayesian fit running for Q={q_value:.4g}...", 0)
+        self.statusbar.showMessage(f"Bayesian fit running for {bundle.q_text}...", 0)
         self.thread_pool.start(worker)
 
     def _on_g2_bayesian_finished(self, result):
         """Handle successful G2 Bayesian fit."""
+        launch = result.get("launch") if isinstance(result, dict) else None
+        if result is not None and (
+            launch is None or launch is not self._g2_bayesian_launch
+        ):
+            # A superseded fit (workspace reset, newer launch): drop it.
+            logger.info("Ignoring Bayesian G2 result of a superseded fit")
+            return
+        launch_revision = self._g2_bayesian_launch_revision
         self._g2_bayesian_worker_active = False
         self._g2_bayesian_worker = None
+        self._g2_bayesian_launch = None
         self.btn_g2_bayesian.setEnabled(True)
         q_idx_current = self.sb_g2_bayesian_qidx.value()
         self.btn_g2_bayesian.setText(f"Fit Q-{q_idx_current}")
@@ -4692,15 +5888,25 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.statusbar.showMessage("Bayesian fit returned no result", 2000)
             return
 
-        fit_result = result["fit_result"]
-        q_idx = result["q_index"]
-        q_value = result["q_value"]
+        if _revision_of(launch.fname) != launch_revision:
+            logger.info("Dropping Bayesian G2 result: its data file was replaced")
+            self.statusbar.showMessage(
+                "Bayesian fit discarded: its data file changed on disk while it ran",
+                5000,
+            )
+            return
 
-        self._g2_bayesian_results[q_idx] = fit_result
+        fit_result = result["fit_result"]
+
+        # Commit posterior + the observations/bin it was fitted to as one unit,
+        # keyed by the file revision it was fitted from.
+        done = launch.with_result(fit_result)
+        self._g2_bayesian_store[(done.fname, launch_revision, done.bin_id)] = done
+        self._evict_stale_bayesian()
 
         # Enable diagnosis only if the CURRENT spinbox Q-bin has a result
         # (user may have changed spinbox while the fit was running)
-        has_current = q_idx_current in self._g2_bayesian_results
+        has_current = self._g2_current_bundle() is not None
         self.btn_g2_diagnosis.setEnabled(has_current)
         self.btn_g2_diagnosis.setText(
             f"Diagnosis Q-{q_idx_current}"
@@ -4708,16 +5914,40 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             else f"Diagnosis Q-{q_idx_current} (no fit)"
         )
 
-        converged = fit_result.diagnostics.converged
-        status = "converged" if converged else "NOT converged"
-        self.statusbar.showMessage(
-            f"Bayesian fit done for Q={q_value:.4g} ({status})", 4000
-        )
+        self._announce_bayesian_fit(launch.q_text, fit_result)
+
+    def _announce_bayesian_fit(self, what: str, fit_result) -> None:
+        """Status-bar text (and a warning toast) for a finished Bayesian fit.
+
+        A fit whose diagnostics did not converge is kept for the diagnosis
+        views only; it is not a measurement.  A single chain cannot be assessed.
+        """
+        if fit_result.diagnostics.converged:
+            self.statusbar.showMessage(
+                f"Bayesian fit done for {what} (converged)", 4000
+            )
+            return
+        config = getattr(fit_result, "config", None)
+        single = getattr(config, "num_chains", None) == 1
+        text = f"Bayesian fit for {what} did NOT converge: not a measurement"
+        if single:
+            text += "; single-chain runs cannot be assessed (use 2 or more chains)"
+        text += " (kept for diagnosis only)"
+        self.statusbar.showMessage(text, 8000)
+        self.toast_manager.show_warning(text)
+
+    def _is_current_g2_worker(self, worker_id):
+        """True if *worker_id* is the single-Q fit in flight (not a superseded one)."""
+        worker = self._g2_bayesian_worker
+        return worker is not None and getattr(worker, "worker_id", None) == worker_id
 
     def _on_g2_bayesian_error(self, worker_id, error_msg, _tb, _retry):
         """Handle G2 Bayesian fit error."""
+        if not self._is_current_g2_worker(worker_id):
+            return
         self._g2_bayesian_worker_active = False
         self._g2_bayesian_worker = None
+        self._g2_bayesian_launch = None
         self.btn_g2_bayesian.setEnabled(True)
         q_idx_current = self.sb_g2_bayesian_qidx.value()
         self.btn_g2_bayesian.setText(f"Fit Q-{q_idx_current}")
@@ -4726,8 +5956,11 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
     def _on_g2_bayesian_cancelled(self, worker_id, reason):
         """Handle G2 Bayesian fit cancellation."""
+        if not self._is_current_g2_worker(worker_id):
+            return
         self._g2_bayesian_worker_active = False
         self._g2_bayesian_worker = None
+        self._g2_bayesian_launch = None
         self.btn_g2_bayesian.setEnabled(True)
         q_idx_current = self.sb_g2_bayesian_qidx.value()
         self.btn_g2_bayesian.setText(f"Fit Q-{q_idx_current}")
@@ -4743,10 +5976,13 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         Returns
         -------
-        tuple or None
-            ``(specs, q_arr, t_el, fit_func_name)`` on success,
-            where *specs* is a list of dicts for
-            :class:`BatchBayesianCoordinator`, or ``None`` on failure.
+        dict or None
+            Everything the batch needs, captured now: ``specs`` (dicts for
+            :class:`BatchBayesianCoordinator`, each carrying its own
+            :class:`BayesianBundle` as ``launch``), ``q_arr``, ``t_el``,
+            ``g2`` (the fitted observation matrix, NaN where not fitted), ``bin_ids``,
+            ``fit_func_name``, ``fname``, ``xf`` and the Q/delay ranges;
+            ``None`` on failure.
         """
         if not self._guard_no_data("g2"):
             return None
@@ -4757,7 +5993,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         from .module import g2mod
 
         p = self.check_g2_number()
-        q_range = (p[0], p[1])
+        q_range = self._g2_q_range()
         t_range = (p[2], p[3])
 
         result = g2mod.get_data(xf_list, q_range=q_range, t_range=t_range)
@@ -4772,7 +6008,16 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         _, _, fit_func_name = self.check_g2_fitting_number()
 
+        bins = self._g2_resolved_bins(xf_list[0], q_range, q_arr)
+        if bins is None:
+            return None
+
         from .fitting import fit_double_exp, fit_single_exp
+        from .fitting.bayesian_assembly import (
+            BayesianBundle,
+            resolve_bin_axes,
+            resolve_bin_phi,
+        )
 
         fit_func = fit_single_exp if fit_func_name == "single" else fit_double_exp
 
@@ -4782,30 +6027,74 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "num_chains": self.sb_g2_bayesian_chains.value(),
         }
 
+        fname = xf_list[0].fname
         specs: list[dict] = []
+        # Bins that are not sampled at all, with the reason (they stay failed)
+        unidentifiable: dict[int, str] = {}
+        # Exactly the points that enter the fits (NaN elsewhere), for plotting.
+        fitted_g2 = np.full(np.shape(g2[0]), np.nan)
         for q_idx in range(len(q_arr)):
             y = np.asarray(g2[0][:, q_idx])
             yerr = np.asarray(g2_err[0][:, q_idx])
-            valid = np.isfinite(y) & np.isfinite(yerr) & (yerr > 0)
-            if not np.any(valid):
+            valid, refusal = _g2_bayesian_observations(x, y, yerr, fit_func_name)
+            if refusal is not None:
+                unidentifiable[q_idx] = refusal
                 continue
+            fitted_g2[valid, q_idx] = y[valid]
+            bin_id, _, label = bins[q_idx]
+            bundle = BayesianBundle.create(
+                fname,
+                bin_id,
+                label,
+                float(q_arr[q_idx]),
+                fit_func_name,
+                x[valid],
+                y[valid],
+                yerr[valid],
+                q_axis=map_axis(getattr(xf_list[0], "qmap", None), 0),
+            )
             specs.append(
                 {
                     "q_idx": q_idx,
-                    "x": x[valid],
-                    "y": y[valid],
-                    "yerr": yerr[valid],
-                    "q_value": float(q_arr[q_idx]),
+                    "x": np.array(x[valid]),
+                    "y": np.array(y[valid]),
+                    "yerr": np.array(yerr[valid]),
+                    "q_value": bundle.q_value,
                     "fit_func": fit_func,
                     "sampler_kwargs": sampler_kwargs,
+                    "launch": bundle,
                 }
             )
 
+        if unidentifiable:
+            logger.warning(
+                "Bayesian batch: %d Q-bin(s) not sampled: %s",
+                len(unidentifiable),
+                unidentifiable,
+            )
         if not specs:
-            self.statusbar.showMessage("No valid Q-bins for Bayesian fitting", 2000)
+            reason = next(iter(unidentifiable.values()), "no valid observations")
+            self.statusbar.showMessage(
+                f"No Q-bin can be fitted by the Bayesian model: {reason}", 8000
+            )
             return None
 
-        return specs, q_arr, x, fit_func_name
+        return {
+            "unidentifiable": unidentifiable,
+            "specs": specs,
+            "q_arr": q_arr,
+            "t_el": x,
+            "g2": fitted_g2,
+            "bin_ids": [b[0] for b in bins],
+            "bin_phi": resolve_bin_phi(xf_list[0], [b[0] for b in bins]),
+            "bin_axes": resolve_bin_axes(xf_list[0], [b[0] for b in bins]),
+            "fit_func_name": fit_func_name,
+            "fname": fname,
+            "revision": _revision_of(fname),
+            "xf": xf_list[0],
+            "q_range": q_range,
+            "t_range": t_range,
+        }
 
     def _fit_g2_bayesian_all(self):
         """Launch batched Bayesian (NUTS) fit for all Q-bins."""
@@ -4817,28 +6106,21 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if extracted is None:
             return
 
-        specs, q_arr, t_el, fit_func_name = extracted
+        specs = extracted["specs"]
 
         from .fitting.models import double_exp_func, single_exp_func
         from .threading.batch_bayesian_coordinator import BatchBayesianCoordinator
 
-        if fit_func_name == "single":
-            self._g2_batch_model_func = single_exp_func
-        else:
-            self._g2_batch_model_func = double_exp_func
-
-        # Store metadata for assembly — capture target xf and range settings
-        # now so results are stored on the correct file even if selection
-        # changes during batch, and so we can detect t_range/q_range drift
-        p = self.check_g2_number()
-        self._g2_batch_q_range = (p[0], p[1])
-        self._g2_batch_t_range = (p[2], p[3])
-        self._g2_batch_q_arr = q_arr
-        self._g2_batch_t_el = t_el
-        self._g2_batch_fit_func_name = fit_func_name
-        rows = self.get_selected_rows()
-        xf_list = self.vk.get_xf_list(rows)
-        self._g2_batch_target_xf = xf_list[0] if xf_list else None
+        # Everything the assembly needs is captured now, as one record: the
+        # target file, its bin IDs, the fitted ranges and observations.  Plots
+        # later read them from the file's own summary, never from "the last
+        # batch" or from the current selection.
+        self._g2_batch_launch = {
+            **extracted,
+            "model_func": single_exp_func
+            if extracted["fit_func_name"] == "single"
+            else double_exp_func,
+        }
 
         max_workers = self.sb_g2_bayesian_workers.value()
         coordinator = BatchBayesianCoordinator(
@@ -4871,6 +6153,13 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         )
 
         coordinator.start()
+        skipped = extracted["unidentifiable"]
+        if skipped:
+            self.statusbar.showMessage(
+                f"{len(skipped)} Q-bin(s) not sampled (marked failed): "
+                f"{next(iter(skipped.values()))}",
+                8000,
+            )
 
     def _on_g2_batch_progress(self, completed, total, msg):
         """Update progress during batch Bayesian fitting."""
@@ -4880,8 +6169,20 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
     def _on_g2_batch_single_q_done(self, q_idx, result):
         """Store individual Q-bin result for diagnosis access."""
-        if result is not None:
-            self._g2_bayesian_results[q_idx] = result.get("fit_result")
+        # No launch record when the dataset was reset mid-batch: drop the result
+        if result is None or self._g2_batch_launch is None:
+            return
+        # The result travels with the bundle it was launched for (observations,
+        # file, absolute bin ID); commit both as one unit.
+        launch = result.get("launch")
+        fit_result = result.get("fit_result")
+        if launch is None or fit_result is None:
+            return
+        revision = self._g2_batch_launch.get("revision")
+        if _revision_of(launch.fname) != revision:
+            return  # fitted from a revision of the file that is gone
+        done = launch.with_result(fit_result)
+        self._g2_bayesian_store[(done.fname, revision, done.bin_id)] = done
 
     def _on_g2_batch_single_q_error(self, q_idx, error_msg):
         """Log individual Q-bin failure."""
@@ -4890,6 +6191,13 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
     def _on_g2_batch_finished(self, results):
         """Assemble fit_summary from batch results and refresh plots."""
         from .fitting.bayesian_assembly import assemble_fit_summary
+
+        # The workspace was reset (state cleared) after this batch was started.
+        launch = self._g2_batch_launch
+        if launch is None:
+            logger.debug("Ignoring batch Bayesian results: batch state was reset")
+            return
+        self._g2_batch_launch = None  # consumed: a repeated signal is ignored
 
         # Extract FitResult and per-Q timing from worker result dicts
         fit_results: dict[int, object | None] = {}
@@ -4915,34 +6223,68 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 max_time,
             )
 
-        fit_summary = assemble_fit_summary(
-            results=fit_results,
-            q_arr=self._g2_batch_q_arr,
-            t_el=self._g2_batch_t_el,
-            fit_func_name=self._g2_batch_fit_func_name,
-            model_func=self._g2_batch_model_func,
+        # A batch fitted from a revision of the file that has since been
+        # replaced describes nothing that is loaded now: drop it.
+        stale = _revision_of(launch["fname"]) != launch.get("revision")
+        if stale:
+            logger.info("Dropping Bayesian batch result: its data file was replaced")
+            fit_results = {}
+
+        if not stale:
+            # The summary carries its own file, bin IDs, ranges and observations.
+            fit_summary = assemble_fit_summary(
+                results=fit_results,
+                q_arr=launch["q_arr"],
+                t_el=launch["t_el"],
+                fit_func_name=launch["fit_func_name"],
+                model_func=launch["model_func"],
+                fname=launch["fname"],
+                bin_ids=launch["bin_ids"],
+                bin_phi=launch.get("bin_phi"),
+                bin_axes=launch.get("bin_axes"),
+                fit_q_range=launch["q_range"],
+                fit_t_range=launch["t_range"],
+                obs_g2=launch["g2"],
+                obs_t_el=launch["t_el"],
+            )
+
+            # Store on the target file captured at batch start — DUAL STORAGE
+            xf = launch["xf"]
+            if xf is not None:
+                xf.bayesian_fit_summary = fit_summary  # Bayesian owns this
+                xf.bayesian_results = dict(fit_results)  # Per-Q FitResult objects
+                # Do NOT touch xf.fit_summary — NLSQ owns that
+
+        # Only a converged posterior is a measurement; the others are kept for
+        # the diagnosis views (fit_summary's failed_mask says the same).
+        succeeded = sum(
+            1
+            for v in fit_results.values()
+            if v is not None
+            and getattr(getattr(v, "diagnostics", None), "converged", False)
         )
-
-        # Store on the target file captured at batch start — DUAL STORAGE
-        xf = getattr(self, "_g2_batch_target_xf", None)
-        if xf is not None:
-            xf.bayesian_fit_summary = fit_summary  # Bayesian owns this
-            xf.bayesian_results = dict(fit_results)  # Per-Q FitResult objects
-            # Do NOT touch xf.fit_summary — NLSQ owns that
-
-        succeeded = sum(1 for v in fit_results.values() if v is not None)
         total = len(fit_results)
 
         # Complete progress with timing summary
         timing_str = f" ({sum(timings):.0f}s)" if timings else ""
+        message = f"Bayesian fit: {succeeded}/{total} Q-bins converged{timing_str}"
+        not_sampled = launch.get("unidentifiable") or {}
+        if not_sampled:
+            message += (
+                f"; {len(not_sampled)} Q-bin(s) not sampled (failed): "
+                f"{next(iter(not_sampled.values()))}"
+            )
+        if stale:
+            message = "Bayesian fit discarded: its data file changed on disk"
         self.progress_manager.complete_operation(
-            "bayesian_batch_g2",
-            success=True,
-            final_message=f"Bayesian fit: {succeeded}/{total} Q-bins succeeded{timing_str}",
+            "bayesian_batch_g2", success=not stale, final_message=message
         )
 
-        # Restore UI state
-        self._g2_batch_coordinator = None
+        # Restore UI state; the finished coordinator (and the results it holds)
+        # is retired instead of lingering as a child of this window.
+        coordinator, self._g2_batch_coordinator = self._g2_batch_coordinator, None
+        if coordinator is not None:
+            coordinator.dispose()
         self.btn_g2_bayesian_all.setText("Fit All Q")
         self.btn_g2_bayesian.setEnabled(True)
         self.sb_g2_bayesian_workers.setEnabled(True)
@@ -4952,7 +6294,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.btn_g2_plot_all_q.setEnabled(True)
         q_idx_current = self.sb_g2_bayesian_qidx.value()
         self.btn_g2_bayesian.setText(f"Fit Q-{q_idx_current}")
-        has_result = q_idx_current in self._g2_bayesian_results
+        has_result = self._g2_current_bundle() is not None
         self.btn_g2_diagnosis.setEnabled(has_result)
         self.btn_g2_diagnosis.setText(
             f"Diagnosis Q-{q_idx_current}"
@@ -4975,11 +6317,14 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
     def _cancel_g2_bayesian_batch(self):
         """Cancel the running batch Bayesian fitting."""
         if self._g2_batch_coordinator is not None:
+            # cancel() mutes and retires the coordinator; it is deleted once
+            # its still-running workers have reported.
             self._g2_batch_coordinator.cancel()
             self.progress_manager.complete_operation(
                 "bayesian_batch_g2", success=False, final_message="Batch cancelled"
             )
             self._g2_batch_coordinator = None
+            self._g2_batch_launch = None
             self.btn_g2_bayesian_all.setText("Fit All Q")
             self.btn_g2_bayesian.setEnabled(True)
             self.sb_g2_bayesian_workers.setEnabled(True)
@@ -5006,55 +6351,25 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             )
             return
 
-        # Get raw G2 data for overlay — use the SAME ranges that were used
-        # during fitting so scatter points align with fit curves
-        from .module import g2mod
-
-        p = self.check_g2_number()
-        current_q_range = (p[0], p[1])
-        current_t_range = (p[2], p[3])
-
-        # Warn if the user changed q_range or t_range since fitting
-        fit_q_range = self._g2_batch_q_range
-        fit_t_range = self._g2_batch_t_range
-        if fit_q_range is not None and fit_t_range is not None:
-            if current_q_range != fit_q_range or current_t_range != fit_t_range:
-                logger.warning(
-                    "Plot range differs from fit range "
-                    "(fit q=%.4g-%.4g t=%.4g-%.4g, "
-                    "current q=%.4g-%.4g t=%.4g-%.4g); "
-                    "using fit-time ranges for consistency",
-                    *fit_q_range,
-                    *fit_t_range,
-                    *current_q_range,
-                    *current_t_range,
-                )
-                self.statusbar.showMessage(
-                    "Range changed since fit — using fit-time ranges", 3000
-                )
-                current_q_range = fit_q_range
-                current_t_range = fit_t_range
-
-        result = g2mod.get_data(
-            xf_list, q_range=current_q_range, t_range=current_t_range
-        )
-        if result[0] is False or len(result[0]) == 0:
-            self.statusbar.showMessage("No G2 data available", 2000)
-            return
-        _, tel, g2, _g2_err, _ = result
-        g2_data = np.asarray(g2[0], dtype=np.float64)
-        data_t_el = np.asarray(tel[0], dtype=np.float64)
-
+        # The summary is self-contained: it carries the bins, ranges and
+        # observations it was fitted to, so the plot never re-extracts data
+        # with the current (or another file's) selection.  The figure and the
+        # dialog's exports are both built from one snapshot of it.
         from .fitting.viz import plot_bayesian_all_q
 
-        fig = plot_bayesian_all_q(bfs, g2_data, data_t_el=data_t_el)
+        snapshot = _bayesian_export_snapshot(xf)
+        fig = plot_bayesian_all_q(dict(snapshot.summary))
         if fig is None:
             return
 
-        self._show_bayesian_plot_dialog(fig, xf)
+        self._show_bayesian_plot_dialog(fig, snapshot)
 
-    def _show_bayesian_plot_dialog(self, fig, xf):
-        """Display matplotlib figure in a QDialog with export button."""
+    def _show_bayesian_plot_dialog(self, fig, snapshot):
+        """Display matplotlib figure in a QDialog with export button.
+
+        *snapshot* is what the figure shows; the dialog's export reads it, not
+        the viewer's current summary (a newer batch may have replaced that).
+        """
         import matplotlib.pyplot as plt
         from matplotlib.backends.backend_qtagg import (
             FigureCanvasQTAgg,
@@ -5082,20 +6397,24 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         # Export button row
         btn_row = QHBoxLayout()
         btn_export = QPushButton("Export Results")
-        btn_export.clicked.connect(lambda: self._export_bayesian(xf, fig))
+        btn_export.clicked.connect(lambda: self._export_bayesian(snapshot, fig))
         btn_row.addStretch()
         btn_row.addWidget(btn_export)
         layout.addLayout(btn_row)
 
         # Track dialog lifecycle and clean up matplotlib figure on close
         self._bayesian_plot_dialog = dialog
+        self._bayesian_plot_snapshot = snapshot
         dialog.destroyed.connect(lambda: plt.close(fig))
-        dialog.destroyed.connect(lambda: setattr(self, "_bayesian_plot_dialog", None))
+        dialog.destroyed.connect(
+            lambda: self._forget_window("_bayesian_plot_dialog", dialog)
+        )
 
         dialog.show()
 
-    def _export_bayesian(self, xf, fig):
-        """Export Bayesian results: CSV + PDF + netCDF."""
+    def _export_bayesian(self, snapshot, fig):
+        """Export Bayesian results (CSV + PDF/PNG + netCDF) from *snapshot*,
+        the summary and fit results the dialog's figure was built from."""
         from qtpy.QtWidgets import QFileDialog
 
         out_dir = QFileDialog.getExistingDirectory(
@@ -5108,15 +6427,23 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if not out_dir.is_dir():
             self.statusbar.showMessage("Selected path is not a directory", 3000)
             return
-        bfs = getattr(xf, "bayesian_fit_summary", None)
+        bfs = snapshot.summary
         if bfs is None:
             self.statusbar.showMessage("Fit summary is no longer available", 3000)
             return
-        br = getattr(xf, "bayesian_results", None)
+        br = snapshot.results
 
         from .fitting.viz import export_bayesian_csv, export_bayesian_diagnostics
+        from .utils.export_guard import ExportCollisionError, ExportGuard
 
+        # One guard for the whole action: the source data file is an input and
+        # every destination is claimed before it is written.
+        guard = ExportGuard([snapshot.fname] if snapshot.fname else [])
         failures: list[str] = []
+        refused: list[str] = []
+        placeholder = self._has_placeholder_qmap_file(snapshot.fname)
+        if placeholder:
+            logger.warning("%s: %s", snapshot.fname, PLACEHOLDER_QMAP_WARNING)
 
         # 1. CSV parameters
         try:
@@ -5126,7 +6453,16 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 bfs["q_val"],
                 bfs["fit_func"],
                 failed_mask=bfs.get("failed_mask"),
+                nonconverged_mask=bfs.get("nonconverged_mask"),
+                bin_ids=bfs.get("bin_ids"),
+                bin_phi=bfs.get("bin_phi"),
+                bin_axes=bfs.get("bin_axes"),
+                placeholder_q=placeholder,
+                guard=guard,
             )
+        except ExportCollisionError as exc:
+            logger.error("CSV export refused: %s", exc)
+            refused.append(str(exc))
         except Exception:
             logger.exception("CSV export failed")
             failures.append("CSV")
@@ -5139,31 +6475,102 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             logger.warning("Figure was already closed; skipping figure export")
             failures.append("PDF/PNG")
         else:
+            # the figure's Q labels are the file's: a placeholder map says so on it
+            note = (
+                fig.text(
+                    0.5,
+                    1.0,
+                    PLACEHOLDER_QMAP_WARNING,
+                    color="red",
+                    ha="center",
+                    va="top",
+                )
+                if placeholder
+                else None
+            )
             try:
-                fig.savefig(
-                    out_dir / "bayesian_all_q.pdf", dpi=300, bbox_inches="tight"
-                )
-                fig.savefig(
-                    out_dir / "bayesian_all_q.png", dpi=150, bbox_inches="tight"
-                )
-            except Exception:
-                logger.exception("Figure export failed")
-                failures.append("PDF/PNG")
+                for name, dpi in (
+                    ("bayesian_all_q.pdf", 300),
+                    ("bayesian_all_q.png", 150),
+                ):
+                    try:
+                        guard.claim(out_dir / name, "All-Q figure")
+                        fig.savefig(out_dir / name, dpi=dpi, bbox_inches="tight")
+                    except ExportCollisionError as exc:
+                        logger.error("Figure export refused: %s", exc)
+                        refused.append(str(exc))
+                    except Exception:
+                        logger.exception("Figure export failed")
+                        failures.append("PDF/PNG")
+            finally:
+                if note is not None:
+                    note.remove()
 
-        # 3. netCDF diagnostics
+        # 3. netCDF diagnostics (skipped, not failed, when no backend is
+        # installed).  The writer drops the bins the summary marks failed.
+        netcdf_skipped = False
         if br is not None:
             try:
-                export_bayesian_diagnostics(out_dir / "bayesian_diagnostics.nc", br)
+                netcdf_skipped = not export_bayesian_diagnostics(
+                    out_dir / "bayesian_diagnostics.nc",
+                    br,
+                    failed_mask=bfs.get("failed_mask"),
+                    bin_ids=bfs.get("bin_ids"),
+                    q_val=bfs.get("q_val"),
+                    bin_phi=bfs.get("bin_phi"),
+                    bin_axes=bfs.get("bin_axes"),
+                    placeholder_q=placeholder,
+                    source=snapshot.fname,
+                    guard=guard,
+                )
+            except ExportCollisionError as exc:
+                logger.error("netCDF export refused: %s", exc)
+                refused.append(str(exc))
             except Exception:
                 logger.exception("netCDF export failed")
                 failures.append("netCDF")
 
-        if failures:
+        if refused or failures:
+            parts = []
+            if refused:
+                parts.append(f"Export refused ({'; '.join(refused)})")
+            if failures:
+                parts.append(
+                    f"Export partially failed ({', '.join(failures)}); see log"
+                )
+            message = ". ".join(parts)
+            self.statusbar.showMessage(message, 10000)
+            if refused:
+                self.toast_manager.show_warning(message)
+        elif netcdf_skipped:
             self.statusbar.showMessage(
-                f"Export partially failed ({', '.join(failures)}); see log", 5000
+                f"Exported to {out_dir}; netCDF skipped "
+                "(install netCDF4 or h5netcdf to enable it)",
+                8000,
             )
         else:
-            self.statusbar.showMessage(f"Exported Bayesian results to {out_dir}", 5000)
+            self.statusbar.showMessage(
+                f"Exported Bayesian results to {out_dir}"
+                + (f" ({PLACEHOLDER_QMAP_WARNING})" if placeholder else ""),
+                10000 if placeholder else 5000,
+            )
+
+    def _has_placeholder_qmap_file(self, fname) -> bool:
+        """True if the loaded file *fname* runs on the placeholder Q map."""
+        if self.vk is None or not fname:
+            return False
+        target = os.path.normpath(str(fname))
+        try:
+            return any(
+                has_placeholder_qmap(xf)
+                for xf in self.vk.get_xf_list()
+                if os.path.normpath(str(xf.fname)) == target
+            )
+        except MemoryError:
+            raise  # says nothing about the file
+        except Exception:  # a note is never worth failing an export for
+            logger.debug("placeholder Q-map check failed", exc_info=True)
+            return False
 
     def _show_g2_diagnosis(self):
         """Show or create the G2 Bayesian diagnosis window.
@@ -5172,55 +6579,41 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         always reflects the user's current selection.
         """
         q_idx = self.sb_g2_bayesian_qidx.value()
-        fit_result = self._g2_bayesian_results.get(q_idx)
-        if fit_result is None:
+        # Looked up by the physical bin (file, absolute bin ID) that the
+        # spinbox position currently addresses.  The stored bundle brings its
+        # own observations; nothing is re-extracted to pair with it.
+        bundle = self._g2_current_bundle()
+        if bundle is None:
             self.statusbar.showMessage(
-                f"No Bayesian fit result for Q-bin {q_idx} — run Fit first", 3000
+                f"No Bayesian fit result for Q-bin {q_idx} of the selected file "
+                "— run Fit first",
+                3000,
             )
             return
+        self._update_g2_diagnosis(bundle)
 
-        # Extract fresh data for the current Q-bin (uses q_idx from spinbox
-        # which we already captured above — safe from race conditions)
-        extracted = self._extract_g2_for_bayesian()
-        if extracted is None:
-            return
-        x, y, yerr, extracted_q_idx, q_value, _ = extracted
-
-        # Guard against spinbox change between our read and extraction
-        if extracted_q_idx != q_idx:
-            fit_result = self._g2_bayesian_results.get(extracted_q_idx)
-            if fit_result is None:
-                self.statusbar.showMessage(
-                    f"No Bayesian fit for Q-bin {extracted_q_idx}", 3000
-                )
-                return
-            q_idx = extracted_q_idx
-
-        self._g2_bayesian_data = (x, y, yerr, q_idx, q_value)
-        self._update_g2_diagnosis(fit_result, x, y, yerr, q_value)
-
-    def _update_g2_diagnosis(self, fit_result, x, y, yerr, q_value):
-        """Create/update the G2 diagnosis window with current results."""
+    def _update_g2_diagnosis(self, bundle):
+        """Create/update the G2 diagnosis window from a stored bundle."""
         from .fitting.models import double_exp_func, single_exp_func
-        from .gui.bayesian_diagnosis import BayesianDiagnosisWindow
+        from .gui.bayesian_diagnosis import BayesianDiagnosisWindow, DiagnosisIdentity
+
+        fit_result, x, y, yerr = bundle.result, bundle.x, bundle.y, bundle.yerr
+        q_value = bundle.q_value
 
         if self._g2_diagnosis_window is None:
             self._g2_diagnosis_window = BayesianDiagnosisWindow(
                 parent=self, title="G2 Bayesian Diagnosis"
             )
-            self._g2_diagnosis_window.destroyed.connect(
-                lambda: setattr(self, "_g2_diagnosis_window", None)
+            window = self._g2_diagnosis_window
+            window.destroyed.connect(
+                lambda: self._forget_window("_g2_diagnosis_window", window)
             )
 
-        # Resolve model_func from fit_result's param_names to avoid stale
-        # reference if user changed fitting function between fit and diagnosis
-        param_names = fit_result.param_names
-        if set(param_names) == {"tau", "baseline", "contrast"}:
-            model_func = single_exp_func
-        elif set(param_names) == {"tau1", "tau2", "baseline", "contrast1", "contrast2"}:
-            model_func = double_exp_func
-        else:
-            model_func = self._g2_bayesian_model_func
+        # The model is the one the bundle was fitted with (not whatever the
+        # fitting-function combo box says now).
+        model_func = {"single": single_exp_func, "double": double_exp_func}.get(
+            bundle.model_name
+        )
         if model_func is None:
             self.statusbar.showMessage(
                 "No model function available — re-fit first", 3000
@@ -5236,7 +6629,18 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             y_data=y,
             yerr=yerr,
             q_value=q_value,
-            title=f"G2 Bayesian Diagnosis - Q={q_value:.4g}",
+            q_axis=bundle.q_axis,
+            title=(
+                f"G2 Bayesian Diagnosis - {bundle.q_text} "
+                f"({bundle.label}, bin {bundle.bin_id})"
+            ),
+            identity=DiagnosisIdentity(
+                bundle.fname,
+                _revision_of(bundle.fname),
+                bundle.bin_id,
+                bundle,
+                placeholder_qmap=self._has_placeholder_qmap_file(bundle.fname),
+            ),
         )
         win.show()
         win.raise_()
@@ -5248,13 +6652,15 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
     def _extract_diffusion_for_bayesian(self):
         """Extract (q, tau, tau_err) from fit_summary for Bayesian power-law fit.
 
-        Mirrors the data extraction logic in ``module/tauq.py``.
+        Uses the deterministic tau-q fit's row selection with the current GUI
+        Q range (``_tauq_rows``).
 
         Returns
         -------
-        tuple or None
-            ``(q_valid, tau_valid, tau_err_valid)`` on success, ``None``
-            if no valid data is available.
+        BayesianBundle or None
+            The captured observations ``(q, tau, tau_err)`` of the first
+            selected file and the Q range that selected them, as a result-less
+            bundle; ``None`` if fewer than two distinct valid Q remain.
         """
         if not self._guard_no_data("diffusion"):
             return None
@@ -5267,47 +6673,58 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return None
 
         xf = xf_list[0]
-        if not hasattr(xf, "fit_summary") or xf.fit_summary is None:
+        # the very G2 summary the diffusion plot shows and fits (_diffusion_fit)
+        g2_summary = _diffusion_fit(xf)[0]
+        if g2_summary is None:
             self.statusbar.showMessage("Run G2 fitting first (no fit_summary)", 3000)
             return None
 
-        fit_summary = xf.fit_summary
+        # The rows are selected NOW with the GUI's Q range, by the deterministic
+        # fit's own rule (_tauq_rows); rows of an earlier tau-q fit are never
+        # reused.
+        try:
+            q_range = (float(self.tauq_qmin.text()), float(self.tauq_qmax.text()))
+        except (ValueError, AttributeError):
+            self.statusbar.showMessage("Invalid Q range for the diffusion fit", 3000)
+            return None
+        # the Q-range boxes and D are in inverse angstrom, like the NLSQ tau-q fit:
+        # the file is shown exactly as the NLSQ path shows it (axis check, |q| of
+        # a Cartesian pair, native values kept), then the rows are selected
+        problem = _diffusion_axis_problem(xf)
+        if problem is not None:
+            self.statusbar.showMessage(f"Bayesian diffusion refused: {problem}", 6000)
+            return None
+        shown = _in_diffusion_unit(xf, dict(g2_summary))
+        q, tau, tau_err = _tauq_rows(shown, q_range)
 
-        # Prefer filtered tauq data (already Q-range-clipped and validity-
-        # checked by fit_tauq).  Fall back to raw G2 fit_val when tauq keys
-        # are absent (e.g. user clicks "Fit Bayesian" before "fit plot").
-        if "tauq_q" in fit_summary:
-            q = np.asarray(fit_summary["tauq_q"])
-            tau = np.asarray(fit_summary["tauq_tau"])
-            tau_err = np.asarray(fit_summary["tauq_tau_err"])
-        else:
-            q = np.asarray(fit_summary["q_val"])
-            fit_val = np.asarray(fit_summary["fit_val"])
-            tau = fit_val[:, 0, 1]
-            tau_err = fit_val[:, 1, 1]
-
-            # Trim to consistent length
-            min_len = min(len(q), len(tau), len(tau_err))
-            q, tau, tau_err = q[:min_len], tau[:min_len], tau_err[:min_len]
-
-            # Apply Q-range filter from UI (tauq path already applies this)
-            try:
-                q_min = float(self.tauq_qmin.text())
-                q_max = float(self.tauq_qmax.text())
-            except (ValueError, AttributeError):
-                q_min, q_max = q.min(), q.max()
-
-            q_mask = (q >= q_min) & (q <= q_max)
-            q, tau, tau_err = q[q_mask], tau[q_mask], tau_err[q_mask]
-
-        # Validity filter (redundant for tauq path but needed for fallback)
-        valid = (tau_err > 0) & np.isfinite(tau) & np.isfinite(tau_err)
-
-        if not np.any(valid):
+        if q.size == 0:
             self.statusbar.showMessage("No valid diffusion data in Q-range", 2000)
             return None
+        if np.unique(q).size < 2:
+            # same rule as XpcsFile.fit_tauq: with one Q the exponent is not
+            # identifiable and the "posterior" would be the prior
+            self.statusbar.showMessage(
+                "Bayesian diffusion needs at least 2 distinct positive Q values "
+                "in the Q range (fewer than 2: the exponent is not identifiable)",
+                6000,
+            )
+            return None
 
-        return q[valid], tau[valid], tau_err[valid]
+        from .fitting.bayesian_assembly import BayesianBundle
+
+        return BayesianBundle.create(
+            xf.fname,
+            "tau-q",
+            "tau(q) power law",
+            0.0,
+            "power_law",
+            q,
+            tau,
+            tau_err,
+            q_range=q_range,
+            # a Cartesian pair is fitted on |q|: say so in the bundle's own text
+            q_axis=("|q|", Q_UNIT_DISPLAY) if "tauq_q_source" in shown else None,
+        )
 
     def _fit_diff_bayesian(self):
         """Launch Bayesian (NUTS) power-law fit for diffusion data."""
@@ -5319,12 +6736,14 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if extracted is None:
             return
 
-        q, tau, tau_err = extracted
+        # The observations are captured with the launch and committed with the
+        # result; the displayed (previous) result keeps its own observations.
+        bundle = extracted
+        q, tau, tau_err = bundle.x, bundle.y, bundle.yerr
+        self._diff_bayesian_launch_revision = _revision_of(bundle.fname)
 
         from .fitting import fit_power_law
         from .threading.bayesian_worker import BayesianFitWorker
-
-        self._diff_bayesian_data = (q, tau, tau_err)
 
         # Forward MCMC config from G2 Bayesian spinboxes (shared controls).
         sampler_kwargs: dict = {
@@ -5353,18 +6772,21 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         worker = BayesianFitWorker(
             fit_func=fit_power_law,
-            x=q,
-            y=tau,
-            yerr=tau_err,
+            x=np.array(q),
+            y=np.array(tau),
+            yerr=np.array(tau_err),
             q_index=-1,
             q_value=0.0,
             context="diffusion",
             sampler_kwargs=sampler_kwargs,
+            launch=bundle,
         )
         worker.signals.finished.connect(self._on_diff_bayesian_finished)
         worker.signals.error.connect(self._on_diff_bayesian_error)
         worker.signals.cancelled.connect(self._on_diff_bayesian_cancelled)
 
+        self._diff_bayesian_launch = bundle
+        self._diff_bayesian_worker = worker
         self._diff_bayesian_worker_active = True
         self.btn_diff_bayesian.setEnabled(False)
         self.btn_diff_bayesian.setText("fitting...")
@@ -5373,7 +6795,17 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
     def _on_diff_bayesian_finished(self, result):
         """Handle successful diffusion Bayesian fit."""
+        launch = result.get("launch") if isinstance(result, dict) else None
+        if result is not None and (
+            launch is None or launch is not self._diff_bayesian_launch
+        ):
+            # A superseded fit (workspace reset, newer launch): drop it.
+            logger.info("Ignoring Bayesian diffusion result of a superseded fit")
+            return
+        launch_revision = self._diff_bayesian_launch_revision
         self._diff_bayesian_worker_active = False
+        self._diff_bayesian_worker = None
+        self._diff_bayesian_launch = None
         self.btn_diff_bayesian.setEnabled(True)
         self.btn_diff_bayesian.setText("Fit Bayesian")
 
@@ -5381,28 +6813,50 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.statusbar.showMessage("Bayesian fit returned no result", 2000)
             return
 
-        self._diff_bayesian_result = result["fit_result"]
+        if _revision_of(launch.fname) != launch_revision:
+            logger.info("Dropping Bayesian diffusion result: its file was replaced")
+            self.statusbar.showMessage(
+                "Bayesian fit discarded: its data file changed on disk while it ran",
+                5000,
+            )
+            return
+
+        # Commit posterior + the observations it was fitted to as one unit,
+        # keyed by the file revision it was fitted from.
+        done = launch.with_result(result["fit_result"])
+        self._diff_bayesian_store[(done.fname, launch_revision)] = done
         self.btn_diff_diagnosis.setEnabled(True)
 
-        converged = self._diff_bayesian_result.diagnostics.converged
-        status = "converged" if converged else "NOT converged"
+        if not done.result.diagnostics.converged:
+            # kept for the diagnosis view only: no parameter values are shown
+            self._announce_bayesian_fit("the power law", done.result)
+            return
 
         # Show parameter estimates with NLSQ-equivalent conversion:
         # Bayesian uses tau0 * q^(-alpha), NLSQ uses a * x^b, so b = -alpha.
-        summary = self._diff_bayesian_result.summary
+        summary = done.result.summary
         try:
             alpha = summary.loc["alpha", "mean"]
             tau0 = summary.loc["tau0", "mean"]
             param_str = f"  tau0={tau0:.3g}, alpha={alpha:.3f} (b={-alpha:.3f})"
-        except (KeyError, TypeError):
+        except (KeyError, TypeError, AttributeError):
             param_str = ""
         self.statusbar.showMessage(
-            f"Bayesian power-law fit done ({status}){param_str}", 6000
+            f"Bayesian power-law fit done (converged){param_str}", 6000
         )
+
+    def _is_current_diff_worker(self, worker_id):
+        """True if *worker_id* is the diffusion fit in flight (not a superseded one)."""
+        worker = self._diff_bayesian_worker
+        return worker is not None and getattr(worker, "worker_id", None) == worker_id
 
     def _on_diff_bayesian_error(self, worker_id, error_msg, _tb, _retry):
         """Handle diffusion Bayesian fit error."""
+        if not self._is_current_diff_worker(worker_id):
+            return
         self._diff_bayesian_worker_active = False
+        self._diff_bayesian_worker = None
+        self._diff_bayesian_launch = None
         self.btn_diff_bayesian.setEnabled(True)
         self.btn_diff_bayesian.setText("Fit Bayesian")
         logger.error("Bayesian diffusion fit failed: %s", error_msg)
@@ -5410,7 +6864,11 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
     def _on_diff_bayesian_cancelled(self, worker_id, reason):
         """Handle diffusion Bayesian fit cancellation (P1-04)."""
+        if not self._is_current_diff_worker(worker_id):
+            return
         self._diff_bayesian_worker_active = False
+        self._diff_bayesian_worker = None
+        self._diff_bayesian_launch = None
         self.btn_diff_bayesian.setEnabled(True)
         self.btn_diff_bayesian.setText("Fit Bayesian")
         logger.info("Bayesian diffusion fit cancelled: %s", reason)
@@ -5418,35 +6876,57 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
     def _show_diff_diagnosis(self):
         """Show or create the diffusion Bayesian diagnosis window."""
-        if self._diff_bayesian_data is None or self._diff_bayesian_result is None:
-            self.statusbar.showMessage("No Bayesian fit data available", 2000)
+        # The stored bundle of the selected file brings its own observations.
+        xf_list = (
+            self.vk.get_xf_list(self.get_selected_rows())
+            if self.vk and self.get_selected_rows()
+            else []
+        )
+        bundle = None
+        if xf_list:
+            fname = xf_list[0].fname
+            bundle = self._diff_bayesian_store.get((fname, _revision_of(fname)))
+        if bundle is None:
+            self.statusbar.showMessage(
+                "No Bayesian diffusion fit for the selected file — run Fit first",
+                2000,
+            )
             return
+        self._update_diff_diagnosis(bundle)
 
-        q, tau, tau_err = self._diff_bayesian_data
-        self._update_diff_diagnosis(self._diff_bayesian_result, q, tau, tau_err)
-
-    def _update_diff_diagnosis(self, fit_result, q, tau, tau_err):
-        """Create/update the diffusion diagnosis window with current results."""
+    def _update_diff_diagnosis(self, bundle):
+        """Create/update the diffusion diagnosis window from a stored bundle."""
         from .fitting.models import power_law_func
-        from .gui.bayesian_diagnosis import BayesianDiagnosisWindow
+        from .gui.bayesian_diagnosis import BayesianDiagnosisWindow, DiagnosisIdentity
+
+        fit_result, q, tau, tau_err = bundle.result, bundle.x, bundle.y, bundle.yerr
 
         if self._diff_diagnosis_window is None:
             self._diff_diagnosis_window = BayesianDiagnosisWindow(
                 parent=self, title="Diffusion Bayesian Diagnosis"
             )
-            self._diff_diagnosis_window.destroyed.connect(
-                lambda: setattr(self, "_diff_diagnosis_window", None)
+            window = self._diff_diagnosis_window
+            window.destroyed.connect(
+                lambda: self._forget_window("_diff_diagnosis_window", window)
             )
 
         win = self._diff_diagnosis_window
-        win.set_axis_labels("Q (1/A)", "tau (s)")
+        # the rows were converted to inverse angstrom (_extract_diffusion_for_bayesian)
+        win.set_axis_labels(q_axis_label("Q", Q_UNIT_DISPLAY), "tau (s)")
         win.update_results(
             result=fit_result,
             model_func=power_law_func,
             x_data=q,
             y_data=tau,
             yerr=tau_err,
-            title="Diffusion Bayesian Diagnosis - Power Law",
+            title=f"Diffusion Bayesian Diagnosis - Power Law ({bundle.fname})",
+            identity=DiagnosisIdentity(
+                bundle.fname,
+                _revision_of(bundle.fname),
+                None,
+                bundle,
+                placeholder_qmap=self._has_placeholder_qmap_file(bundle.fname),
+            ),
         )
         win.show()
         win.raise_()
@@ -5467,7 +6947,7 @@ def setup_windows_icon():
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(appid)
 
 
-def main_gui(path=None, label_style=None):
+def main_gui(path=None, label_style=None, path_explicit=None):
     if os.name == "nt":
         setup_windows_icon()
 
@@ -5500,7 +6980,9 @@ def main_gui(path=None, label_style=None):
     try:
         # Store reference to prevent garbage collection of the Python wrapper
         # while the C++ QMainWindow is alive (PySide6 lifecycle requirement)
-        _viewer = XpcsViewer(path=path, label_style=label_style)
+        _viewer = XpcsViewer(
+            path=path, label_style=label_style, path_explicit=path_explicit
+        )
         logger.info("XpcsViewer window created successfully")
         app.exec()  # exec_() is deprecated in PySide6
     except Exception as e:

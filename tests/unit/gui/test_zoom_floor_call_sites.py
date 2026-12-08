@@ -143,14 +143,18 @@ def test_saxs2d_same_shape_passes_autorange_false_and_restores_range(
 
 
 def test_apply_saxs_2d_result_uses_set_image(recorder: None, calls: list[Any]) -> None:
-    stub = SimpleNamespace(pg_saxs=FakeView())
-    result = {"image_data": np.zeros((6, 10)), "levels": (0.0, 1.0)}
+    stub = SimpleNamespace(pg_saxs=FakeView(), _sync_saxs2d_selection=lambda: None)
+    result = {
+        "frame": saxs2d.render_frame(_xfile((6, 10), (3.0, 4.0))),
+        "display": {"vmin": 0.0, "vmax": 1.0},
+    }
     XpcsViewer.apply_saxs_2d_result(stub, result)
     assert len(calls) == 1
     view, img, kwargs = calls[0]
     assert view is stub.pg_saxs
     assert img.shape == (6, 10)
-    assert kwargs == {"levels": (0.0, 1.0)}
+    assert kwargs == {"autoLevels": False, "autoRange": True}
+    assert stub.pg_saxs.levels == [(0.0, 1.0)]
     assert stub.pg_saxs.direct_set_image == []
 
 

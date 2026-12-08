@@ -24,13 +24,14 @@ from xpcsviewer.xpcs_viewer import XpcsViewer
 class StubKernel(file_locator.FileLocator):
     reset_kernel = file_locator.FileLocator.clear_target
     submit_job = ViewerKernel.submit_job
-    remove_job = ViewerKernel.remove_job
+    remove_job = ViewerKernel.remove_job  # submit_job retires a replaced job
 
     def __init__(self, path):
         super().__init__(path)
         # the averaging-job state the real submit_job uses
         self.avg_worker = None
         self.avg_worker_active = {}
+        self._retired_avg_jobs = set()
         self._detached_avg_workers = []
 
     def plot_g2(self, **kwargs):
@@ -38,6 +39,9 @@ class StubKernel(file_locator.FileLocator):
 
     def plot_saxs_2d(self, **kwargs):
         pass
+
+    def background_revision(self):  # part of every plot request (no SAXS background)
+        return None
 
 
 @pytest.fixture

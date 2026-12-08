@@ -36,6 +36,7 @@ from tests.fixtures.xpcs_synthetic import (
     generate_synthetic_g2_data,
     generate_synthetic_saxs_2d,
 )
+from xpcsviewer.backends import reset_backend
 from xpcsviewer.utils.logging_config import setup_logging
 
 # Import optional framework utilities
@@ -959,3 +960,11 @@ def process_ended():
         return False
 
     return _process_ended
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _restore_backend_after_module():
+    """Some modules select the NumPy backend and leave it selected; the next
+    module in the same worker would then fail wherever JAX is required."""
+    yield
+    reset_backend()

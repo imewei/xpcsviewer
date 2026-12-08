@@ -7,6 +7,7 @@ and sampler configuration.
 from __future__ import annotations
 
 import logging
+import math
 import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -116,8 +117,8 @@ class FitDiagnostics:
     max_treedepth_reached : int
         Count of max treedepth events
     bfmi : float | None
-        Bayesian Fraction of Missing Information (mean across chains).
-        Added per Technical Guidelines for Bayesian inference compliance.
+        Bayesian Fraction of Missing Information (minimum across chains).
+        None means it could not be computed, which fails ``converged``.
 
     Properties (computed)
     ---------------------
@@ -131,12 +132,13 @@ class FitDiagnostics:
     ess_bulk > 400 : Sufficient effective samples
     ess_tail > 400 : Sufficient tail samples
     divergences == 0 : No divergent transitions
-    bfmi >= 0.2 : Adequate exploration (if computed)
+    bfmi >= 0.2 : Adequate exploration (must be computed)
     """
 
     r_hat: dict[str, float] = field(default_factory=dict)
-    ess_bulk: dict[str, int] = field(default_factory=dict)
-    ess_tail: dict[str, int] = field(default_factory=dict)
+    # float so an unavailable diagnostic can be carried as NaN
+    ess_bulk: dict[str, float] = field(default_factory=dict)
+    ess_tail: dict[str, float] = field(default_factory=dict)
     divergences: int = 0
     max_treedepth_reached: int = 0
     bfmi: float | None = None  # NEW: Per Technical Guidelines
@@ -163,22 +165,27 @@ class FitDiagnostics:
     @property
     def converged(self) -> bool:
         """Check if all diagnostics pass thresholds."""
+        # A diagnostic that could not be computed (NaN) is not evidence of
+        # convergence; NaN would pass every threshold comparison below.
+        for diag in (self.r_hat, self.ess_bulk, self.ess_tail):
+            if not all(math.isfinite(v) for v in diag.values()):
+                return False
+
         # R-hat threshold
         if any(r > 1.01 for r in self.r_hat.values()):
             return False
 
         # ESS thresholds
-        if any(e < 400 for e in self.ess_bulk.values()):
-            return False
-        if any(e < 400 for e in self.ess_tail.values()):
+        if any(e < 400 for d in (self.ess_bulk, self.ess_tail) for e in d.values()):
             return False
 
         # No divergences
         if self.divergences > 0:
             return False
 
-        # BFMI check (per Technical Guidelines)
-        if self.bfmi is not None and self.bfmi < 0.2:
+        # BFMI is a mandatory diagnostic: not computed (None) or NaN is not
+        # evidence of convergence, and the weakest chain must reach 0.2.
+        if self.bfmi is None or not math.isfinite(self.bfmi) or self.bfmi < 0.2:
             return False
 
         return True

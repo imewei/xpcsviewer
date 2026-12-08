@@ -18,6 +18,13 @@ import pyqtgraph as pg
 from numpy.typing import ArrayLike
 
 from xpcsviewer.backends._conversions import ensure_numpy
+from xpcsviewer.fileIO.qmap_utils import (
+    axis_mismatch,
+    convert_q,
+    convert_q_range,
+    map_axis,
+    same_bin_coordinate,
+)
 from xpcsviewer.plothandler.plot_constants import MATPLOTLIB_COLORS_RGB as colors
 
 # Local imports
@@ -57,15 +64,109 @@ def get_positive_delay_extent(
     return (lower, upper) if lower <= upper else None
 
 
+def _shared_q_axis(xf_list) -> tuple[str, str]:
+    """``(name, unit)`` of the Q axis every G2 file is shown on: the first file's."""
+    return map_axis(getattr(xf_list[0], "qmap", None), 0)
+
+
+def q_range_in_file_unit(xf, q_range, shared):
+    """``q_range`` (given in the ``shared`` axis unit) in ``xf``'s own Q unit.
+
+    ``None`` stays ``None`` and a file already on the shared unit gets the very
+    same range back. Raises ``ValueError`` for a file whose dynamic axis has
+    another name or is not a reciprocal length convertible to ``shared``.
+    """
+    axis = map_axis(getattr(xf, "qmap", None), 0)
+    why = axis_mismatch(axis, shared)
+    if why is not None:
+        raise ValueError(f"its dynamic axis: {why}")
+    return convert_q_range(q_range, shared[1], axis[1])
+
+
+def left_out_files(xf_list) -> dict[str, str]:
+    """``{label: reason}`` of the files ``get_data`` leaves out of the shared axis.
+
+    The same predicate as ``q_range_in_file_unit``; GUI-free, so the GUI
+    boundary (kernel / viewer) can tell the user which files are missing.
+    """
+    if not xf_list:
+        return {}
+    shared = _shared_q_axis(xf_list)
+    out = {}
+    for xf in xf_list:
+        why = axis_mismatch(map_axis(getattr(xf, "qmap", None), 0), shared)
+        if why is not None:
+            out[str(getattr(xf, "label", xf))] = why
+    return out
+
+
+class _BinLabels(list):
+    """Display labels of one file's G2 bins plus the numeric key of each bin.
+
+    ``second`` / ``second_axis``: the value of each bin on the map's second axis
+    and that axis' ``(name, unit)``, both ``None`` for a one-axis map. Panels are
+    matched on these numbers (and the Q array), never on the label text, which
+    holds the file's own formatted values and unit.
+    """
+
+    second = None
+    second_axis = None
+
+
+def _labelled(labels, fc, own_q_range, n_cols):
+    """``labels`` as ``_BinLabels`` keyed by the bins' second-axis coordinate.
+
+    ``second`` is in the file's OWN unit with its own ``(name, unit)``: whether
+    two files' bins are the same coordinate is decided by ``same_bin_coordinate``
+    (unit conversion and the azimuth's periodicity included).
+    """
+    if getattr(fc, "qmap", None) is None:
+        return _BinLabels(labels)  # no map, so no second axis: Q alone decides
+    try:
+        qmap = fc.qmap
+        axis = map_axis(qmap, 1)
+        out = _BinLabels(labels)
+        if int(qmap.dynamic_num_pts[1]) == 1:
+            return out
+        sel, _ = qmap.get_qbin_in_qrange(own_q_range, zero_based=True)
+        dplist = np.asarray(qmap.dplist, dtype=float)
+        values = dplist[np.asarray(qmap.dynamic_index_mapping)[sel] % len(dplist)]
+        if len(values) != n_cols:
+            return labels
+        out.second, out.second_axis = values, axis
+        return out
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return labels  # not a loaded file: the label text is all there is
+
+
+def effective_q_range(q_auto, q_range):
+    """The Q range the G2 view uses: ``None`` (every bin) when "auto" is set.
+
+    The one rule shared by the plot request, the plot worker, ``pg_plot`` and the
+    Bayesian bin table, so the Q-index spinbox addresses the plotted panels.
+    """
+    return None if q_auto else q_range
+
+
 def get_data(xf_list, q_range=None, t_range=None):
     """Extract G2 correlation data from a list of XpcsFile objects.
 
     Reads G2 correlation values, errors, delay times, and Q-values from
     each file, optionally filtered by Q-range and time-range.
 
+    All files are shown on ONE Q axis, the first file's (name and unit, e.g.
+    ``q`` in inverse Angstrom). ``q_range`` is read in that unit: it is
+    converted into each file's own unit before the file is queried, and the Q
+    values returned for the file are converted back. A file whose axis cannot
+    be converted (another axis name, or not a reciprocal length) is left out
+    with a warning that names it; to keep every list aligned with ``xf_list``
+    its entry is empty (no Q bins), which every renderer already draws as
+    "nothing".
+
     Args:
         xf_list: List of XpcsFile objects with correlation analysis data.
-        q_range: Optional (min, max) Q-value filter in inverse Angstroms.
+        q_range: Optional (min, max) Q-value filter in the first file's Q unit
+            (inverse Angstroms for APS files).
         t_range: Optional (min, max) delay time filter in seconds.
 
     Returns:
@@ -99,14 +200,45 @@ def get_data(xf_list, q_range=None, t_range=None):
     g2_err = [None] * num_files
     labels = [None] * num_files
 
+    shared = _shared_q_axis(xf_list) if num_files else None
+
     # Process all files - can potentially be parallelized
     for i, fc in enumerate(xf_list):
-        _q, _tel, _g2, _g2_err, _labels = fc.get_g2_data(qrange=q_range, trange=t_range)
+        try:
+            file_q_range = q_range_in_file_unit(fc, q_range, shared)
+        except ValueError as exc:
+            logger.warning(
+                "G2: left out %s: %s (the plot is on %s [%s] of %s)",
+                getattr(fc, "label", fc),
+                exc,
+                shared[0],
+                shared[1],
+                getattr(xf_list[0], "label", xf_list[0]),
+            )
+            q[i], tel[i], g2[i], g2_err[i], labels[i] = (
+                np.empty(0),
+                np.empty(0),
+                np.empty((0, 0)),
+                np.empty((0, 0)),
+                [],
+            )
+            continue
+        _q, _tel, _g2, _g2_err, _labels = fc.get_g2_data(
+            qrange=file_q_range, trange=t_range
+        )
+        own_unit = map_axis(getattr(fc, "qmap", None), 0)[1]
+        if own_unit != shared[1]:  # the file's own unit: back to the shared one
+            _q = convert_q(_q, own_unit, shared[1])
         q[i] = _q
         tel[i] = _tel
         g2[i] = _g2
         g2_err[i] = _g2_err
-        labels[i] = _labels
+        labels[i] = _labelled(
+            _labels,
+            fc,
+            file_q_range,
+            _n_q(_g2),
+        )
 
     _log_array_dims("get_data g2", g2[0] if g2 else None)
     logger.debug(f"get_data: exit with {num_files} datasets")
@@ -186,8 +318,7 @@ def pg_plot_stability(
     **kwargs : dict
         Additional plotting parameters
     """
-    if q_auto:
-        q_range = None
+    q_range = effective_q_range(q_auto, q_range)
     if t_auto:
         t_range = None
     if y_auto:
@@ -200,9 +331,14 @@ def pg_plot_stability(
     # Handle case where data is not available
     if g2 is False or g2 is None:
         logger.warning("G2 stability data not available for this file")
+        hdl.clear()  # never leave the previous selection's curves on screen
         return
 
     num_figs, num_lines = compute_geometry(g2, plot_type)
+    if num_figs < 1 or num_lines < 1:
+        logger.warning("G2 stability plot skipped: the Q selection has no Q bins")
+        hdl.clear()
+        return
 
     num_data, num_qval = len(g2), g2[0].shape[1]
     # col and row for the 2d layout
@@ -294,7 +430,9 @@ def compute_geometry(g2, plot_type):
     """Compute subplot grid dimensions for G2 plots.
 
     Determines how many figures (subplots) and how many overlay
-    lines per figure are needed based on the layout mode.
+    lines per figure are needed based on the layout mode.  The Q-bin count
+    is that of the first file that has Q bins (file 0 whenever it has any),
+    so an empty first file does not suppress later valid files.
 
     Args:
         g2: List of 2-D G2 arrays, each shaped
@@ -311,18 +449,118 @@ def compute_geometry(g2, plot_type):
     Raises:
         ValueError: If *plot_type* is not a recognised layout mode.
     """
+    ref = _reference_index(g2)
+    n_ref = 0 if ref is None else _n_q(g2[ref])
     if plot_type == "multiple":
-        num_figs = g2[0].shape[1]
+        num_figs = n_ref
         num_lines = len(g2)
     elif plot_type == "single":
+        # one panel per file keeps panel index == file index for the renderers
         num_figs = len(g2)
-        num_lines = g2[0].shape[1]
+        num_lines = n_ref
     elif plot_type == "single-combined":
         num_figs = 1
-        num_lines = g2[0].shape[1] * len(g2)
+        num_lines = n_ref * len(g2)
     else:
         raise ValueError("plot_type not support.")
     return num_figs, num_lines
+
+
+def _n_q(arr) -> int:
+    """Number of Q-bin columns of one file's G2 array (0 when it has no data)."""
+    arr = np.asarray(arr)
+    # a non-empty 1-D array is malformed: shape[1] raises IndexError as before
+    return 0 if arr.size == 0 else arr.shape[1]
+
+
+def _reference_index(g2) -> int | None:
+    """Index of the first file with Q bins; it defines the reference panels."""
+    return next((m for m, arr in enumerate(g2) if _n_q(arr) > 0), None)
+
+
+# Q identity tolerance: float32-storage noise (~6e-8) passes, while bins that
+# merely share a 5-decimal label (0.100001 vs 0.100004) stay apart.
+_Q_RTOL = 1e-6
+
+
+def _q_panel_indices(q, m, n_curves, labels=None, ref=0):
+    """Map each curve of file ``m`` to the Q-bin panel defined by file ``ref``.
+
+    A curve belongs to a panel only if it is the same physical bin: its numeric
+    Q (in the shared unit; ``get_data`` converts) equals the panel's within
+    ``_Q_RTOL`` (relative) AND its value on the map's second axis equals the
+    panel's (``_BinLabels.second``, decided by ``same_bin_coordinate``: same
+    axis name, units converted, an azimuth compared on the circle).  Labels are display text in each file's own
+    unit and never decide a match, except for plain label lists that carry no
+    numeric key (compared for equality as before).  Neither the rounded label
+    nor Q alone can alias two bins.  Identical ordered grids map positionally;
+    otherwise curves are matched one-to-one in order.  Returns one panel index
+    per curve, or ``None`` (after logging a warning) where no free panel
+    matches, so a curve is never drawn under another bin.
+    """
+    if m == ref:
+        return list(range(n_curves))
+    ref_q = np.asarray(q[ref], dtype=float)
+    own = np.asarray(q[m], dtype=float)
+    ref_lab = labels[ref] if labels is not None and len(labels) > ref else None
+    own_lab = labels[m] if labels is not None and m < len(labels) else None
+    use_labels = (
+        ref_lab is not None
+        and own_lab is not None
+        and len(ref_lab) == ref_q.size
+        and len(own_lab) == own.size
+    )
+    numeric = (
+        use_labels
+        and isinstance(ref_lab, _BinLabels)
+        and isinstance(own_lab, _BinLabels)
+    )
+
+    def same_second(i, j):
+        if not numeric:
+            return not use_labels or ref_lab[i] == own_lab[j]
+        if (ref_lab.second is None) != (own_lab.second is None):
+            return False
+        if ref_lab.second is None:  # both maps have one axis
+            return True
+        return bool(
+            same_bin_coordinate(
+                ref_lab.second[i],
+                ref_lab.second_axis,
+                own_lab.second[j],
+                own_lab.second_axis,
+            )
+        )
+
+    if (
+        own.size == ref_q.size == n_curves
+        and np.allclose(ref_q, own, rtol=_Q_RTOL, atol=1e-12)
+        and all(same_second(k, k) for k in range(n_curves))
+    ):
+        return list(range(n_curves))
+    taken: set[int] = set()
+    out = []
+    for j in range(n_curves):
+        free = (
+            np.flatnonzero(np.isclose(ref_q, own[j], rtol=_Q_RTOL, atol=1e-12))
+            if j < own.size
+            else []
+        )
+        free = [i for i in free if same_second(int(i), j)]
+        free = [int(i) for i in free if i not in taken]
+        if not free:
+            logger.warning(
+                "G2 curve %d of file %d (Q=%s) has no free panel with matching "
+                "Q-bin; skipped",
+                j,
+                m,
+                own[j] if j < own.size else "unknown",
+            )
+            out.append(None)
+        else:
+            taken.add(free[0])
+            out.append(int(free[0]))
+    return out
 
 
 def pg_plot(
@@ -388,17 +626,22 @@ def pg_plot(
         ...         t_range=(1e-4, 10), y_range=(0.9, 1.5),
         ...         show_fit=True, fit_func='single')
     """
-    if q_auto:
-        q_range = None
+    q_range = effective_q_range(q_auto, q_range)
     if t_auto:
         t_range = None
     if y_auto:
         y_range = None
 
-    _q, tel, g2, g2_err, labels = get_data(xf_list, q_range=q_range, t_range=t_range)
-    num_figs, _num_lines = compute_geometry(g2, plot_type)
+    q, tel, g2, g2_err, labels = get_data(xf_list, q_range=q_range, t_range=t_range)
+    num_figs, _num_lines = compute_geometry(g2 or [], plot_type)
+    # single/single-combined keep one figure, so also check the curve count
+    if num_figs < 1 or _num_lines < 1:
+        logger.warning("G2 plot skipped: the Q selection contains no Q bins")
+        hdl.clear()  # never leave the previous selection's curves on screen
+        return
 
-    num_data, num_qval = len(g2), g2[0].shape[1]
+    num_data = len(g2)
+    ref = _reference_index(g2)
     # col and rows for the 2d layout
     col = min(num_figs, num_col)
     row = (num_figs + col - 1) // col
@@ -418,6 +661,8 @@ def pg_plot(
                 t_range_positive > 0, t_range_positive, np.finfo(float).eps
             )
             t0_range = np.log10(t_range_positive)
+    else:
+        t_auto = True  # no range to apply
     axes = []
     for n in range(num_figs):
         i_col = n % col
@@ -435,17 +680,31 @@ def pg_plot(
     color_len = len(colors)
     symbol_len = len(symbols)
     for m in range(num_data):
+        # each file has its own number of Q bins
+        num_qval = _n_q(g2[m])
+        if num_qval == 0:
+            continue  # a file without Q bins draws and fits nothing
+        panels = (
+            _q_panel_indices(q, m, num_qval, labels, ref)
+            if plot_type == "multiple"
+            else None
+        )
         # default base line to be 1.0; used for non-fitting or fit error cases
         baseline_offset = np.ones(num_qval)
         fit_summary = None
+        fit_ok = np.zeros(num_qval, dtype=bool)
         if show_fit:
             # Extract force_refit parameter from kwargs
             force_refit = kwargs.get("force_refit", False)
+            # the range is in the first file's unit: each file fits in its own
+            file_q_range = q_range_in_file_unit(
+                xf_list[m], q_range, _shared_q_axis(xf_list)
+            )
 
             if robust_fitting:
                 # Use robust fitting with diagnostics
                 fit_summary = xf_list[m].fit_g2_robust(
-                    q_range,
+                    file_q_range,
                     t_range,
                     bounds,
                     fit_flag,
@@ -457,7 +716,7 @@ def pg_plot(
             else:
                 # Use traditional fitting
                 fit_summary = xf_list[m].fit_g2(
-                    q_range,
+                    file_q_range,
                     t_range,
                     bounds,
                     fit_flag,
@@ -465,21 +724,9 @@ def pg_plot(
                     force_refit=force_refit,
                 )
 
+            fit_ok = _fit_ok_mask(fit_summary, num_qval)
             if fit_summary is not None and subtract_baseline:
-                # Check if fitting was successful by validating fit_val
-                if (
-                    fit_summary["fit_val"] is not None
-                    and len(fit_summary["fit_val"]) > 0
-                ):
-                    # Extract baseline: model is a*exp(-2x/b) + c + d, so baseline = c + d (params 2 and 3)
-                    try:
-                        baseline_offset = (
-                            fit_summary["fit_val"][:, 0, 2]
-                            + fit_summary["fit_val"][:, 0, 3]
-                        )
-                    except (IndexError, TypeError):
-                        # Fallback to default baseline if shape doesn't match
-                        baseline_offset = np.ones(num_qval)
+                baseline_offset = _fit_baseline(fit_summary, fit_ok, num_qval)
 
         color = colors[rows[m] % color_len]
         symbol = symbols[rows[m] % symbol_len]
@@ -487,9 +734,11 @@ def pg_plot(
         for n in range(num_qval):
             label = None
             if plot_type == "multiple":
-                ax = axes[n]
+                if panels[n] is None:
+                    continue
+                ax = axes[panels[n]]
                 label = xf_list[m].label
-                if m == 0:
+                if m == ref:
                     ax.setTitle(labels[m][n])
             elif plot_type == "single":
                 ax = axes[m]
@@ -523,8 +772,8 @@ def pg_plot(
             if not t_auto:
                 ax.setRange(xRange=t0_range)
 
-            if show_fit and fit_summary is not None:
-                # Check if we have valid fit_line data for this q-index
+            if show_fit and fit_summary is not None and fit_ok[n]:
+                # Only a successful fit of this Q bin is drawn or annotated
                 if (
                     fit_summary["fit_line"] is not None
                     and n < fit_summary["fit_line"].shape[0]
@@ -552,6 +801,47 @@ def pg_plot(
                         )
 
 
+_TAU_NAMES = ("τ", "τ1", "τ2")
+
+
+def _fit_ok_mask(fit_summary, num_qval):
+    """Per-Q bool array (length ``num_qval``): True where the fit may be shown.
+
+    A failed, non-converged or unidentifiable fit (see ``fit_success_mask``) is
+    never drawn, annotated or used to shift the data.
+    """
+    from xpcsviewer.fitting.legacy import fit_success_mask  # lazy: pulls in nlsq/JAX
+
+    ok = np.zeros(num_qval, dtype=bool)
+    if fit_summary is None:
+        return ok
+    try:
+        mask = fit_success_mask(fit_summary)
+    except (KeyError, TypeError, ValueError, IndexError):
+        return ok
+    n = min(num_qval, len(mask))
+    ok[:n] = mask[:n]
+    return ok
+
+
+def _fit_baseline(fit_summary, fit_ok, num_qval):
+    """Baseline offset per Q: fitted baseline (param 3) where the fit succeeded.
+
+    Model is a*exp(-2(x/b)^c) + d, so the baseline is param 3 only (param 2 is
+    the stretch exponent c). Failed Q bins use the default baseline 1.0, so
+    their data curve is neither shifted by a placeholder nor blanked by a NaN.
+    """
+    baseline = np.ones(num_qval)
+    try:
+        fitted = np.asarray(fit_summary["fit_val"], dtype=float)[:, 0, 3]
+    except (IndexError, TypeError, KeyError, ValueError):
+        return baseline
+    n = min(num_qval, len(fitted))
+    use = fit_ok[:n] & np.isfinite(fitted[:n])
+    baseline[:n][use] = fitted[:n][use]
+    return baseline
+
+
 def _add_fit_param_annotation(ax, fit_val, fit_func, color):
     """Add fitted parameter text annotation to plot.
 
@@ -561,11 +851,20 @@ def _add_fit_param_annotation(ax, fit_val, fit_func, color):
         fit_func: Fitting function type ('single' or 'double')
         color: Color for the text
     """
-    # Format parameters based on fit function
+    # Names follow the model signatures in xpcs_file/fitting.py:
+    # single_exp_all(x, a, b, c, d); double_exp_all(x, a, b1, c1, d, b2, c2, f)
     if fit_func == "single":
-        param_names = ["τ", "bkg", "cts", "d"]
+        param_names = ["contrast", "τ", "stretch", "baseline"]
     else:  # double exponential
-        param_names = ["τ1", "bkg", "cts1", "τ2", "cts2"]
+        param_names = [
+            "contrast",
+            "τ1",
+            "stretch1",
+            "baseline",
+            "τ2",
+            "stretch2",
+            "f",
+        ]
 
     # Create parameter text
     param_text_lines = []
@@ -575,7 +874,7 @@ def _add_fit_param_annotation(ax, fit_val, fit_func, color):
 
         # Format error gracefully
         if np.isfinite(error) and error > 0:
-            if param_names[p_idx] == "τ" or param_names[p_idx] == "τ1":
+            if param_names[p_idx] in _TAU_NAMES:
                 param_text_lines.append(
                     f"{param_names[p_idx]} = {value:.3e} ± {error:.2e}"
                 )
@@ -583,7 +882,7 @@ def _add_fit_param_annotation(ax, fit_val, fit_func, color):
                 param_text_lines.append(
                     f"{param_names[p_idx]} = {value:.3f} ± {error:.3f}"
                 )
-        elif param_names[p_idx] == "τ" or param_names[p_idx] == "τ1":
+        elif param_names[p_idx] in _TAU_NAMES:
             param_text_lines.append(f"{param_names[p_idx]} = {value:.3e} ± --")
         else:
             param_text_lines.append(f"{param_names[p_idx]} = {value:.3f} ± --")
@@ -646,10 +945,16 @@ def pg_plot_from_data(
     Parameters mirror the ``pg_plot`` signature where applicable.
     """
     if not q or g2 is None or len(g2) == 0:
+        hdl.clear()  # nothing selected: never leave the previous curves on screen
+        return
+
+    if num_figs < 1:
+        logger.warning("G2 plot skipped: the Q selection contains no Q bins")
+        hdl.clear()
         return
 
     num_data = len(g2)
-    num_qval = g2[0].shape[1] if g2[0].ndim > 1 else 1
+    ref = _reference_index(g2)
     col = min(num_figs, num_col)
     row = (num_figs + col - 1) // col
 
@@ -682,24 +987,25 @@ def pg_plot_from_data(
     color_len = len(colors)
     symbol_len = len(symbols)
     for m in range(num_data):
+        # each file has its own number of Q bins
+        num_qval = _n_q(g2[m])
+        if num_qval == 0:
+            continue
+        panels = (
+            _q_panel_indices(q, m, num_qval, labels, ref)
+            if plot_type == "multiple"
+            else None
+        )
         baseline_offset = np.ones(num_qval)
 
         # Use pre-computed fit_results from worker if available
         fit_summary = None
+        fit_ok = np.zeros(num_qval, dtype=bool)
         if show_fit and fit_results is not None and m < len(fit_results):
             fit_summary = fit_results[m]
+            fit_ok = _fit_ok_mask(fit_summary, num_qval)
             if fit_summary is not None and subtract_baseline:
-                try:
-                    if (
-                        fit_summary.get("fit_val") is not None
-                        and len(fit_summary["fit_val"]) > 0
-                    ):
-                        baseline_offset = (
-                            fit_summary["fit_val"][:, 0, 2]
-                            + fit_summary["fit_val"][:, 0, 3]
-                        )
-                except (IndexError, TypeError, KeyError):
-                    baseline_offset = np.ones(num_qval)
+                baseline_offset = _fit_baseline(fit_summary, fit_ok, num_qval)
 
         color = colors[rows[m] % color_len]
         symbol = symbols[rows[m] % symbol_len]
@@ -707,8 +1013,10 @@ def pg_plot_from_data(
         for n in range(num_qval):
             label = None
             if plot_type == "multiple":
-                ax = axes[n]
-                if m == 0:
+                if panels[n] is None:
+                    continue
+                ax = axes[panels[n]]
+                if m == ref:
                     ax.setTitle(labels[m][n] if labels and m < len(labels) else "")
             elif plot_type == "single":
                 ax = axes[m]
@@ -742,7 +1050,7 @@ def pg_plot_from_data(
             if not t_auto and t0_range is not None:
                 ax.setRange(xRange=t0_range)
 
-            if show_fit and fit_summary is not None:
+            if show_fit and fit_summary is not None and fit_ok[n]:
                 try:
                     if (
                         fit_summary.get("fit_line") is not None

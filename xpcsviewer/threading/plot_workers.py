@@ -56,54 +56,41 @@ class SaxsPlotWorker(BasePlotWorker):
         self.check_cancelled()
         self.emit_step_progress(2, 4, "Processing SAXS data")
 
-        # Process the SAXS data using base class utilities
+        # The ONE function that decides image, orientation and beam centre
+        # (module/saxs2d.py); the viewer draws exactly this frame.
         xf = xf_list[0]
-        plot_type = self.get_plot_parameter("plot_type", "log")
-        rotate = self.get_plot_parameter("rotate", False)
-
-        # Get the image data
-        if hasattr(xf, "saxs_2d"):
-            image_data = xf.saxs_2d.copy()
-        else:
+        if getattr(xf, "saxs_2d", None) is None:
             return {
                 "message": "No SAXS 2D data available in this file. Please check the file format.",
                 "type": "info",
             }
 
-        # Apply rotation if requested
-        if rotate:
-            image_data = np.rot90(image_data)
+        from ..module.saxs2d import render_frame
+
+        frame = render_frame(
+            xf,
+            plot_type=self.get_plot_parameter("plot_type", "log"),
+            rotate=self.get_plot_parameter("rotate", False),
+        )
 
         self.check_cancelled()
-        self.emit_progress(3, 4, "Applying scaling and normalization")
+        self.emit_step_progress(4, 4, "Finalizing plot data")
 
-        # Apply log scaling if requested
-        if plot_type == "log":
-            image_data = np.log10(image_data + 1)
-
-        # Calculate levels for auto-scaling
-        autolevel = self.plot_kwargs.get("autolevel", True)
-        if autolevel:
-            vmin, vmax = np.percentile(image_data, (2, 98))
-        else:
-            vmin = self.plot_kwargs.get("vmin", image_data.min())
-            vmax = self.plot_kwargs.get("vmax", image_data.max())
-
-        self.check_cancelled()
-        self.emit_progress(4, 4, "Finalizing plot data")
-
-        # Prepare result
-        result = {
-            "image_data": image_data,
-            "levels": (vmin, vmax),
-            "cmap": self.plot_kwargs.get("cmap", "viridis"),
+        # One result object: the frame and the options it was made for.
+        return {
+            "frame": frame,
+            "display": {
+                "cmap": self.get_plot_parameter("cmap"),
+                "autolevel": self.get_plot_parameter("autolevel", False),
+                "autorange": self.get_plot_parameter("autorange", False),
+                "vmin": self.get_plot_parameter("vmin"),
+                "vmax": self.get_plot_parameter("vmax"),
+            },
             "file_info": {
                 "filename": xf.fname if hasattr(xf, "fname") else "unknown",
-                "shape": image_data.shape,
+                "shape": frame.display_shape,
             },
         }
-
-        return result
 
 
 class G2PlotWorker(BaseAsyncWorker):
@@ -130,9 +117,15 @@ class G2PlotWorker(BaseAsyncWorker):
 
         # Get parameters
         rows = self.plot_kwargs.get("rows", [])
-        q_range = self.plot_kwargs.get("q_range")
-        t_range = self.plot_kwargs.get("t_range")
-        self.plot_kwargs.get("y_range")
+        # Same semantics as g2mod.pg_plot: an auto flag overrides the stored limit.
+        from ..module.g2mod import effective_q_range
+
+        q_range = effective_q_range(
+            self.plot_kwargs.get("q_auto"), self.plot_kwargs.get("q_range")
+        )
+        t_range = (
+            None if self.plot_kwargs.get("t_auto") else self.plot_kwargs.get("t_range")
+        )
         show_fit = self.plot_kwargs.get("show_fit", False)
 
         self.emit_progress(1, 6, "Loading G2 files")
@@ -210,13 +203,19 @@ class G2PlotWorker(BaseAsyncWorker):
             "num_lines": num_lines,
             "fit_results": fit_results,
             "plot_params": self.plot_kwargs,
+            # files on another Q axis, for the GUI boundary to report
+            "left_out": g2mod.left_out_files(xf_list),
         }
 
         self.emit_progress(6, 6, "G2 data preparation complete")
         return plot_data
 
-    def _perform_g2_fitting(self, xf_list, q_range, t_range) -> dict | None:
-        """Perform G2 fitting with progress updates."""
+    def _perform_g2_fitting(self, xf_list, q_range, t_range) -> list | None:
+        """Perform G2 fitting with progress updates.
+
+        Returns a list aligned with ``xf_list`` positions (the renderer indexes
+        by file position); a failed fit is ``None``.
+        """
         bounds = self.plot_kwargs.get("bounds")
         fit_flag = self.plot_kwargs.get("fit_flag")
         fit_func = self.plot_kwargs.get("fit_func", "single")
@@ -224,7 +223,9 @@ class G2PlotWorker(BaseAsyncWorker):
         if not bounds or not fit_flag or not any(fit_flag):
             return None
 
-        fit_results = {}
+        from ..module import g2mod
+
+        fit_results: list = []
         total_files = len(xf_list)
 
         for i, xf in enumerate(xf_list):
@@ -232,11 +233,16 @@ class G2PlotWorker(BaseAsyncWorker):
             self.emit_status(f"Fitting file {i + 1}/{total_files}: {xf.label}")
 
             try:
-                fit_summary = xf.fit_g2(q_range, t_range, bounds, fit_flag, fit_func)
-                fit_results[xf.label] = fit_summary
+                # q_range is in the first file's unit (g2mod.get_data's rule)
+                own_range = g2mod.q_range_in_file_unit(
+                    xf, q_range, g2mod._shared_q_axis(xf_list)
+                )
+                fit_results.append(
+                    xf.fit_g2(own_range, t_range, bounds, fit_flag, fit_func)
+                )
             except Exception as e:
                 logger.warning(f"G2 fitting failed for {xf.label}: {e}")
-                fit_results[xf.label] = None
+                fit_results.append(None)
 
         return fit_results
 
@@ -596,7 +602,8 @@ class QMapPlotWorker(BaseAsyncWorker):
                 }
         elif target == "dynamic_roi_map":
             if hasattr(xf, "dqmap"):
-                value = xf.dqmap
+                # designated map display: shows an imported partition if any
+                value = xf.get_display_qmap("dqmap")
                 vmin, vmax = value.min(), value.max()
             else:
                 return {
@@ -605,7 +612,7 @@ class QMapPlotWorker(BaseAsyncWorker):
                 }
         elif target == "static_roi_map":
             if hasattr(xf, "sqmap"):
-                value = xf.sqmap
+                value = xf.get_display_qmap("sqmap")
                 vmin, vmax = value.min(), value.max()
             else:
                 return {

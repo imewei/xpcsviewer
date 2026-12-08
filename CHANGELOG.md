@@ -12,8 +12,18 @@ All notable changes to this project will be documented in this file.
 - Mask Editor: ROI vertex rasteriser ported from pySimpleMask (Apache-2.0); the wheel now ships `NOTICE` and `LICENSE-APACHE-2.0`
 - Q-map: transmission geometry accepts horizontal and vertical detector swing angles (degrees, from the optional `swing_angle_horizontal`/`swing_angle_vertical` metadata keys; the APS 8-ID-I reader supplies them, other readers do not); zero swing leaves TTH, phi, qx, qy, x and y unchanged
 
+- Two-time batch CLI: `--q-unit` states the unit of the q selector
+- Every export refuses to write through a path that is one of its inputs, or a file already written in the same run
+
 ### Changed
 
+- Averaging: the g2 error of an average is the quadrature sum of the input errors divided by the number of files, `sqrt(sum(sigma_i^2))/N`, instead of the mean error divided by `sqrt(N)`; the two differ when the input errors differ
+- Averaging: choosing IP or IF averages the `G2` dataset that holds them
+- Averaging: when a selected file has fewer Q bins than the baseline Q index, the index is lowered to the smallest file's last bin and the status bar says so; the job information lists every file left out and why
+- Fits that did not converge, are rank-deficient or have fewer observations than free parameters are reported as failed; failed and non-converged bins are left out of plots, exports and tau-q, and an unavailable uncertainty is NaN
+- Diffusion fits (NLSQ and Bayesian) run in inverse angstrom, and the export states the unit
+- Importing a partition changes what the map views show, not the data the analysis uses
+- Exports are named after the source file, and G2 exports and the all-Q CSV carry the absolute bin ID, q and azimuth
 - Add `scikit-image>=0.26.0` dependency (used by the ROI rasteriser)
 - Worker processes: simplemask frame averaging (when a caller does not request a single process), `do_average` and the two-time C2 helpers now start their workers from the fork server on Linux and spawn them elsewhere, and initialised workers exit when the process that owns the pool dies; by default simplemask and `do_average` size their pool from physical cores and available memory (an explicit process count is still honoured); the viewer's own loading path is unchanged; a script that starts one of these pools needs an `if __name__ == "__main__":` guard on Linux too
 - Mask Editor: a custom frame range outside a single 2-D HDF5 image (start other than 0, or more than one frame) is now an error instead of being ignored
@@ -29,6 +39,15 @@ All notable changes to this project will be documented in this file.
 - Averaging: on Windows an average can now replace an output the viewer has open
 - Averaging: running out of memory while reading or summing fails the job with no output instead of publishing an average without that file; the readers of the averaged fields no longer turn a `MemoryError` into a missing value or a default Q-map
 - Averaging: an output folder or path that cannot be used is reported in the status bar
+- Files that were replaced or rewritten on disk are read again: pooled handles, read caches, Q-maps and C2 results are tied to the file revision (on Windows an in-place rewrite that keeps size and modification time is not detected)
+- Q-maps: Q values are aligned with occupied bins on sparse maps, a Q-map is shared only between files with the same partition and calibration, and a file that falls back to a placeholder calibration is marked in the status bar and in exports
+- Q units: SAXS 1D overlays, G2 data, fits and Q ranges of files with different units are converted to one unit; files whose axes cannot be compared are left out and named
+- Two-time: Q bins are resolved through the processed-bin list, and a saved or remembered bin that is no longer in the file is announced
+- G2: panels of several files are matched by bin, the baseline is fit parameter 3 only, and a Bayesian result is only shown with the data it was fitted to
+- SAXS 2D and ROI: the beam-centre marker, cursor readout and ROI export use the same pixel frame, also when rotated
+- Mask Editor: unsigned raw counts are no longer read as signed, the eraser subtracts from the drawn layer, an applied mask never re-enables pixels the target file excludes, and Save Mask refuses to overwrite an input
+- Viewer: stale background plot results are dropped, Reload and partition import redraw, and the session restores the two-time bin by file and bin ID
+- Command line: output names are unique per input and Q bin, and non-finite selectors are rejected
 - Averaging: the standalone `do_average` no longer accumulates into the first input file's own array
 - File loading: result files that lack `t1`, `start_time` or the two-time `c2_stride_frame`/`c2_avg_frame` fields now open (a missing `t1` or `start_time` reads as no value, `None`; a missing two-time stride or average counts as 1 with a logged warning); the two-time C2 maps now use the strided C2 frame time instead of the raw frame time
 - G2: in the "single" layout (one panel per file) each curve is now labelled with its q value in the legend, in the g2 plot and the stability plot
@@ -52,8 +71,8 @@ All notable changes to this project will be documented in this file.
 - Q-map: the q-bin label lookup returns "invalid qbin" for booleans, non-integral numbers and non-numeric values, and accepts integral floats and NumPy integers
 - Mask Editor: raw-frame averaging accumulates in float64 on every path, so one and several processes give the same image, and the averaged frame range (with a note when fewer frames than the dataset holds are used) is logged
 - Mask Editor: a rejected mask import is reported as a failure in the status bar and log, without a modal dialog; datasets of unsupported type (strings, bytes, complex) are rejected the same way, and upper-case `.H5`/`.HDF5` extensions are accepted
-- Mask Editor: draw and parameter edits replace their own mask layer instead of accumulating; Apply with nothing drawable is a no-op
-- Mask Editor: ROIs are rasterised through their transform, so rotated shapes match pySimpleMask geometry; line ROIs (vertical and angled) created programmatically or as pyqtgraph `LineROI` items are rasterised the same way, but the toolbar Line tool still does not create an ROI (known issue, unchanged in this release); degenerate and off-image ROIs are ignored
+- Mask Editor: parameter edits replace their own mask layer instead of accumulating; drawn exclusions add up across Applies (the eraser subtracts from them, an inclusive shape keeps only its region); Apply with nothing drawable is a no-op
+- Mask Editor: ROIs are rasterised through their transform, so rotated shapes match pySimpleMask geometry; line ROIs (vertical and angled) created programmatically or as pyqtgraph `LineROI` items are rasterised the same way; the toolbar Line tool creates an editable strip; degenerate and off-image ROIs are ignored
 - Mask Editor: Apply on a large curved ROI is slower than in 0.1.10 (about 2.4 s for a 2000-pixel ellipse on a 2167x2070 detector), because shapes are now rasterised as polygons to match pySimpleMask geometry
 
 ## [0.1.10] - 2026-08-11

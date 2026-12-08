@@ -31,6 +31,7 @@ from ..fileIO.aps_8idi import key as hdf_key
 from ..fileIO.hdf_reader import evict_file, put
 from ..fileIO.hdf_reader_enhanced import evict_cached_file
 from ..helper.listmodel import ListDataModel
+from ..utils.export_guard import ExportGuard
 from ..xpcs_file import MemoryMonitor
 from ..xpcs_file import XpcsFile as XF
 from .average_checks import (
@@ -55,6 +56,11 @@ _WINDOW_PER_WORKER = 2
 _TEMPLATE_FLAGS = (
     os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
 )
+
+
+def _canonical_fields(fields) -> list:
+    """IP and IF are channels of the NeXus ``G2`` dataset, not datasets of their own."""
+    return list(dict.fromkeys("G2" if f in ("IP", "IF") else f for f in fields))
 
 
 class WorkerSignal(QObject):
@@ -188,6 +194,7 @@ class AverageToolbox(QtCore.QRunnable):
     ):
         if fields is None:
             fields = ["saxs_2d"]
+        fields = _canonical_fields(fields)
         if self.is_killed.is_set():
             # killed while still queued: never open a file
             self.status = "killed"
@@ -271,10 +278,10 @@ class AverageToolbox(QtCore.QRunnable):
             if key == "saxs_1d":
                 # only keep the Iq component, put method doesn't accept dict
                 result["saxs_1d"] = result["saxs_1d"] / np.sum(mask)
+            elif key == "g2_err":
+                result[key] = _error_of_mean(result[key], np.sum(mask))
             else:
                 result[key] /= np.sum(mask)
-            if key == "g2_err":
-                result[key] /= np.sqrt(np.sum(mask))
             if key == "saxs_2d":
                 # saxs_2d needs to be (1, height, width)
                 saxs_2d = result[key]
@@ -571,6 +578,7 @@ class AverageToolbox(QtCore.QRunnable):
 
         for key in add_keys:
             data[key] = self.__dict__[key]
+        data["rejected"] = dict(self.rejected)  # copy: the worker thread writes it
 
         if self.size > 20:
             data["first_10_datasets"] = self.model[0:10]
@@ -622,6 +630,7 @@ def _write_average(
     """
     destination = resolve_entry(save_path)
     check_output_not_input(destination, input_paths)
+    ExportGuard(input_paths).claim(destination)
     tmp_path = f"{destination}.{uuid.uuid4().hex}.tmp"
     staged = published = False
 
@@ -636,6 +645,7 @@ def _write_average(
         os.chmod(tmp_path, mode)
         # last, so nothing can repoint the output at an input before the rename
         check_output_not_input(destination, input_paths)
+        ExportGuard(input_paths).claim(destination)  # the package's write gate
         try:
             os.replace(tmp_path, destination)
         except PermissionError:
@@ -860,6 +870,8 @@ def _candidates(result, fields, data, first):
                 return f"{key} shape {value.shape} does not match {acc.shape}", None
         sums = {}
         for key, value in values.items():
+            if key == "g2_err":  # errors add in quadrature, see _error_of_mean
+                value = np.square(value, dtype=np.float64)
             if result[key] is None:
                 sums[key] = first(value)
             else:
@@ -868,6 +880,11 @@ def _candidates(result, fields, data, first):
         return None, sums
     except (TypeError, ValueError, ArithmeticError) as e:
         return f"{key} could not be added: {e}", None
+
+
+def _error_of_mean(sum_of_squares, n):
+    """Sigma of a mean of ``n`` independent values: sqrt(sum sigma_i^2) / n."""
+    return np.sqrt(sum_of_squares) / n
 
 
 def _merge_outcome(result, ref, fields, name, operand, outcome, rejected, first):
@@ -942,6 +959,7 @@ def do_average(
     avg_blmax=1.05,
     fields=None,
     n_jobs=None,
+    rejected=None,
 ):
     """Average multiple XPCS datasets with baseline filtering.
 
@@ -962,6 +980,8 @@ def do_average(
             ``["saxs_2d", "saxs_1d", "g2", "g2_err"]``.
         n_jobs: Number of parallel workers. Defaults to
             ``worker_count(len(flist))``: physical cores and available memory.
+        rejected: Optional dict filled with ``{file name: reason}`` for every
+            file left out of the average.
 
     Returns:
         numpy.ndarray | None: Per-file baseline values as a 1-D array,
@@ -969,6 +989,7 @@ def do_average(
     """
     if fields is None:
         fields = ["saxs_2d", "saxs_1d", "g2", "g2_err"]
+    fields = _canonical_fields(fields)
     if work_dir is None:
         work_dir = "./"
 
@@ -987,8 +1008,7 @@ def do_average(
     abs_cs_scale_tot = 0.0
     baseline = np.zeros(tot_num, dtype=np.float32)
     mask = np.zeros(tot_num, dtype=np.int64)
-    # no job object here: what note_rejection records is only read via the log
-    rejected: dict[str, str] = {}
+    left_out: dict[str, str] = {}  # what note_rejection records
     ref: dict = {}  # the reference (first accepted) file, the output's template
 
     result = {}
@@ -999,7 +1019,7 @@ def do_average(
         nonlocal abs_cs_scale_tot
         baseline[m] = outcome.baseline
         if _merge_outcome(
-            result, ref, fields, flist[m], inputs[m], outcome, rejected, _owned_copy
+            result, ref, fields, flist[m], inputs[m], outcome, left_out, _owned_copy
         ):
             mask[m] = 1
             if "saxs_1d" in fields:
@@ -1068,7 +1088,7 @@ def do_average(
             mask[:] = 0
             baseline[:] = 0
             abs_cs_scale_tot = 0.0
-            rejected.clear()
+            left_out.clear()
             ref.clear()
             for m in trange(tot_num):
                 merge(m, read(m))
@@ -1078,6 +1098,8 @@ def do_average(
         for m in trange(tot_num):
             merge(m, read(m))
 
+    if rejected is not None:
+        rejected.update(left_out)
     if np.sum(mask) == 0:
         logger.info("no dataset is valid; check the baseline criteria.")
         return None
@@ -1090,10 +1112,10 @@ def do_average(
                 result["saxs_1d"] /= abs_cs_scale_tot
             else:
                 result["saxs_1d"] /= n_valid
+        elif key == "g2_err":
+            result[key] = _error_of_mean(result[key], n_valid)
         else:
             result[key] /= n_valid
-        if key == "g2_err":
-            result[key] /= np.sqrt(n_valid)
 
     logger.info("the valid dataset number is %d / %d", int(np.sum(mask)), int(tot_num))
 
