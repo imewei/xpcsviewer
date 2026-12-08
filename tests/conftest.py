@@ -954,7 +954,7 @@ def process_ended():
             try:
                 if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
                     return True
-            # psutil lets FileNotFoundError out if the process exits while it
+            # psutil can let FileNotFoundError out if the process exits while it
             # is still reading /proc/<pid>/stat.
             except (psutil.NoSuchProcess, FileNotFoundError):
                 return True

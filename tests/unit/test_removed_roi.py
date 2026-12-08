@@ -8,6 +8,7 @@ segfaults in a later, unrelated graphics item callback.
 import pyqtgraph as pg
 import pytest
 import shiboken6
+from pyqtgraph.GraphicsScene.mouseEvents import HoverEvent
 from qtpy.QtCore import QEvent
 from qtpy.QtWidgets import QApplication
 
@@ -28,11 +29,15 @@ def test_mask_editor_removal_destroys_the_roi(qtbot):
     roi = pg.RectROI((0, 0), (10, 10))
     view.add_item(roi, "roi_a")
     handle = roi.handles[0]["item"]
+    scene = roi.scene()
+    scene.lastHoverEvent = HoverEvent(None, True)  # as left by hovering
 
     view.remove_item("roi_a")
 
     assert destroyed(roi)
     assert not shiboken6.isValid(handle)
+    # A stale record would send the next click to the destroyed ROI.
+    assert scene.lastHoverEvent is None
 
 
 def test_viewer_removal_destroys_the_roi(qtbot):
@@ -42,8 +47,12 @@ def test_viewer_removal_destroys_the_roi(qtbot):
     view.addItem(roi)
     view.roi_record["roi_a"] = roi
     handle = roi.handles[0]["item"]
+    scene = roi.scene()
+    scene.lastHoverEvent = HoverEvent(None, True)  # as left by hovering
 
     view.remove_roi("roi_a")
 
     assert destroyed(roi)
     assert not shiboken6.isValid(handle)
+    # A stale record would send the next click to the destroyed ROI.
+    assert scene.lastHoverEvent is None
