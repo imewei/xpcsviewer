@@ -19,7 +19,7 @@ class ImageViewROI(pg.ImageView):
         # overwriting self.roi breaks PyQtGraph's internal signal connections
         # to the C++ ROI object, causing a bus error on show().
         self.roi.hide()
-        self.roi_items: dict[str, pg.ROI] = {}
+        self.roi_items: dict[str, pg.GraphicsObject] = {}
         self.roi_idx = 0
         self.ui.roiBtn.setDisabled(True)
         self.ui.menuBtn.setDisabled(True)
@@ -84,11 +84,11 @@ class ImageViewROI(pg.ImageView):
         super().clear()
         self.reset_limits()
 
-    def add_item(self, t: pg.ROI, label: str | None = None) -> str:
+    def add_item(self, t: pg.GraphicsObject, label: str | None = None) -> str:
         """Add an ROI item with optional label.
 
         Args:
-            t: PyQtGraph ROI or graphics item
+            t: PyQtGraph ROI or marker; the view owns it and destroys it on removal
             label: Optional label (auto-generated if None)
 
         Returns:
@@ -106,14 +106,21 @@ class ImageViewROI(pg.ImageView):
         return label
 
     def remove_item(self, label: str):
-        """Remove an ROI by label.
+        """Remove an ROI by label and destroy it.
 
         Args:
             label: Label of the ROI to remove
         """
         t = self.roi_items.pop(label, None)
         if t is not None:
+            scene = t.scene()
             self.removeItem(t)
+            # Left to the cycle collector, the ROI and its handles are freed at
+            # an arbitrary moment and PySide can segfault later.
+            t.deleteLater()
+            # pyqtgraph still names a hovered ROI as the next click's target.
+            if scene is not None:
+                scene.lastHoverEvent = None
 
     def updateImage(self, autoHistogramRange: bool = True):
         """Update displayed image with optional histogram auto-ranging.

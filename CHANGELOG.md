@@ -31,6 +31,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Mask Editor and SAXS 2D view: a removed ROI is now destroyed by Qt; leaving it to Python's garbage collector could crash the application (segmentation fault, reproduced in the Mask Editor on Python 3.12)
 - Averaging: an output path that is (a link to) one of the job's input files is refused, before the job starts and again right before the output is replaced
 - Averaging: the staging file is private (0600) from its first byte, a destination key whose parent is an external link fails the job before anything is written, and a replaced output keeps its permission bits
 - Averaging: a killed or removed job can no longer publish its output once the kill has returned (the kill and the final rename share one lock); a new job kills every live job writing the same file, while a replaced job writing another file is kept and finishes; a replaced job's late progress signals no longer reach the current job, and a detached job's end is shown in the status bar

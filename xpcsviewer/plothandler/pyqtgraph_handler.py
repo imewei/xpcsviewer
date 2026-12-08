@@ -290,7 +290,14 @@ class ImageViewDev(ImageView):
         for key in keys:
             t = self.roi_record.pop(key, None)
             if t is not None:
+                scene = t.scene()
                 self.removeItem(t)
+                # Left to the cycle collector, the ROI and its handles are freed
+                # at an arbitrary moment and PySide can segfault later.
+                t.deleteLater()
+                # pyqtgraph still names a hovered ROI as the next click's target.
+                if scene is not None:
+                    scene.lastHoverEvent = None
 
     def pixel_centre(self, col, row, parent=None):
         """Display position (x, y) of the point ``(col, row)`` of the pixel-INDEX frame.
