@@ -4,6 +4,7 @@ This module provides essential pytest configuration and imports focused
 fixtures from specialized modules.
 """
 
+import faulthandler
 import logging
 import os
 import time
@@ -157,6 +158,28 @@ def configure_ci_environment(config):
 
         # Apply CI-specific configurations
         config.option.tb = "short"  # Shorter tracebacks for CI logs
+
+
+# A pytest-xdist worker that dies leaves no stack in the CI log, so with
+# XPCS_CRASH_DIR set each process writes its running test and stack to a file.
+_crash_log = None
+
+
+def pytest_sessionstart(session):
+    """Runs after pytest's own faulthandler setup, so this destination wins."""
+    global _crash_log
+    directory = os.environ.get("XPCS_CRASH_DIR")
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+        worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
+        path = os.path.join(directory, f"{worker}-{os.getpid()}.txt")
+        _crash_log = open(path, "w", buffering=1, encoding="utf-8")
+        faulthandler.enable(file=_crash_log, all_threads=True)
+
+
+def pytest_runtest_logstart(nodeid):
+    if _crash_log:
+        _crash_log.write(f"START {nodeid}\n")
 
 
 def pytest_collection_modifyitems(config, items):
