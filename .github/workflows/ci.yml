@@ -190,7 +190,6 @@ jobs:
         DISPLAY: ":99"
         PYTHONIOENCODING: utf-8
         PYTHONUTF8: 1
-        XPCS_CRASH_DIR: ${{ github.workspace }}/crash-logs
       shell: bash
       run: |
         # Start virtual display for GUI tests on Linux
@@ -232,16 +231,6 @@ jobs:
         esac
 
         echo "[SUCCESS] Test execution completed successfully"
-
-    - name: Show crash stacks
-      if: failure()
-      shell: bash
-      run: |
-        for f in crash-logs/*.txt; do
-          [ -e "$f" ] || continue
-          echo "== $f: last started: $(grep '^START' "$f" | tail -n 1)"
-          grep -v '^START' "$f" | head -n 600 || true
-        done
 
     - name: Upload coverage reports
       uses: codecov/codecov-action@v5

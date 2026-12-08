@@ -114,6 +114,9 @@ class ImageViewROI(pg.ImageView):
         t = self.roi_items.pop(label, None)
         if t is not None:
             self.removeItem(t)
+            # Left to the cycle collector, the ROI and its handles are freed at
+            # an arbitrary moment and PySide can segfault later.
+            t.deleteLater()
 
     def updateImage(self, autoHistogramRange: bool = True):
         """Update displayed image with optional histogram auto-ranging.
