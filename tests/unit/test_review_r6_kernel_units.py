@@ -541,7 +541,9 @@ def test_r6_12_only_the_locator_changes_the_target_list():
     for path in sorted(PACKAGE.rglob("*.py")):
         for func, line, what in _target_mutations(ast.parse(path.read_text())):
             if (path.name, func) not in _ALLOWED:
-                offenders.append(f"{path.relative_to(PACKAGE)}:{line} {func}: {what}")
+                offenders.append(
+                    f"{path.relative_to(PACKAGE).as_posix()}:{line} {func}: {what}"
+                )
     assert offenders == []
 
 

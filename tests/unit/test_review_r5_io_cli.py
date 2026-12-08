@@ -212,7 +212,9 @@ def _write_calls(relpath: str):
 
 
 def test_r5_01_every_file_write_in_cli_is_guarded_or_listed():
-    files = sorted(str(p.relative_to(PKG)) for p in (PKG / "cli").glob("*.py")) + [
+    files = sorted(
+        p.relative_to(PKG).as_posix() for p in (PKG / "cli").glob("*.py")
+    ) + [
         "module/average_checks.py",
         "module/average_toolbox.py",
     ]
@@ -342,7 +344,7 @@ def test_r5_03_no_other_code_stats_a_file_to_decide_the_revision():
     )
     found = set()
     for path in PKG.rglob("*.py"):
-        rel = str(path.relative_to(PKG))
+        rel = path.relative_to(PKG).as_posix()
         if rel.endswith("_ui.py"):
             continue
         for line in path.read_text().splitlines():
@@ -436,7 +438,7 @@ def test_r5_15_bfmi_is_computed_in_exactly_one_place():
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "bfmi"
             ):
-                hits.append(f"{path.relative_to(PKG)}:{node.lineno}")
+                hits.append(f"{path.relative_to(PKG).as_posix()}:{node.lineno}")
     assert len(hits) == 1 and hits[0].startswith("fitting/sampler.py"), hits
 
 

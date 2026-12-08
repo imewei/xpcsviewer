@@ -198,7 +198,7 @@ def test_r5_09_nothing_else_draws_into_the_saxs2d_view():
                         for k in call.keywords
                     )
                 ):
-                    offenders.append(f"{path.relative_to(PKG)}:{fn.name}")
+                    offenders.append(f"{path.relative_to(PKG).as_posix()}:{fn.name}")
     assert sorted(set(offenders)) == ["module/saxs2d.py:draw"], offenders
 
 
@@ -551,7 +551,7 @@ def test_r5_08_every_push_of_one_array_onto_targets_is_shape_checked():
         tree = ast.parse(path.read_text())
         for fn_name, attr in _pushes_onto_every_target(tree):
             fn = _function(tree, fn_name) if fn_name != "<lambda>" else None
-            pushes[f"{path.relative_to(PKG)}:{fn_name}.{attr}"] = (
+            pushes[f"{path.relative_to(PKG).as_posix()}:{fn_name}.{attr}"] = (
                 "_split_by_detector_shape" in _called(fn)
             )
     assert pushes == {

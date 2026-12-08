@@ -394,7 +394,7 @@ def test_r3_13_no_code_assigns_dqmap_or_sqmap_on_a_file_object():
     pattern = re.compile(r"\b(?!self\b)\w+\.(dqmap|sqmap)\s*=(?!=)")
     skip = {"qmap_utils.py", "validators.py", "hdf5_facade.py"}
     offenders = [
-        f"{p.relative_to(root)}:{n}"
+        f"{p.relative_to(root).as_posix()}:{n}"
         for p in root.rglob("*.py")
         if p.name not in skip
         for n, line in enumerate(p.read_text().splitlines(), 1)

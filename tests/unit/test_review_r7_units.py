@@ -348,7 +348,7 @@ def _axes(path, names, units):
 
 
 def _images(out):
-    return sorted(str(p.relative_to(out)) for p in out.rglob("*.png"))
+    return sorted(p.relative_to(out).as_posix() for p in out.rglob("*.png"))
 
 
 def _mixed_cli(tmp_path):
