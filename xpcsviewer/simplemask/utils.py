@@ -482,20 +482,19 @@ class PartitionValidationError(ValueError):
 
 
 def _nesting_violation(
-    mask: np.ndarray, dynamic: np.ndarray, static: np.ndarray
+    static: np.ndarray, dynamic: np.ndarray
 ) -> tuple[int, list[int]] | None:
-    """Return (static bin, its dynamic bins) for the first static bin in >1 dynamic bin."""
-    valid = mask > 0
-    s, d = static[valid].astype(np.int64), dynamic[valid].astype(np.int64)
-    base = int(d.max()) + 1
-    # 1-D key sort is ~10x faster than np.unique(axis=1) on a 2xN stack; same pairs.
-    keys = np.unique(s * base + d)
-    pairs = np.stack([keys // base, keys % base])
-    sbins, counts = np.unique(pairs[0], return_counts=True)
-    if not np.any(counts > 1):
+    """Return (static bin, its dynamic bins) for the smallest static bin in >1 dynamic bin.
+
+    Takes the already-selected flat label arrays; sorts without casting labels.
+    """
+    order = np.lexsort((dynamic, static))
+    s, d = static[order], dynamic[order]
+    bad = np.flatnonzero((s[1:] == s[:-1]) & (d[1:] != d[:-1]))
+    if bad.size == 0:
         return None
-    sbin = sbins[counts > 1][0]
-    return int(sbin), [int(d) for d in pairs[1][pairs[0] == sbin]]
+    sbin = s[bad[0]]
+    return int(sbin), [int(v) for v in np.unique(d[s == sbin])]
 
 
 def _join_bins(bins: list[int]) -> str:
@@ -537,7 +536,7 @@ def validate_partition_maps(
             raise PartitionValidationError(
                 f"{name} map labels must be compact 1..K, got {labels[:5].tolist()}..."
             )
-    bad = _nesting_violation(mask, dynamic, static)
+    bad = _nesting_violation(static[valid], dynamic[valid])
     if bad is not None:
         raise PartitionValidationError(
             f"static bin {bad[0]} spans dynamic bins {_join_bins(bad[1])}"
@@ -568,7 +567,7 @@ def check_consistency(dqmap: np.ndarray, sqmap: np.ndarray, mask: np.ndarray) ->
     valid = mask > 0
     if not (np.array_equal(valid, dqmap > 0) and np.array_equal(valid, sqmap > 0)):
         return False
-    return _nesting_violation(mask, dqmap, sqmap) is None
+    return _nesting_violation(sqmap.ravel(), dqmap.ravel()) is None
 
 
 def create_partition(

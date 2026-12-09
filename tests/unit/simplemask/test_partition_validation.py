@@ -66,3 +66,27 @@ def test_check_consistency_legacy_semantics():
     assert check_consistency(D, np.where(S == 3, 2, S), MASK) is False
     with pytest.raises(ValueError, match="same shape"):
         check_consistency(D, S[:2], MASK)
+
+
+def test_check_consistency_large_static_label():
+    d = np.array([[1, 3]])
+    s = np.array([[1, 1 + 2**62]])
+    assert check_consistency(d, s, np.ones((1, 2), bool)) is True
+
+
+def test_check_consistency_fractional_labels_not_truncated():
+    d = np.array([[1.1, 1.2]])
+    s = np.array([[1, 1]])
+    assert check_consistency(d, s, np.ones((1, 2), bool)) is False
+
+
+def test_check_consistency_checks_masked_out_pixels_too():
+    mask = np.array([[True, False, False]])
+    dq = np.array([[1, 0, -1]])
+    sq = np.array([[1, 0, 0]])  # static 0 maps to dynamic 0 and -1
+    assert check_consistency(dq, sq, mask) is False
+
+
+def test_check_consistency_all_zero_maps_with_empty_mask():
+    z = np.zeros((2, 2), int)
+    assert check_consistency(z, z, z.astype(bool)) is True
