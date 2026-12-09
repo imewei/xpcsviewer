@@ -660,6 +660,7 @@ def test_partition_controls_follow_freshness(partition_window):
 
     window.spin_dq_num.setValue(3)
     assert kernel.new_partition is None
+    window.spin_sq_num.setValue(3)  # static bins must nest inside dynamic bins
     assert not window.btn_toggle_partition.isChecked()
     assert not window.btn_export_partition.isEnabled()
     window.export_partition_to_viewer()
