@@ -1,0 +1,92 @@
+"""Atomic, no-clobber publication of a file written by a callback.
+
+``publish_file`` writes to a temporary file next to the destination and then
+publishes it with ``os.link`` (fails if the name exists) or ``os.replace``
+(only for a destination the caller confirmed, or a blanket overwrite). The
+identity rule is shared by every consumer: a supplied ``confirmed_identity`` is
+compared first, and ``None`` never means "confirmed".
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import stat
+import uuid
+from collections.abc import Callable, Iterable
+
+from xpcsviewer.module.average_checks import fresh_file_mode
+from xpcsviewer.utils.export_guard import ExportGuard
+
+FileIdentity = tuple[int, int, int]  # (st_dev, st_ino, st_mtime_ns)
+
+
+def file_identity(path: str | os.PathLike[str]) -> FileIdentity | None:
+    """Identity of the file at ``path`` (symlinks followed), None if absent."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_mtime_ns)
+
+
+def publish_file(
+    destination: str | os.PathLike[str],
+    write: Callable[[str], None],
+    *,
+    replace: bool = False,
+    input_paths: Iterable[str] = (),
+    confirmed_identity: FileIdentity | None = None,
+) -> None:
+    """Write via ``write(tmp_path)`` and publish the result at ``destination``.
+
+    Raises ``ValueError`` for ``confirmed_identity`` without ``replace``,
+    ``ExportCollisionError`` if the destination aliases an input (before or
+    after the write), and ``FileExistsError`` if the destination changed
+    after the caller confirmed it or, without ``replace``, already exists.
+    The temporary file is always removed.
+    """
+    if confirmed_identity is not None and not replace:
+        raise ValueError("confirmed_identity requires replace=True")
+    input_paths = tuple(input_paths)  # ExportGuard consumes its argument
+    given = os.fspath(destination)
+    destination = os.path.realpath(given)
+
+    ExportGuard(input_paths).claim(destination)
+    directory, name = os.path.split(destination)
+    tmp = os.path.join(directory, f".{name}.{uuid.uuid4().hex}.tmp")
+    try:
+        write(tmp)
+        try:
+            mode = stat.S_IMODE(os.stat(destination).st_mode)
+        except FileNotFoundError:
+            mode = fresh_file_mode(directory)
+        os.chmod(tmp, mode)
+        ExportGuard(input_paths).claim(destination)  # alias made during write
+        if os.path.realpath(given) != destination:
+            raise FileExistsError(
+                f"{given} was retargeted during the write: changed after you "
+                "confirmed it"
+            )
+        if confirmed_identity is not None:
+            if file_identity(destination) != confirmed_identity:
+                raise FileExistsError(
+                    f"{destination} changed after you confirmed replacing it"
+                )
+            os.replace(tmp, destination)
+        elif replace and file_identity(destination) is not None:
+            os.replace(tmp, destination)
+        else:
+            try:
+                os.link(tmp, destination)
+            except FileExistsError:
+                raise
+            except OSError as exc:  # no hard links here: cannot publish no-clobber
+                raise OSError(
+                    exc.errno,
+                    f"cannot publish {destination} without overwriting "
+                    f"({exc.strerror}); choose another destination",
+                ) from exc
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)

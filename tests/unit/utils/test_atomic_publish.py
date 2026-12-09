@@ -1,0 +1,267 @@
+import errno
+import os
+import stat
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from xpcsviewer.module.average_checks import fresh_file_mode
+from xpcsviewer.utils.atomic_publish import file_identity, publish_file
+from xpcsviewer.utils.export_guard import ExportCollisionError
+
+
+def put(data):
+    return lambda p: Path(p).write_bytes(data)
+
+
+def test_new_file_published(tmp_path):
+    publish_file(str(tmp_path / "a"), put(b"x"))
+    assert (tmp_path / "a").read_bytes() == b"x" and len(list(tmp_path.iterdir())) == 1
+
+
+def test_input_check_and_recheck_both_pass_for_a_plain_new_file(tmp_path):
+    src = tmp_path / "in.h5"
+    src.write_bytes(b"in")
+    publish_file(
+        str(tmp_path / "out.h5"), put(b"x"), input_paths=[str(src)]
+    )  # no self-collision on the recheck
+    assert (tmp_path / "out.h5").read_bytes() == b"x"
+
+
+def test_no_clobber_when_file_appears_during_write(tmp_path):
+    dst = tmp_path / "a"
+
+    def write(p):
+        Path(p).write_bytes(b"new")
+        dst.write_bytes(b"theirs")
+
+    with pytest.raises(FileExistsError):
+        publish_file(str(dst), write)
+    assert dst.read_bytes() == b"theirs" and list(tmp_path.iterdir()) == [dst]
+
+
+def test_replace_confirmed_destination_keeps_its_mode(tmp_path):
+    dst = tmp_path / "a"
+    dst.write_bytes(b"old")
+    dst.chmod(0o600)
+    publish_file(
+        str(dst), put(b"new"), replace=True, confirmed_identity=file_identity(dst)
+    )
+    assert dst.read_bytes() == b"new" and stat.S_IMODE(dst.stat().st_mode) == 0o600
+
+
+def test_confirmed_destination_replaced_meanwhile_is_not_overwritten(tmp_path):
+    dst = tmp_path / "a"
+    dst.write_bytes(b"seen")
+    seen = file_identity(dst)
+    os.link(
+        dst, tmp_path / "keep"
+    )  # holds the old inode so its number cannot be reused
+
+    def write(p):
+        Path(p).write_bytes(b"ours")
+        (tmp_path / "theirs").write_bytes(b"theirs")
+        os.replace(tmp_path / "theirs", dst)
+
+    with pytest.raises(FileExistsError, match="changed after you confirmed"):
+        publish_file(str(dst), write, replace=True, confirmed_identity=seen)
+    assert dst.read_bytes() == b"theirs" and sorted(
+        p.name for p in tmp_path.iterdir()
+    ) == ["a", "keep"]
+
+
+def test_confirmed_destination_deleted_meanwhile_is_refused(tmp_path):
+    dst = tmp_path / "a"
+    dst.write_bytes(b"seen")
+    seen = file_identity(dst)
+
+    def write(p):
+        Path(p).write_bytes(b"ours")
+        dst.unlink()
+
+    with pytest.raises(FileExistsError, match="changed after you confirmed"):
+        publish_file(str(dst), write, replace=True, confirmed_identity=seen)
+    assert (
+        not dst.exists() and list(tmp_path.iterdir()) == []
+    )  # not recreated, no temp left
+
+
+def test_confirmed_destination_missing_at_call_is_refused(tmp_path):
+    dst = tmp_path / "a"
+    dst.write_bytes(b"seen")
+    seen = file_identity(dst)
+    dst.unlink()
+    with pytest.raises(FileExistsError, match="changed after you confirmed"):
+        publish_file(str(dst), put(b"ours"), replace=True, confirmed_identity=seen)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_confirmed_symlink_retargeted_during_write_is_refused(tmp_path):
+    old, other, link = tmp_path / "old.h5", tmp_path / "other.h5", tmp_path / "link.h5"
+    old.write_bytes(b"old")
+    other.write_bytes(b"other")
+    link.symlink_to(old)
+    seen = file_identity(link)  # identity of old.h5, the file the user confirmed
+
+    def write(p):
+        Path(p).write_bytes(b"ours")
+        link.unlink()
+        link.symlink_to(other)
+
+    with pytest.raises(FileExistsError, match="changed after you confirmed"):
+        publish_file(str(link), write, replace=True, confirmed_identity=seen)
+    assert (
+        old.read_bytes() == b"old"
+        and other.read_bytes() == b"other"
+        and link.resolve() == other
+    )
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "link.h5",
+        "old.h5",
+        "other.h5",
+    ]
+
+
+def test_confirmed_symlink_retargeted_before_call_is_refused(tmp_path):
+    old, other, link = tmp_path / "old.h5", tmp_path / "other.h5", tmp_path / "link.h5"
+    old.write_bytes(b"old")
+    other.write_bytes(b"other")
+    link.symlink_to(old)
+    seen = file_identity(link)
+    link.unlink()
+    link.symlink_to(other)
+    with pytest.raises(FileExistsError, match="changed after you confirmed"):
+        publish_file(str(link), put(b"ours"), replace=True, confirmed_identity=seen)
+    assert other.read_bytes() == b"other"
+
+
+def test_identity_without_replace_is_a_usage_error(tmp_path):
+    dst = tmp_path / "a"
+    dst.write_bytes(b"seen")
+    with pytest.raises(ValueError, match="replace"):
+        publish_file(str(dst), put(b"x"), confirmed_identity=file_identity(dst))
+    assert dst.read_bytes() == b"seen"
+
+
+def test_file_appearing_for_a_name_seen_as_new_survives(tmp_path):
+    dst = tmp_path / "a"
+    assert file_identity(dst) is None  # the user saw a new name
+
+    def write(p):
+        Path(p).write_bytes(b"ours")
+        dst.write_bytes(b"theirs")
+
+    with pytest.raises(FileExistsError):
+        publish_file(str(dst), write, replace=False, confirmed_identity=None)
+    assert dst.read_bytes() == b"theirs" and list(tmp_path.iterdir()) == [dst]
+
+
+def test_blanket_overwrite_replaces_whatever_is_there(tmp_path):
+    dst = tmp_path / "a"
+    dst.write_bytes(b"old")
+    publish_file(str(dst), put(b"new"), replace=True)  # CLI --overwrite: no identity
+    assert dst.read_bytes() == b"new"
+
+
+def test_blanket_overwrite_replaces_a_file_that_appears_meanwhile(tmp_path):
+    dst = tmp_path / "a"
+
+    def write(p):
+        Path(p).write_bytes(b"ours")
+        dst.write_bytes(b"theirs")
+
+    publish_file(
+        str(dst), write, replace=True
+    )  # no identity: the name exists at publication, so os.replace
+    assert dst.read_bytes() == b"ours" and list(tmp_path.iterdir()) == [dst]
+
+
+def test_failed_write_leaves_previous_file_intact(tmp_path):
+    dst = tmp_path / "a"
+    dst.write_bytes(b"old")
+
+    def write(p):
+        Path(p).write_bytes(b"partial")
+        raise OSError(errno.ENOSPC, "full")
+
+    with pytest.raises(OSError, match="full"):
+        publish_file(str(dst), write, replace=True)
+    assert dst.read_bytes() == b"old" and list(tmp_path.iterdir()) == [dst]
+
+
+AS_LIST = lambda paths: list(paths)
+AS_GENERATOR = lambda paths: (
+    p for p in paths
+)  # one-shot: ExportGuard would drain it on the first guard
+INPUT_FORMS = pytest.mark.parametrize(
+    "inputs", [AS_LIST, AS_GENERATOR], ids=["list", "generator"]
+)
+
+
+@INPUT_FORMS
+def test_input_alias_refused(tmp_path, inputs):
+    src = tmp_path / "in.h5"
+    src.write_bytes(b"in")
+    dst = tmp_path / "link.h5"
+    dst.symlink_to(src)
+    with pytest.raises(ExportCollisionError):
+        publish_file(str(dst), put(b"x"), replace=True, input_paths=inputs([str(src)]))
+    assert src.read_bytes() == b"in"
+
+
+def test_symlink_destination_is_followed(tmp_path):
+    target = tmp_path / "real.h5"
+    target.write_bytes(b"old")
+    link = tmp_path / "link.h5"
+    link.symlink_to(target)
+    publish_file(
+        str(link), put(b"new"), replace=True, confirmed_identity=file_identity(link)
+    )  # identity of the target
+    assert link.is_symlink() and target.read_bytes() == b"new"
+
+
+@INPUT_FORMS
+def test_input_alias_created_during_write_refused(tmp_path, inputs):
+    src = tmp_path / "in.h5"
+    src.write_bytes(b"in")
+    dst = tmp_path / "out.h5"
+
+    def write(p):
+        Path(p).write_bytes(b"x")
+        os.link(src, dst)  # dst becomes a hard link to the input
+
+    with pytest.raises(ExportCollisionError):
+        publish_file(str(dst), write, replace=True, input_paths=inputs([str(src)]))
+    assert src.read_bytes() == b"in" and not list(tmp_path.glob(".*.tmp"))
+
+
+def test_new_file_gets_the_fresh_file_mode(tmp_path):
+    publish_file(str(tmp_path / "a"), put(b"x"))
+    assert stat.S_IMODE((tmp_path / "a").stat().st_mode) == fresh_file_mode(
+        str(tmp_path)
+    )
+
+
+def test_no_hard_links_gives_an_actionable_error_and_no_temp(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        os, "link", Mock(side_effect=OSError(errno.EPERM, "Operation not permitted"))
+    )
+    with pytest.raises(OSError, match="choose another destination"):
+        publish_file(str(tmp_path / "a"), put(b"x"))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_pathlike_destination_accepted(tmp_path):
+    publish_file(tmp_path / "a", put(b"x"))
+    assert (tmp_path / "a").read_bytes() == b"x"
+
+
+def test_input_alias_before_write_never_calls_write(tmp_path):
+    src = tmp_path / "in.h5"
+    src.write_bytes(b"in")
+    write = Mock()
+    with pytest.raises(ExportCollisionError):
+        publish_file(str(src), write, replace=True, input_paths=[str(src)])
+    write.assert_not_called()
+    assert src.read_bytes() == b"in" and list(tmp_path.iterdir()) == [src]
