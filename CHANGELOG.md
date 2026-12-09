@@ -31,6 +31,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Averaging `G2`/IP/IF alone left `g2`, `g2_err` and the partial g2 of one input in the output; they are now averaged with `G2`. Averages made that way before should be redone
+- Mask Editor, swung detector: Find Beam Center stored the on-image centre as the unswung one, so the swing offset was applied twice; the centre marker and new shapes were drawn at the unswung position; the Beam X/Y fields clamped negative values to 0
+- Mask Editor: a failed Save Mask no longer destroys the file it was replacing
 - A file that cannot be added to the Target list, such as a regrouped G2 export, now says why in the status bar and in a warning instead of only in the log, also when the load is deferred (Average tab, more than 256 files)
 - `--label_style` now changes the plot labels; it was accepted and ignored. Fit summaries, the diffusion refit notice and the SAXS 1D left-out list keep every file when two share a label
 - Partial g2 (stability) data is read from `/xpcs/multitau/normalized_g2_partial*`, with the earlier `normalized_g2_segments*` names as a fallback

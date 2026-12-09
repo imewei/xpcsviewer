@@ -113,7 +113,8 @@ def setup_ui(window) -> None:
 
     # Beam center X
     window.spin_bcx = QDoubleSpinBox()
-    window.spin_bcx.setRange(0, 10000)
+    # a swung detector's centre can lie far off the image, on either side
+    window.spin_bcx.setRange(-1e6, 1e6)
     window.spin_bcx.setDecimals(2)
     window.spin_bcx.setSuffix(" px")
     window.spin_bcx.setToolTip("Beam center X (column)")
@@ -121,7 +122,7 @@ def setup_ui(window) -> None:
 
     # Beam center Y
     window.spin_bcy = QDoubleSpinBox()
-    window.spin_bcy.setRange(0, 10000)
+    window.spin_bcy.setRange(-1e6, 1e6)
     window.spin_bcy.setDecimals(2)
     window.spin_bcy.setSuffix(" px")
     window.spin_bcy.setToolTip("Beam center Y (row)")

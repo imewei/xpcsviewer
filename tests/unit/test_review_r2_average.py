@@ -99,7 +99,9 @@ def test_r2_09_g2_ip_if_request_is_averaged_through_g2(
 
     if kind == "class":
         assert n_acc == 2
-    assert set(written) == {"G2"}
+    assert {"G2", "g2", "g2_err"} <= set(written)  # the curves go with G2
+    assert "IP" not in written
+    assert "IF" not in written
     np.testing.assert_allclose(written["G2"], 0.5)  # mean of 0 and 1
 
 

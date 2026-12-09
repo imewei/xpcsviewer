@@ -6,9 +6,14 @@ Q-map computation, partition generation, and ROI management.
 Adapted from pySimpleMask for integration with XPCS Viewer.
 """
 
+import contextlib
+import errno
 import logging
+import os
+import stat
 from collections.abc import Iterable
 from typing import Any, Literal
+from uuid import uuid4
 
 import h5py
 import numpy as np
@@ -289,14 +294,29 @@ class SimpleMaskKernel:
         save_name = self._claim_output(save_name, "mask", input_paths)
         mask = self.mask.astype(np.uint8)
 
+        # Written beside the target and renamed over it, so a failed save keeps
+        # the previous file. A link is followed, as an in-place write would.
+        target = os.path.realpath(save_name)
+        temporary = os.path.join(os.path.dirname(target), f".mask-{uuid4().hex}.tmp")
         try:
-            with h5py.File(save_name, "w") as hf:
+            exists = os.path.exists(target)
+            if exists and not os.access(target, os.W_OK):
+                raise PermissionError(errno.EACCES, "file is read-only", target)
+            with h5py.File(temporary, "w") as hf:
                 hf.create_dataset("mask", data=mask, compression="lzf")
                 hf.attrs["shape"] = self.shape
                 hf.attrs["version"] = __version__
-        except OSError as e:
+            if exists:
+                os.chmod(temporary, stat.S_IMODE(os.stat(target).st_mode))
+            os.replace(temporary, target)
+        except (OSError, RuntimeError) as e:
             logger.error(f"Failed to save mask to {save_name}: {e}")
+            if isinstance(e, RuntimeError):  # how h5py reports some write errors
+                raise OSError(str(e)) from e
             raise
+        finally:
+            with contextlib.suppress(OSError):  # gone already after a rename
+                os.unlink(temporary)
 
     def load_mask(self, fname: str, key: str = "mask") -> bool:
         """Load mask from HDF5 file.
@@ -418,7 +438,7 @@ class SimpleMaskKernel:
             return
 
         self.hdl.clear()
-        center = self.get_center()
+        center = self._display_center()
 
         # Create display data (original + mask overlay)
         # Convert to NumPy to guard against JAX arrays at PyQtGraph boundary (BUG-027)
@@ -544,7 +564,7 @@ class SimpleMaskKernel:
         if label is not None and label in self.hdl.roi_items:
             self.hdl.remove_item(label)
 
-        bcx, bcy = self.get_center()
+        bcx, bcy = self._display_center()
         if bcx is None or bcy is None or bcx < 0 or bcy < 0:
             cx, cy = float(self.shape[1] // 2), float(self.shape[0] // 2)
         elif bcx > self.shape[1] or bcy > self.shape[0]:
@@ -832,7 +852,8 @@ class SimpleMaskKernel:
                 If None, uses mean + 2*std of the (masked) image.
 
         Returns:
-            Tuple of (bcx, bcy, diagnostics_dict).
+            Tuple of (bcx, bcy, diagnostics_dict). The centre is the stored
+            one, of the unswung detector, as the geometry fields show it.
 
         Raises:
             RuntimeError: If no detector image is loaded, or the JAX
@@ -844,8 +865,18 @@ class SimpleMaskKernel:
         if self._geometry_pending or self.qmap is None:
             raise ValueError("Generate Q-map to apply geometry changes first.")
 
-        bcx, bcy = self.get_center(mode="xy")
-        initial_center = (bcx, bcy) if bcx is not None and bcy is not None else None
+        # The fit works on the image; metadata holds the unswung centre.
+        bcx, bcy = self.get_center()
+        shown_x, shown_y = self._display_center()
+        initial_center, swing_x, swing_y = None, 0.0, 0.0
+        if (
+            bcx is not None
+            and bcy is not None
+            and shown_x is not None
+            and shown_y is not None
+        ):
+            initial_center = (shown_x, shown_y)
+            swing_x, swing_y = shown_x - bcx, shown_y - bcy
 
         cx, cy, diagnostics = compute_center_from_ring(
             self.detector_image,
@@ -853,6 +884,7 @@ class SimpleMaskKernel:
             intensity_threshold=intensity_threshold,
             initial_center=initial_center,
         )
+        cx, cy = cx - swing_x, cy - swing_y
 
         self.update_parameters({"bcx": cx, "bcy": cy})
         return cx, cy, diagnostics
