@@ -65,13 +65,18 @@ def publish_file(
     for _ in range(_STAGING_ATTEMPTS):
         tmp = os.path.join(directory, f".{name}.{_new_token()}.tmp")
         try:
-            os.close(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
-            break
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
         except FileExistsError:
             continue
+        break
     else:
         raise FileExistsError(f"could not reserve a staging file next to {destination}")
     try:
+        try:
+            if hasattr(os, "fchmod"):  # absent on Windows, which has no umask problem
+                os.fchmod(fd, 0o600)  # the umask must not lock the writer out
+        finally:
+            os.close(fd)
         write(tmp)
         try:
             mode = stat.S_IMODE(os.stat(destination).st_mode)

@@ -302,3 +302,30 @@ def test_staging_name_always_colliding_is_an_error_and_spares_the_file(
 def test_file_identity_under_a_regular_file_is_none(tmp_path):
     (tmp_path / "f").write_bytes(b"x")
     assert file_identity(tmp_path / "f" / "child") is None
+
+
+def test_restrictive_umask_does_not_lock_the_writer_out(tmp_path):
+    old = os.umask(0o200)
+    try:
+        expected = fresh_file_mode(str(tmp_path))
+        publish_file(str(tmp_path / "a"), put(b"x"))
+    finally:
+        os.umask(old)
+    assert (tmp_path / "a").read_bytes() == b"x"
+    assert stat.S_IMODE((tmp_path / "a").stat().st_mode) == expected
+    assert [p.name for p in tmp_path.iterdir()] == ["a"]
+
+
+def test_close_failure_on_the_reservation_leaves_no_staging_file(tmp_path, monkeypatch):
+    real_close, calls = os.close, []
+
+    def close_once_fails(fd):
+        real_close(fd)
+        if not calls:
+            calls.append(fd)
+            raise OSError(errno.EIO, "io error")
+
+    monkeypatch.setattr(os, "close", close_once_fails)
+    with pytest.raises(OSError, match="io error"):
+        publish_file(str(tmp_path / "a"), put(b"x"))
+    assert list(tmp_path.iterdir()) == []
