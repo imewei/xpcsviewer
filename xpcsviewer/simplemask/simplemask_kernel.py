@@ -834,10 +834,12 @@ class SimpleMaskKernel:
             self.invalidate_partition()
         self._commit_geometry(metadata, qmap, units)
         for key in GEOMETRY_KEYS:
-            if key in new_metadata and (
-                new_metadata[key] != old.get(key)
-                or self._geometry_source.get(key) == "assumed"
-            ):
+            if key not in new_metadata:
+                continue
+            new, prev = new_metadata[key], old.get(key)
+            # Identity first, like the dict comparison above: the same NaN object is unchanged.
+            changed = not (new is prev or new == prev)
+            if changed or self._geometry_source.get(key) == "assumed":
                 self._geometry_source[key] = source
         self.set_geometry_pending(False)
 

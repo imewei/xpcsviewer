@@ -130,3 +130,11 @@ def test_beam_centre_fit_records_fit(kernel, monkeypatch):
 def test_clear_data_resets(kernel):
     kernel.clear_data()
     assert kernel.geometry_source() == {} and kernel.assumed_geometry() == frozenset()
+
+
+def test_resending_the_same_nan_object_keeps_file():
+    n = float("nan")
+    k = SimpleMaskKernel()
+    k.read_data(IMG, {**FULL, "energy": n})
+    k.update_parameters({"energy": n})
+    assert k.geometry_source()["energy"] == "file"
