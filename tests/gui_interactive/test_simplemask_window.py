@@ -1140,3 +1140,12 @@ class TestSimpleMaskOpenRawFile:
             qtbot.wait(25)
 
         assert window.action_open_raw_file.isEnabled()
+
+
+def test_generate_qmap_confirms_unchanged_assumed_fields(qtbot):
+    w = SimpleMaskWindow()
+    qtbot.addWidget(w)
+    w.load_from_viewer(np.full((8, 8), 10.0), {"bcx": 4.0, "bcy": 4.0})
+    assert w.kernel.assumed_geometry() == {"det_dist", "pix_dim", "energy"}
+    w.action_generate_qmap.trigger()
+    assert w.kernel.assumed_geometry() == frozenset()

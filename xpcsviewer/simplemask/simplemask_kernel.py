@@ -11,7 +11,7 @@ import errno
 import logging
 import os
 import stat
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -50,6 +50,9 @@ HDF5_COMPRESSION_THRESHOLD = 1024
 
 # Version for partition file metadata
 __version__ = "1.0.0"
+
+GEOMETRY_KEYS: tuple[str, ...] = ("bcx", "bcy", "det_dist", "pix_dim", "energy")
+GeometrySource = Literal["file", "assumed", "user", "fit"]
 
 
 class SimpleMaskKernel:
@@ -90,6 +93,7 @@ class SimpleMaskKernel:
         self.new_partition: dict | None = None
         self._geometry_pending = False
         self.metadata: dict[str, Any] = {}
+        self._geometry_source: dict[str, GeometrySource] = {}
 
         self.hdl = pg_hdl
         self.infobar = infobar
@@ -123,6 +127,7 @@ class SimpleMaskKernel:
         self.seed_mask = None
         self.qmap = self.qmap_unit = None
         self.metadata = {}
+        self._geometry_source = {}
 
     def read_data(
         self,
@@ -180,6 +185,8 @@ class SimpleMaskKernel:
             "bcx": shape[1] / 2.0,
             "bcy": shape[0] / 2.0,
         }
+        defaulted = {k for k in GEOMETRY_KEYS if metadata.get(k) is None}
+        placeholder = bool(metadata.pop("geometry_is_placeholder", False))
         for key, default in _geometry_defaults.items():
             if metadata.get(key) is None:
                 logger.info(
@@ -191,6 +198,10 @@ class SimpleMaskKernel:
         mask_kernel = MaskAssemble(shape, image, initial_mask=base_mask)
         mask = mask_kernel.get_mask()
         self.clear_data()
+        self._geometry_source = {
+            k: "assumed" if placeholder or k in defaulted else "file"
+            for k in GEOMETRY_KEYS
+        }
         self.detector_image, self.shape, self.metadata = image, shape, metadata
         self.mask = mask
         self.seed_mask = None if base_mask is None else base_mask.copy()
@@ -216,9 +227,24 @@ class SimpleMaskKernel:
     def _apply_geometry(
         self, metadata: dict[str, Any]
     ) -> tuple[dict[str, np.ndarray], dict[str, str]]:
+        qmap, units = self._stage_geometry(metadata)
+        self._commit_geometry(metadata, qmap, units)
+        return qmap, units
+
+    def _stage_geometry(
+        self, metadata: dict[str, Any]
+    ) -> tuple[dict[str, np.ndarray], dict[str, str]]:
+        """Compute the Q-map for ``metadata`` without changing any state."""
         stype = metadata.get("stype", "Transmission")
         logger.debug(f"compute_qmap: stype={stype}, shape={self.shape}")
-        qmap, units = compute_qmap(stype, metadata)
+        return compute_qmap(stype, metadata)
+
+    def _commit_geometry(
+        self,
+        metadata: dict[str, Any],
+        qmap: dict[str, np.ndarray],
+        units: dict[str, str],
+    ) -> None:
         self.metadata = metadata
         self.qmap, self.qmap_unit = qmap, units
         if self.mask_kernel is not None:
@@ -227,7 +253,6 @@ class SimpleMaskKernel:
             sqmap = qmap.get("sqmap")
             if sqmap is not None:
                 logger.debug(f"compute_qmap: result sqmap shape={sqmap.shape}")
-        return qmap, units
 
     def mask_action(self, action: Literal["undo", "redo", "reset"] = "undo") -> None:
         """Execute undo/redo/reset on mask history.
@@ -790,17 +815,43 @@ class SimpleMaskKernel:
         self.new_partition = partition
         return partition
 
-    def update_parameters(self, new_metadata: dict[str, Any]) -> None:
+    def update_parameters(
+        self, new_metadata: dict[str, Any], *, source: GeometrySource = "user"
+    ) -> None:
         """Update geometry parameters and recompute Q-map.
 
         Args:
             new_metadata: Dictionary with updated geometry values
+            source: Provenance recorded for each geometry key that changed
+                or was still assumed
         """
         metadata = self.metadata | new_metadata
-        if metadata != self.metadata:
+        # A refusal raises here, before anything (partition, provenance,
+        # pending flag, Q-map) has changed.
+        qmap, units = self._stage_geometry(metadata)
+        old = self.metadata
+        if metadata != old:
             self.invalidate_partition()
-        self._apply_geometry(metadata)
+        self._commit_geometry(metadata, qmap, units)
+        for key in GEOMETRY_KEYS:
+            if key in new_metadata and (
+                new_metadata[key] != old.get(key)
+                or self._geometry_source.get(key) == "assumed"
+            ):
+                self._geometry_source[key] = source
         self.set_geometry_pending(False)
+
+    def geometry_source(self) -> dict[str, GeometrySource]:
+        """Return where each geometry value came from (a copy)."""
+        return dict(self._geometry_source)
+
+    def assumed_geometry(self) -> frozenset[str]:
+        """Return the geometry keys still holding an assumed default."""
+        return frozenset(k for k, s in self._geometry_source.items() if s == "assumed")
+
+    def confirm_geometry(self, values: Mapping[str, float]) -> None:
+        """Accept ``values`` as the user's own, even when equal to the default."""
+        self.update_parameters(dict(values), source="user")
 
     def get_center(
         self, mode: Literal["xy", "vh"] = "xy"
@@ -896,5 +947,5 @@ class SimpleMaskKernel:
         )
         cx, cy = cx - swing_x, cy - swing_y
 
-        self.update_parameters({"bcx": cx, "bcy": cy})
+        self.update_parameters({"bcx": cx, "bcy": cy}, source="fit")
         return cx, cy, diagnostics

@@ -695,7 +695,10 @@ class SimpleMaskWindow(QMainWindow):
             try:
                 self._install_detector_image(
                     result["scattering"],
-                    result["metadata"],
+                    {
+                        **result["metadata"],
+                        "geometry_is_placeholder": result["metadata_is_placeholder"],
+                    },
                     qmap_result=result["qmap_result"],
                 )
             finally:
@@ -937,6 +940,9 @@ class SimpleMaskWindow(QMainWindow):
             if self.kernel.qmap is None
             or field.value() != self._committed_geometry[key]
         }
+        # Pressing Generate accepts the shown value of every assumed field.
+        for key in self.kernel.assumed_geometry():
+            new_metadata[key] = self._geometry_fields[key].value()
 
         try:
             self.kernel.update_parameters(new_metadata)
