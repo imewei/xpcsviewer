@@ -8,6 +8,7 @@ Adapted from pySimpleMask for integration with XPCS Viewer.
 
 import contextlib
 import errno
+import json
 import logging
 import os
 import stat
@@ -25,6 +26,11 @@ from xpcsviewer.backends._conversions import ensure_numpy
 from xpcsviewer.fileIO.qmap_utils import Q_UNIT_DISPLAY
 from xpcsviewer.simplemask.area_mask import MaskAssemble
 from xpcsviewer.simplemask.calibration import compute_center_from_ring
+from xpcsviewer.simplemask.partition_file import (
+    PartitionFile,
+    PartitionUnavailableError,
+    write_partition_file,
+)
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI, LineROI
 from xpcsviewer.simplemask.qmap import compute_qmap
 from xpcsviewer.simplemask.roi_geometry import (
@@ -33,20 +39,18 @@ from xpcsviewer.simplemask.roi_geometry import (
     roi_to_polygon,
 )
 from xpcsviewer.simplemask.utils import (
+    PartitionValidationError,
     combine_partitions,
     generate_partition,
-    hash_numpy_dict,
     optimize_integer_array,
     validate_partition_maps,
 )
+from xpcsviewer.utils.atomic_publish import FileIdentity
 from xpcsviewer.utils.export_guard import ExportGuard
 
 pg.setConfigOptions(imageAxisOrder="row-major")
 
 logger = logging.getLogger(__name__)
-
-# Compression threshold for HDF5 datasets (elements)
-HDF5_COMPRESSION_THRESHOLD = 1024
 
 # Version for partition file metadata
 __version__ = "1.0.0"
@@ -91,6 +95,7 @@ class SimpleMaskKernel:
         self.seed_mask: np.ndarray | None = None
         self.mask_kernel: MaskAssemble | None = None
         self.new_partition: dict | None = None
+        self._partition_options: dict[str, Any] | None = None
         self._geometry_pending = False
         self.metadata: dict[str, Any] = {}
         self._geometry_source: dict[str, GeometrySource] = {}
@@ -112,6 +117,7 @@ class SimpleMaskKernel:
     def invalidate_partition(self) -> None:
         """Discard the partition derived from the previous inputs."""
         self.new_partition = None
+        self._partition_options = None
 
     def set_geometry_pending(self, pending: bool) -> None:
         """Prevent partition computation while geometry edits are unapplied."""
@@ -374,58 +380,134 @@ class SimpleMaskKernel:
         self.mask_apply("mask_file")
         return True
 
+    def build_partition_record(self) -> PartitionFile:
+        """Build the standalone-file record of the current partition.
+
+        Everything is copied; lengths go from millimetres to metres.
+
+        Raises:
+            PartitionUnavailableError: no fresh partition exists.
+            PartitionValidationError: some geometry is still an assumed default.
+        """
+        partition = self.new_partition
+        if partition is None or self.detector_image is None:
+            raise PartitionUnavailableError(
+                "No fresh partition to save: compute the partition first"
+            )
+        assumed = self.assumed_geometry()
+        if assumed:
+            raise PartitionValidationError(
+                "assumed geometry: " + ", ".join(sorted(assumed))
+            )
+
+        from xpcsviewer import __version__ as package_version
+
+        attrs: dict[str, Any] = {
+            "version": package_version,
+            "mask_source": "applied",
+            "partition_options": json.dumps(self._partition_options or {}),
+            "geometry_source": json.dumps(self.geometry_source(), sort_keys=True),
+        }
+        if "source_frames" in self.metadata:
+            attrs["source_frames"] = json.dumps(self.metadata["source_frames"])
+        geometry = {
+            "beam_center_x": float(partition["beam_center_x"]),
+            "beam_center_y": float(partition["beam_center_y"]),
+            "pixel_size_m": float(partition["pixel_size"]) / 1000.0,
+            "detector_distance_m": float(partition["detector_distance"]) / 1000.0,
+            "energy_kev": float(partition["energy"]),
+            "stype": str(self.metadata.get("stype", "Transmission")),
+            "swing_angle_horizontal": float(
+                self.metadata.get("swing_angle_horizontal") or 0.0
+            ),
+            "swing_angle_vertical": float(
+                self.metadata.get("swing_angle_vertical") or 0.0
+            ),
+        }
+        return PartitionFile(
+            mask=np.asarray(partition["mask"]).astype(np.uint8),
+            blemish=np.asarray(partition["blemish"]).astype(np.uint8),
+            dynamic_roi_map=optimize_integer_array(
+                np.array(partition["dynamic_roi_map"])
+            ),
+            static_roi_map=optimize_integer_array(
+                np.array(partition["static_roi_map"])
+            ),
+            dynamic_num_pts=(
+                int(partition["dynamic_num_pts"][0]),
+                int(partition["dynamic_num_pts"][1]),
+            ),
+            static_num_pts=(
+                int(partition["static_num_pts"][0]),
+                int(partition["static_num_pts"][1]),
+            ),
+            dynamic_v_list=(
+                np.array(partition["dynamic_v_list_dim0"]),
+                np.array(partition["dynamic_v_list_dim1"]),
+            ),
+            static_v_list=(
+                np.array(partition["static_v_list_dim0"]),
+                np.array(partition["static_v_list_dim1"]),
+            ),
+            dynamic_index_mapping=np.array(partition["dynamic_index_mapping"]),
+            static_index_mapping=np.array(partition["static_index_mapping"]),
+            map_names=(partition["map_names"][0], partition["map_names"][1]),
+            map_units=(partition["map_units"][0], partition["map_units"][1]),
+            geometry=geometry,
+            source_file=partition.get("source_file") or "",
+            scattering=self.detector_image.astype(np.float32),
+            attrs=attrs,
+            length_unit_source="file",
+            frame_note=self.metadata.get("source_frame_note", ""),
+        )
+
     def save_partition(
         self,
         save_fname: str,
         root: str = "/qmap",
         input_paths: Iterable[str] = (),
+        *,
+        replace: bool = False,
+        confirmed_identity: FileIdentity | None = None,
     ) -> None:
-        """Save partition to HDF5 file.
+        """Save the partition as a standalone HDF5 file, atomically.
 
         Args:
             save_fname: Output file path (.h5/.hdf5)
-            root: HDF5 group path for partition data
+            root: HDF5 group path for partition data; only ``/qmap`` is supported
             input_paths: Files that must never be overwritten (see `_claim_output`)
+            replace: Replace an existing destination (see ``publish_file``)
+            confirmed_identity: Identity of the destination the user confirmed
+                replacing; a destination that changed since is not overwritten
+
+        The partition itself is left unchanged.
 
         Raises:
+            ValueError: ``root`` is not ``/qmap``.
+            PartitionUnavailableError: no fresh partition exists.
             ExportCollisionError: ``save_fname`` is one of the input files.
+            PartitionValidationError: the geometry is assumed or the record invalid.
+            FileExistsError: the destination exists (or changed since confirmed).
         """
+        if root != "/qmap":
+            raise ValueError(f'root must be "/qmap", got {root!r}')
         if self.new_partition is None:
-            logger.warning("No partition to save")
-            return
-
-        save_fname = self._claim_output(save_fname, "partition", input_paths)
-
-        # Optimize integer arrays
-        for key, val in self.new_partition.items():
-            self.new_partition[key] = optimize_integer_array(val)
-
-        hash_val = hash_numpy_dict(self.new_partition)
-        logger.info(f"Hash value of the partition: {hash_val}")
-
-        def optimize_save(group_handle, key, val):
-            compression = (
-                "lzf"
-                if isinstance(val, np.ndarray) and val.size > HDF5_COMPRESSION_THRESHOLD
-                else None
+            raise PartitionUnavailableError(
+                "No fresh partition to save: compute the partition first"
             )
-            return group_handle.create_dataset(key, data=val, compression=compression)
-
-        with h5py.File(save_fname, "w") as hf:
-            if root in hf:
-                del hf[root]
-            group_handle = hf.create_group(root)
-
-            for key, val in self.new_partition.items():
-                dset = optimize_save(group_handle, key, val)
-                if "_v_list_dim" in key:
-                    dim = int(key[-1])
-                    dset.attrs["unit"] = self.new_partition["map_units"][dim]
-                    dset.attrs["name"] = self.new_partition["map_names"][dim]
-                    dset.attrs["size"] = val.size
-
-            group_handle.attrs["hash"] = hash_val
-            group_handle.attrs["version"] = __version__
+        source = self.metadata.get("source_file")
+        inputs = (
+            *input_paths,
+            *([source] if isinstance(source, str) and source else []),
+        )
+        self._claim_output(save_fname, "partition", inputs)
+        write_partition_file(
+            self.build_partition_record(),
+            save_fname,
+            input_paths=inputs,
+            replace=replace,
+            confirmed_identity=confirmed_identity,
+        )
 
     def show_location(self, pos) -> None:
         """Display pixel coordinates and Q values at mouse position.
@@ -813,6 +895,16 @@ class SimpleMaskKernel:
         partition.update(static_map)
 
         self.new_partition = partition
+        self._partition_options = {
+            "mode": mode,
+            "dq_num": dq_num,
+            "sq_num": sq_num,
+            "dp_num": dp_num,
+            "sp_num": sp_num,
+            "style": style,
+            "phi_offset": phi_offset,
+            "symmetry_fold": symmetry_fold,
+        }
         return partition
 
     def update_parameters(

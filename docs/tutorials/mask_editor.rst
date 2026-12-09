@@ -205,6 +205,89 @@ More bins give finer Q resolution but fewer pixels per bin, increasing
 statistical noise. A good starting point is 10-20 dynamic Q bins with 1 phi
 bin (full azimuthal average).
 
+Saved Partition File
+~~~~~~~~~~~~~~~~~~~~~~
+
+A fresh partition is written to a standalone HDF5 file, atomically, with
+:meth:`~xpcsviewer.simplemask.simplemask_kernel.SimpleMaskKernel.save_partition`.
+The method refuses (``PartitionUnavailableError``) when no fresh partition
+exists, refuses while any geometry value is still an assumed default
+(``PartitionValidationError``), never writes through an input file, and
+never replaces an existing file unless ``replace=True`` is passed.
+
+.. code-block:: python
+
+   from xpcsviewer.simplemask.partition_file import read_partition_file
+
+   kernel.save_partition("partition.h5")
+   record = read_partition_file("partition.h5")
+
+The file holds one group, ``/qmap`` (layout version 1):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 16 50
+
+   * - Dataset
+     - dtype
+     - Meaning
+   * - ``mask``, ``blemish``
+     - uint8
+     - 1 = pixel in the partition (valid), 0 = excluded; detector shape
+   * - ``dynamic_roi_map``, ``static_roi_map``
+     - smallest unsigned integer
+     - 0 = excluded, compact labels 1..K
+   * - ``dynamic_num_pts``, ``static_num_pts``
+     - int64[2]
+     - bins per axis ``[n0, n1]``
+   * - ``{dynamic,static}_v_list_dim{0,1}``
+     - float64
+     - bin centres; attributes ``unit``, ``name``, ``size``
+   * - ``{dynamic,static}_index_mapping``
+     - int64[K]
+     - label ``L`` -> flat grid index ``i0 * n1 + i1``
+   * - ``map_names``, ``map_units``
+     - string[2]
+     - for example ``["q", "phi"]``, ``["A^-1", "deg"]``
+   * - ``beam_center_x``, ``beam_center_y``
+     - float64
+     - pixels (column, row), swing-corrected; ``unit="pixel"``
+   * - ``pixel_size``, ``detector_distance``
+     - float64
+     - **metres**; ``unit="m"`` (the kernel itself works in millimetres)
+   * - ``energy``
+     - float64
+     - keV; ``unit="keV"``
+   * - ``source_file``
+     - string
+     - path of the image source, ``""`` if none
+   * - ``scattering``
+     - float32
+     - the 2-D image the partition was drawn on
+
+Group attributes: ``content_sha256``, ``layout_version`` (1),
+``xpcsviewer_artifact`` (``"partition"``), ``version``, ``partition_options``
+(JSON), ``stype``, ``swing_angle_horizontal``, ``swing_angle_vertical``,
+``mask_source`` (``"applied"``), ``geometry_source`` (JSON: per geometry key
+``"file"``, ``"user"`` or ``"fit"``), and, when known, ``source_frames`` (JSON
+``{"begin", "end", "total"}``) or, when the averaged range is unknown,
+``source_frame_note``. Any other attribute is read back unchanged.
+
+``read_partition_file(path, length_unit=None)`` validates the file: shapes
+and dtypes, label maps, bin tables, finite positive geometry, and for a
+versioned file the exact units and the digest. A ``layout_version`` it does
+not know is refused. A file without ``layout_version`` (written by older
+code, in millimetres, or by other tools, in metres) is read leniently, and
+if it carries no ``unit`` attribute on ``pixel_size`` and
+``detector_distance`` the caller must say which with ``length_unit="m"`` or
+``"mm"``; the answer is kept in ``length_unit_source``.
+
+The digest ``content_sha256`` is the SHA-256 of a canonical encoding of the
+record, not of the file bytes: integer widths and byte order do not change
+it, any value does. It covers the arrays, ``map_names``, ``map_units``, the
+geometry and ``scattering``; ``source_file`` and the group attributes are
+provenance and are not part of it. ``partition_digest(record)`` computes it.
+
 Step 8 -- Validate with Schemas
 ---------------------------------
 

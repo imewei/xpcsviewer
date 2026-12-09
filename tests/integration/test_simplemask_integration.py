@@ -10,6 +10,7 @@ import pytest
 from PySide6 import QtWidgets
 
 from xpcsviewer.simplemask import SimpleMaskWindow, simplemask_kernel
+from xpcsviewer.simplemask.partition_file import PartitionUnavailableError
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 
 
@@ -64,11 +65,12 @@ def test_partition_invalidated_by_effective_input_change(
         kernel.mask_action(change)
 
     assert kernel.new_partition is None
-    kernel.save_partition(str(destination))
+    with pytest.raises(PartitionUnavailableError):
+        kernel.save_partition(str(destination))
     assert destination.read_bytes() == b"original"
 
     assert kernel.compute_partition(**bins) is not None
-    kernel.save_partition(str(destination))
+    kernel.save_partition(str(destination), replace=True)
     expected_mask = ~excluded if change in {"mask", "redo"} else np.ones_like(excluded)
     expected_center_x = 2.0 if change in {"center", "fit"} else 1.5
     with h5py.File(destination, "r") as handle:

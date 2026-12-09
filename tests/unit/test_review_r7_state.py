@@ -386,7 +386,12 @@ def test_r7_10_every_module_that_claims_an_output_is_accounted_for():
     code is owned elsewhere); a new writer fails this test until it is listed."""
     handled = {"viewer_kernel.py", "xpcs_file.py", "xpcs_viewer.py"}
     # an external Q map / the input's own HDF5 datasets, never a default map
-    no_q_values = {"gui/g2_regroup_dialog.py", "module/average_toolbox.py"}
+    # (utils/atomic_publish.py publishes whatever its caller's callback wrote)
+    no_q_values = {
+        "gui/g2_regroup_dialog.py",
+        "module/average_toolbox.py",
+        "utils/atomic_publish.py",
+    }
     open_gaps = {"fitting/viz.py", "gui/bayesian_diagnosis.py", "cli/twotime_batch.py"}
     claiming = {
         p.relative_to(PKG).as_posix()

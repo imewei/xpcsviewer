@@ -13,6 +13,7 @@ import pytest
 from PySide6 import QtCore, QtWidgets
 
 from xpcsviewer.simplemask import SimpleMaskWindow, simplemask_kernel
+from xpcsviewer.simplemask.partition_file import PartitionUnavailableError
 from xpcsviewer.simplemask.reader.beamlines.aps_8idi import METADATA_KEYMAPS
 
 
@@ -691,7 +692,8 @@ def test_partition_unavailable_after_viewer_clears_image(partition_window, tmp_p
     assert not kernel.is_ready()
     assert kernel.new_partition is None
     assert kernel.compute_partition() is None
-    kernel.save_partition(str(destination))
+    with pytest.raises(PartitionUnavailableError):
+        kernel.save_partition(str(destination))
     assert destination.read_bytes() == b"original"
     assert window.image_view.image is None
     assert not window.btn_toggle_partition.isChecked()
@@ -737,7 +739,8 @@ def test_pending_invalid_geometry_blocks_partition_export(
     window.btn_compute_partition.click()
     assert kernel.new_partition is None
     assert kernel.compute_partition() is None
-    kernel.save_partition(str(destination))
+    with pytest.raises(PartitionUnavailableError):
+        kernel.save_partition(str(destination))
     assert destination.read_bytes() == b"original"
 
     window.spin_det_dist.setValue(5000.0)
