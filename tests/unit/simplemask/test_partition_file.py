@@ -1072,3 +1072,56 @@ def test_arbitrary_option_object_is_recorded_as_its_repr(partitioned, tmp_path):
         read_partition_file(tmp_path / "p.h5").attrs["partition_options"]
     )
     assert options["phi_offset"] == "<odd>"
+
+
+# ----------------------------------------------------------------------------
+# Fix round 5: no option value, however hostile, fails a save
+# ----------------------------------------------------------------------------
+
+
+def _cyclic_list():
+    value = []
+    value.append(value)
+    return value
+
+
+def _self_referencing_array():
+    value = np.empty(1, dtype=object)
+    value[0] = value
+    return value
+
+
+class _RaisingRepr:
+    def __repr__(self):
+        raise RuntimeError("no repr")
+
+
+class _RaisingTolist(np.ndarray):
+    def tolist(self):
+        raise RuntimeError("no tolist")
+
+
+HOSTILE_OPTIONS = {
+    "cyclic_list": _cyclic_list,
+    "self_referencing_array": _self_referencing_array,
+    "huge_int": lambda: 10**5000,
+    "raising_repr": _RaisingRepr,
+    "raising_tolist": lambda: np.zeros(2).view(_RaisingTolist),
+    "huge_fraction": lambda: Fraction(10**5000, 3),
+}
+
+
+@pytest.mark.parametrize("case", sorted(HOSTILE_OPTIONS))
+def test_hostile_option_values_never_fail_a_save(partitioned, tmp_path, case):
+    partitioned._partition_options["phi_offset"] = HOSTILE_OPTIONS[case]()
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    options = json.loads(
+        read_partition_file(tmp_path / "p.h5").attrs["partition_options"]
+    )
+    assert isinstance(options, dict)
+
+
+def test_ordinary_options_serialize_unchanged(partitioned, tmp_path):
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    stored = read_partition_file(tmp_path / "p.h5").attrs["partition_options"]
+    assert stored == json.dumps(partitioned._partition_options)

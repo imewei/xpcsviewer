@@ -89,9 +89,20 @@ def _option_fallback(value: Any) -> Any:
             return float(value)
         if isinstance(value, np.generic):
             return value.item()
-    except (TypeError, ValueError, OverflowError):
-        pass
-    return repr(value)
+        return repr(value)
+    except Exception:
+        return "<unserializable option>"
+
+
+def _options_json(options: Mapping[str, Any] | None) -> str:
+    """The recorded options as JSON; ``"{}"`` if they cannot be serialized at all."""
+    try:
+        return json.dumps(options or {}, default=_option_fallback)
+    except (
+        Exception
+    ) as exc:  # cyclic values, digit limits: the encoder, not the default
+        logger.warning(f"Partition options not recorded: {exc}")
+        return "{}"
 
 
 class SimpleMaskKernel:
@@ -440,9 +451,7 @@ class SimpleMaskKernel:
         attrs: dict[str, Any] = {
             "version": package_version,
             "mask_source": "applied",
-            "partition_options": json.dumps(
-                self._partition_options or {}, default=_option_fallback
-            ),
+            "partition_options": _options_json(self._partition_options),
             "geometry_source": json.dumps(self.geometry_source(), sort_keys=True),
         }
         if "source_frames" in self.metadata:
