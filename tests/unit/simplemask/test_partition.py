@@ -9,6 +9,7 @@ import pytest
 
 from xpcsviewer.simplemask import SimpleMaskWindow
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
+from xpcsviewer.simplemask.utils import PartitionValidationError
 
 
 class TestPartitionComputation:
@@ -270,3 +271,17 @@ class TestPartitionStorage:
         """Kernel partition should be None before computation."""
         kernel = SimpleMaskKernel()
         assert kernel.new_partition is None
+
+
+def test_non_nesting_bins_raise_and_install_nothing(kernel):
+    with pytest.raises(
+        PartitionValidationError, match="static bin 2 spans dynamic bins 1 and 2"
+    ):
+        kernel.compute_partition(dq_num=3, sq_num=5, dp_num=1, sp_num=1)
+    assert kernel.new_partition is None
+
+
+def test_partition_mask_is_a_snapshot(kernel):
+    p = kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    assert p["mask"] is not kernel.mask
+    np.testing.assert_array_equal(p["mask"], kernel.mask)

@@ -33,11 +33,11 @@ from xpcsviewer.simplemask.roi_geometry import (
     roi_to_polygon,
 )
 from xpcsviewer.simplemask.utils import (
-    check_consistency,
     combine_partitions,
     generate_partition,
     hash_numpy_dict,
     optimize_integer_array,
+    validate_partition_maps,
 )
 from xpcsviewer.utils.export_guard import ExportGuard
 
@@ -757,8 +757,7 @@ class SimpleMaskKernel:
         # Check consistency
         d_map = ensure_numpy(dynamic_map["dynamic_roi_map"])
         s_map = ensure_numpy(static_map["static_roi_map"])
-        flag_consistency = check_consistency(d_map, s_map, self.mask)
-        logger.info(f"dqmap/sqmap consistency check: {flag_consistency}")
+        validate_partition_maps(self.mask, d_map, s_map)
 
         center = self._display_center()
 
@@ -774,7 +773,7 @@ class SimpleMaskKernel:
             "beam_center_x": center[0],
             "beam_center_y": center[1],
             "pixel_size": self.metadata.get("pix_dim", 0.075),
-            "mask": self.mask,
+            "mask": self.mask.copy(),
             "blemish": self.mask_kernel.blemish if self.mask_kernel else self.mask,
             "energy": self.metadata.get("energy", 10.0),
             "detector_distance": self.metadata.get("det_dist", 5000.0),

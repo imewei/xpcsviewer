@@ -318,7 +318,7 @@ class TestBlemishSavePartition:
         kernel.compute_partition(
             mode="q-phi",
             dq_num=3,
-            sq_num=5,
+            sq_num=6,
             dp_num=2,
             sp_num=18,
         )

@@ -40,6 +40,46 @@ def partition_window(qtbot):
     return window
 
 
+@pytest.fixture
+def grid_window(qtbot):
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    window.load_from_viewer(
+        np.full((8, 8), 10.0),
+        {
+            "bcx": 4.0,
+            "bcy": 4.0,
+            "det_dist": 5000.0,
+            "pix_dim": 0.075,
+            "energy": 10.0,
+        },
+    )
+    for spin, n in (
+        (window.spin_dq_num, 2),
+        (window.spin_sq_num, 4),
+        (window.spin_dp_num, 1),
+        (window.spin_sp_num, 1),
+    ):
+        spin.setValue(n)
+    window.btn_compute_partition.click()
+    assert window.kernel.new_partition is not None
+    return window
+
+
+def test_window_reports_validation_failure(grid_window, monkeypatch):
+    shown = []
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox, "warning", lambda *a, **k: shown.append(a[2])
+    )
+    grid_window.spin_dq_num.setValue(3)
+    grid_window.spin_sq_num.setValue(5)
+    grid_window.btn_compute_partition.click()
+    assert len(shown) == 1
+    assert "static bin 2 spans dynamic bins 1 and 2" in shown[0]
+    assert grid_window.kernel.new_partition is None
+    assert not grid_window.btn_export_partition.isEnabled()
+
+
 def _write_raw_scan(path, image, distance=5.0):
     with h5py.File(path, "w") as file:
         file["/entry/data/data"] = image

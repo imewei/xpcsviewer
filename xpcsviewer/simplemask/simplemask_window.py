@@ -56,6 +56,7 @@ from xpcsviewer.simplemask.raw_file_worker import (
 from xpcsviewer.simplemask.reader.formats import HDF5_SUFFIXES
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 from xpcsviewer.simplemask.ui.simplemask_ui import setup_ui
+from xpcsviewer.simplemask.utils import PartitionValidationError
 from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
 
 logger = logging.getLogger(__name__)
@@ -1058,6 +1059,11 @@ class SimpleMaskWindow(QMainWindow):
                 dp_num=dp_num,
                 sp_num=sp_num,
             )
+        except PartitionValidationError as e:
+            logger.warning(f"Partition not valid: {e}")
+            partition = None
+            self._refresh_partition_controls()
+            QMessageBox.warning(self, "Partition Not Valid", str(e))
         except ValueError as e:
             logger.warning(f"Partition computation failed: {e}")
             partition = None
