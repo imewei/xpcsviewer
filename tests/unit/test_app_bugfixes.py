@@ -44,6 +44,15 @@ def test_g2_only_average_does_not_keep_one_inputs_curves(tmp_path, kind):
     np.testing.assert_allclose(_read(out, "g2_err"), 0.01 / np.sqrt(2))
     with h5py.File(out) as f:
         np.testing.assert_allclose(f[PARTIAL][()], 1.01)
+        np.testing.assert_allclose(f[f"{PARTIAL}_err"][()], 0.01 / np.sqrt(2))
+
+
+def test_canonical_fields():
+    from xpcsviewer.module.average_toolbox import _canonical_fields
+
+    assert _canonical_fields(["saxs_1d"]) == ["saxs_1d"]
+    assert _canonical_fields(["G2", "g2"]) == ["G2", "g2", "g2_err"]
+    assert _canonical_fields(["IP"]) == ["G2", "g2", "g2_err"]
 
 
 # ------------------------------------------------ beam centre, swung detector
@@ -72,7 +81,9 @@ def _swung_kernel(swing_h, swing_v):
     return kernel
 
 
-@pytest.mark.parametrize("swing", [(0.02, -0.01), (1.0, 0.5)])
+@pytest.mark.parametrize(
+    "swing", [(0.02, -0.01), (1.0, 0.5), (0.0, 0.0), (0.02, 0.0), (0.0, -0.01)]
+)
 def test_found_centre_puts_q_zero_on_the_ring_centre(swing):
     kernel = _swung_kernel(*swing)
 
@@ -136,7 +147,7 @@ def _kernel_with_mask():
     return kernel
 
 
-@pytest.mark.parametrize("error", [OSError, RuntimeError])
+@pytest.mark.parametrize("error", [OSError, RuntimeError, ValueError, TypeError])
 def test_failed_mask_save_keeps_the_previous_file(tmp_path, monkeypatch, error):
     path = tmp_path / "mask.h5"
     kernel = _kernel_with_mask()
@@ -182,3 +193,21 @@ def test_mask_save_refuses_a_read_only_file(tmp_path):
         _kernel_with_mask().save_mask(str(path))
 
     assert path.read_bytes() == b"keep"
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permission checks"
+)
+def test_mask_save_in_a_directory_the_user_cannot_write(tmp_path):
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    path = folder / "mask.h5"
+    path.write_bytes(b"old")
+    folder.chmod(0o555)  # file stays writable, as in a shared data folder
+    try:
+        _kernel_with_mask().save_mask(str(path))
+    finally:
+        folder.chmod(0o755)
+
+    with h5py.File(path) as f:
+        assert f["mask"].shape == (8, 8)

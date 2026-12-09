@@ -283,9 +283,15 @@ class SimpleMaskKernel:
             save_name: Output file path (.h5/.hdf5)
             input_paths: Files that must never be overwritten (see `_claim_output`)
 
+        The mask is written to a temporary file beside the target and renamed
+        over it, so a failed save leaves the previous file as it was. A link is
+        followed and the file's permission bits are kept. In a directory the user
+        cannot write, the file is written in place instead.
+
         Raises:
             ExportCollisionError: ``save_name`` is one of the input files.
-            OSError: the file cannot be written.
+            OSError: the file cannot be written, or is read-only
+                (``PermissionError``).
         """
         if self.mask is None:
             logger.warning("No mask to save")
@@ -297,21 +303,26 @@ class SimpleMaskKernel:
         # Written beside the target and renamed over it, so a failed save keeps
         # the previous file. A link is followed, as an in-place write would.
         target = os.path.realpath(save_name)
-        temporary = os.path.join(os.path.dirname(target), f".mask-{uuid4().hex}.tmp")
+        directory = os.path.dirname(target)
+        temporary = os.path.join(directory, f".mask-{uuid4().hex}.tmp")
+        # shortcut: a directory the user cannot write (shared data) keeps the old
+        # in-place write; upgrade if such a save must also survive a failure.
+        atomic = os.access(directory, os.W_OK | os.X_OK)
         try:
             exists = os.path.exists(target)
             if exists and not os.access(target, os.W_OK):
                 raise PermissionError(errno.EACCES, "file is read-only", target)
-            with h5py.File(temporary, "w") as hf:
+            with h5py.File(temporary if atomic else target, "w") as hf:
                 hf.create_dataset("mask", data=mask, compression="lzf")
                 hf.attrs["shape"] = self.shape
                 hf.attrs["version"] = __version__
-            if exists:
-                os.chmod(temporary, stat.S_IMODE(os.stat(target).st_mode))
-            os.replace(temporary, target)
-        except (OSError, RuntimeError) as e:
+            if atomic:
+                if exists:
+                    os.chmod(temporary, stat.S_IMODE(os.stat(target).st_mode))
+                os.replace(temporary, target)
+        except (OSError, RuntimeError, ValueError, TypeError) as e:
             logger.error(f"Failed to save mask to {save_name}: {e}")
-            if isinstance(e, RuntimeError):  # how h5py reports some write errors
+            if not isinstance(e, OSError):  # how h5py reports some write errors
                 raise OSError(str(e)) from e
             raise
         finally:
