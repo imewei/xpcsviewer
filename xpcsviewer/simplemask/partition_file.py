@@ -47,6 +47,16 @@ _GEOMETRY_ATTRS = ("stype", "swing_angle_horizontal", "swing_angle_vertical")
 # Group attributes that become record fields instead of ``PartitionFile.attrs``.
 _CONSUMED_ATTRS = frozenset((*_GEOMETRY_ATTRS, "source_frame_note"))
 # geometry key -> dataset
+_GEOMETRY_KEYS = frozenset(
+    (
+        "beam_center_x",
+        "beam_center_y",
+        "pixel_size_m",
+        "detector_distance_m",
+        "energy_kev",
+        *_GEOMETRY_ATTRS,
+    )
+)
 _GEOMETRY_DATASETS = {
     "beam_center_x": "beam_center_x",
     "beam_center_y": "beam_center_y",
@@ -137,6 +147,8 @@ def _validate(
             )
     for prefix in ("dynamic", "static"):
         num_pts = getattr(record, f"{prefix}_num_pts")
+        if len(getattr(record, f"{prefix}_v_list")) != 2:
+            raise _fail(f"{prefix}_v_list: must hold two arrays (dim0 and dim1)")
         for i, v_list in enumerate(getattr(record, f"{prefix}_v_list")):
             name = f"{prefix}_v_list_dim{i}"
             if (
@@ -176,6 +188,13 @@ def _validate(
                 raise _fail(f"{name}: values must be strictly increasing")
 
     geometry = record.geometry
+    unknown = sorted(set(geometry) - _GEOMETRY_KEYS)
+    if unknown:
+        raise _fail(
+            f"geometry {unknown[0]}: not a field of layout_version {LAYOUT_VERSION}"
+        )
+    if "stype" in geometry and not isinstance(geometry["stype"], str):
+        raise _fail(f"stype: must be a string, got {geometry['stype']!r}")
     for key in ("beam_center_x", "beam_center_y"):
         if not np.isfinite(_geometry_number(geometry, key)):
             raise _fail(f"{key}: must be finite")
@@ -192,6 +211,14 @@ def _validate(
         if len(value) != 2 or not all(isinstance(s, str) for s in value):
             raise _fail(f"{name}: must be two strings, got {value!r}")
 
+    scattering = record.scattering
+    if scattering is not None and (
+        not isinstance(scattering, np.ndarray) or scattering.ndim != 2
+    ):
+        raise _fail("scattering: must be a 2-D array or None")
+
+    if not isinstance(record.frame_note, str):
+        raise _fail(f"source_frame_note: must be a string, got {record.frame_note!r}")
     if "source_frames" in record.attrs and record.frame_note:
         raise _fail(
             "source_frames and source_frame_note are mutually exclusive: a known "
@@ -350,6 +377,12 @@ def write_partition_file(
         ExportCollisionError, FileExistsError, ValueError: see ``publish_file``.
     """
     validate_partition(record)
+    if not isinstance(record.source_file, str) or (
+        record.source_file and not os.path.isabs(record.source_file)
+    ):
+        raise _fail(
+            f"source_file: must be an absolute path or empty, got {record.source_file!r}"
+        )
     publish_file(
         path,
         lambda tmp: _write(record, tmp),
@@ -381,9 +414,7 @@ def _read(
     ndim: int | None = None,
 ) -> np.ndarray:
     """Read dataset ``name`` after checking presence, dtype kind and shape."""
-    if name not in group:
-        raise _fail(f"{name}: dataset is missing")
-    dset = group[name]
+    dset = _get(group, name)
     if not isinstance(dset, h5py.Dataset) or dset.shape is None:
         raise _fail(f"{name}: expected a non-empty dataset")
     if dset.dtype.kind not in kinds:
@@ -395,10 +426,21 @@ def _read(
     return np.asarray(dset[()])
 
 
+def _link_exists(group: h5py.Group, name: str) -> bool:
+    """Whether a link called ``name`` is there, even if it dangles."""
+    return group.get(name, getlink=True) is not None
+
+
+def _get(group: h5py.Group, name: str) -> Any:
+    """The object at ``name``; a missing or dangling link is a validation error."""
+    try:
+        return group[name]
+    except KeyError:
+        raise _fail(f"{name}: dataset is missing or its link is dangling") from None
+
+
 def _read_strings(group: h5py.Group, name: str, shape: tuple[int, ...]) -> Any:
-    if name not in group:
-        raise _fail(f"{name}: dataset is missing")
-    dset = group[name]
+    dset = _get(group, name)
     if (
         not isinstance(dset, h5py.Dataset)
         or dset.shape is None
@@ -407,14 +449,10 @@ def _read_strings(group: h5py.Group, name: str, shape: tuple[int, ...]) -> Any:
         raise _fail(f"{name}: expected a string dataset")
     if dset.shape != shape:
         raise _fail(f"{name}: unexpected shape {dset.shape}")
-    return dset.asstr()[()]
-
-
-def _attr_number(attrs: Mapping[str, Any], key: str) -> float:
-    value = attrs[key]
-    if isinstance(value, (bool, str, bytes)) or not np.isscalar(value):
-        raise _fail(f"{key}: attribute must be a number, got {value!r}")
-    return float(value)  # type: ignore[arg-type]
+    try:
+        return dset.asstr()[()]
+    except UnicodeDecodeError:
+        raise _fail(f"{name}: text is not valid UTF-8") from None
 
 
 def _length_conversion(
@@ -525,11 +563,11 @@ def parse_partition_group(
     map_names = tuple(_read_strings(group, "map_names", (2,)))
     map_units = tuple(_read_strings(group, "map_units", (2,)))
     scalars = {n: _read(group, n, "iuf", shape=()) for n in _SCALAR_UNITS}
-    if versioned or "source_file" in group:
+    if versioned or _link_exists(group, "source_file"):
         source_file = _read_strings(group, "source_file", ())
     else:
         source_file = ""
-    if "scattering" in group:
+    if _link_exists(group, "scattering"):
         scattering = _read(group, "scattering", "f", ndim=2)
     else:
         scattering = None
@@ -543,20 +581,13 @@ def parse_partition_group(
         "detector_distance_m": float(scalars["detector_distance"]) / divisor,
         "energy_kev": float(scalars["energy"]),
     }
+    # Raw values: _validate reports a wrong type at its own stage.
     if "stype" in attrs:
-        stype = _decode(attrs["stype"])
-        if not isinstance(stype, str):
-            raise _fail(f"stype: attribute must be a string, got {stype!r}")
-        geometry["stype"] = stype
+        geometry["stype"] = _decode(attrs["stype"])
     for key in ("swing_angle_horizontal", "swing_angle_vertical"):
         if key in attrs:
-            geometry[key] = _attr_number(attrs, key)
-
+            geometry[key] = attrs[key]
     frame_note = _decode(attrs.get("source_frame_note", ""))
-    if not isinstance(frame_note, str):
-        raise _fail(
-            f"source_frame_note: attribute must be a string, got {frame_note!r}"
-        )
     extra = {k: v for k, v in attrs.items() if k not in _CONSUMED_ATTRS}
 
     record = PartitionFile(
@@ -594,6 +625,10 @@ def read_partition_file(
 ) -> PartitionFile:
     """Read and validate the ``/qmap`` group of the partition file at ``path``."""
     with h5py.File(path, "r") as f:
-        if "qmap" not in f:
-            raise _fail(f"/qmap: group not found in {os.fspath(path)}")
-        return parse_partition_group(f["/qmap"], length_unit=length_unit)
+        try:
+            qmap = f["/qmap"]
+        except KeyError:
+            raise _fail(
+                f"/qmap: group not found in {os.fspath(path)} (or its link is dangling)"
+            ) from None
+        return parse_partition_group(qmap, length_unit=length_unit)

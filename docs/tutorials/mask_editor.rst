@@ -231,9 +231,12 @@ The file holds one group, ``/qmap`` (layout version 1):
    * - Dataset
      - dtype
      - Meaning
-   * - ``mask``, ``blemish``
+   * - ``mask``
      - uint8
-     - 1 = pixel in the partition (valid), 0 = excluded; detector shape
+     - 1 = pixel in the partition, 0 = excluded; detector shape
+   * - ``blemish``
+     - uint8
+     - 1 = valid pixel, 0 = known blemish; detector shape
    * - ``dynamic_roi_map``, ``static_roi_map``
      - smallest unsigned integer
      - 0 = excluded, compact labels 1..K
@@ -260,7 +263,7 @@ The file holds one group, ``/qmap`` (layout version 1):
      - keV; ``unit="keV"``
    * - ``source_file``
      - string
-     - path of the image source, ``""`` if none
+     - absolute path of the image source, ``""`` if none
    * - ``scattering``
      - float32
      - the 2-D image the partition was drawn on

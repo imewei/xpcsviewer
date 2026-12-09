@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import os
 
 import h5py
 import numpy as np
@@ -737,4 +738,150 @@ def test_package_version_is_stored(partitioned, tmp_path):
     assert (
         read_partition_file(tmp_path / "p.h5").attrs["version"]
         == xpcsviewer.__version__
+    )
+
+
+# ----------------------------------------------------------------------------
+# Fix round 1 (review of b44bbfc)
+# ----------------------------------------------------------------------------
+
+UNREADABLE_RECORDS = {  # name -> (record -> record the reader would refuse, text)
+    "extra_geometry_key": (
+        lambda r: dataclasses.replace(r, geometry=dict(r.geometry, extra=1.0)),
+        "extra",
+    ),
+    "stype_not_text": (
+        lambda r: dataclasses.replace(r, geometry=dict(r.geometry, stype=3)),
+        "stype",
+    ),
+    "frame_note_not_text": (
+        lambda r: dataclasses.replace(r, frame_note=7),
+        "source_frame_note",
+    ),
+    "one_v_list_axis": (
+        lambda r: dataclasses.replace(r, dynamic_v_list=r.dynamic_v_list[:1]),
+        "dynamic_v_list",
+    ),
+    "scattering_1d": (
+        lambda r: dataclasses.replace(r, scattering=np.ones(4, np.float32)),
+        "scattering",
+    ),
+    "source_file_relative": (
+        lambda r: dataclasses.replace(r, source_file="rel/input.h5"),
+        "source_file",
+    ),
+    "source_file_not_text": (
+        lambda r: dataclasses.replace(r, source_file=3),
+        "source_file",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(UNREADABLE_RECORDS))
+def test_writer_refuses_what_the_reader_would_refuse(partitioned, tmp_path, case):
+    change, text = UNREADABLE_RECORDS[case]
+    record = change(partitioned.build_partition_record())
+    with pytest.raises(PartitionValidationError, match=text):
+        write_partition_file(record, tmp_path / "p.h5")
+    assert not list(tmp_path.iterdir())
+
+
+def test_writer_accepts_absolute_and_empty_source_file(partitioned, tmp_path):
+    record = partitioned.build_partition_record()
+    absolute = str(tmp_path / "input.h5")
+    write_partition_file(
+        dataclasses.replace(record, source_file=absolute), tmp_path / "a.h5"
+    )
+    assert read_partition_file(tmp_path / "a.h5").source_file == absolute
+    write_partition_file(dataclasses.replace(record, source_file=""), tmp_path / "b.h5")
+    assert read_partition_file(tmp_path / "b.h5").source_file == ""
+
+
+def test_kernel_records_the_source_file_as_an_absolute_path(partitioned):
+    partitioned.new_partition["source_file"] = "rel/input.h5"
+    assert partitioned.build_partition_record().source_file == os.path.abspath(
+        "rel/input.h5"
+    )
+    partitioned.new_partition["source_file"] = ""
+    assert partitioned.build_partition_record().source_file == ""
+
+
+@pytest.mark.parametrize("name", ["swing_angle_horizontal", "swing_angle_vertical"])
+def test_complex_swing_attribute_is_refused(partitioned, tmp_path, name):
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        f["/qmap"].attrs[name] = np.complex128(1j)
+    with pytest.raises(PartitionValidationError, match=name):
+        read_partition_file(tmp_path / "p.h5")
+
+
+def test_dangling_links_are_validation_errors(partitioned, tmp_path):
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        del f["/qmap/source_file"]
+        f["/qmap/source_file"] = h5py.SoftLink("/nowhere")
+    with pytest.raises(PartitionValidationError, match="source_file"):
+        read_partition_file(tmp_path / "p.h5")
+    with h5py.File(tmp_path / "q.h5", "w") as f:
+        f["qmap"] = h5py.SoftLink("/nowhere")
+    with pytest.raises(PartitionValidationError, match="/qmap"):
+        read_partition_file(tmp_path / "q.h5")
+
+
+def test_dangling_optional_scattering_link_is_refused(partitioned, tmp_path):
+    path = write_versionless(partitioned, tmp_path, "m")
+    with h5py.File(path, "r+") as f:
+        f["/qmap/scattering"] = h5py.SoftLink("/nowhere")
+    with pytest.raises(PartitionValidationError, match="scattering"):
+        read_partition_file(path, length_unit="m")
+
+
+def test_invalid_utf8_is_a_validation_error(partitioned, tmp_path):
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        del f["/qmap/source_file"]
+        f["/qmap"].create_dataset(
+            "source_file",
+            data=np.array(b"/a/\xff", dtype=object),
+            dtype=h5py.string_dtype(),
+        )
+    with pytest.raises(PartitionValidationError, match="source_file"):
+        read_partition_file(tmp_path / "p.h5")
+
+
+def test_table_errors_precede_attribute_type_errors(partitioned, tmp_path):
+    path = write_versionless(partitioned, tmp_path, "m")
+    with h5py.File(path, "r+") as f:
+        g = f["/qmap"]
+        _replace(g, "mask", np.where(g["mask"][()], 2, 0).astype(np.uint8))
+        g.attrs["swing_angle_horizontal"] = "x"
+    with pytest.raises(PartitionValidationError, match="mask"):
+        read_partition_file(path, length_unit="m")
+    path = write_versionless(partitioned, tmp_path, "m", name="b.h5")
+    with h5py.File(path, "r+") as f:
+        g = f["/qmap"]
+        v = g["dynamic_index_mapping"][()]
+        _replace(g, "dynamic_index_mapping", np.r_[-1, v[1:]])
+        g.attrs["source_frame_note"] = 7
+        g.attrs["stype"] = 3
+    with pytest.raises(PartitionValidationError, match="index_mapping"):
+        read_partition_file(path, length_unit="m")
+
+
+def test_numpy_scalar_options_are_saved(kernel, tmp_path):
+    kernel.compute_partition(
+        dq_num=np.int64(2),
+        sq_num=np.int64(4),
+        dp_num=1,
+        sp_num=1,
+        phi_offset=np.float32(0),
+    )
+    kernel.save_partition(str(tmp_path / "p.h5"))
+    options = json.loads(
+        read_partition_file(tmp_path / "p.h5").attrs["partition_options"]
+    )
+    assert (
+        options["phi_offset"] == 0.0
+        and options["dq_num"] == 2
+        and options["sq_num"] == 4
     )

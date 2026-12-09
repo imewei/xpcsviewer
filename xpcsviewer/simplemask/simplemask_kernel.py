@@ -454,7 +454,9 @@ class SimpleMaskKernel:
             map_names=(partition["map_names"][0], partition["map_names"][1]),
             map_units=(partition["map_units"][0], partition["map_units"][1]),
             geometry=geometry,
-            source_file=partition.get("source_file") or "",
+            source_file=os.path.abspath(partition["source_file"])
+            if partition.get("source_file")
+            else "",
             scattering=self.detector_image.astype(np.float32),
             attrs=attrs,
             length_unit_source="file",
@@ -895,7 +897,8 @@ class SimpleMaskKernel:
         partition.update(static_map)
 
         self.new_partition = partition
-        self._partition_options = {
+        # Plain Python scalars: NumPy ones are not JSON serializable.
+        options = {
             "mode": mode,
             "dq_num": dq_num,
             "sq_num": sq_num,
@@ -904,6 +907,9 @@ class SimpleMaskKernel:
             "style": style,
             "phi_offset": phi_offset,
             "symmetry_fold": symmetry_fold,
+        }
+        self._partition_options = {
+            k: v.item() if isinstance(v, np.generic) else v for k, v in options.items()
         }
         return partition
 
