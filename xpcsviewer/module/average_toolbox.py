@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
@@ -58,9 +58,17 @@ _TEMPLATE_FLAGS = (
 )
 
 
-def _canonical_fields(fields) -> list:
-    """IP and IF are channels of the NeXus ``G2`` dataset, not datasets of their own."""
-    return list(dict.fromkeys("G2" if f in ("IP", "IF") else f for f in fields))
+def _canonical_fields(fields: Iterable[str]) -> list[str]:
+    """The datasets a request averages.
+
+    IP and IF are channels of the NeXus ``G2`` dataset. Averaging it also
+    averages ``g2``/``g2_err``: the output is a copy of one input, which would
+    otherwise keep that input's curves beside the averaged ``G2``.
+    """
+    names = ["G2" if f in ("IP", "IF") else f for f in fields]
+    if "G2" in names:
+        names += ["g2", "g2_err"]
+    return list(dict.fromkeys(names))
 
 
 class WorkerSignal(QObject):

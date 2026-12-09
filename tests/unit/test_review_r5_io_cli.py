@@ -333,7 +333,9 @@ def test_r5_03_no_other_code_stats_a_file_to_decide_the_revision():
         ("file_locator.py", "getsize"): "size shown in the file list",
         ("file_locator.py", "getmtime"): "sort key of the 'Time' file ordering",
         ("simplemask/reader/formats/base.py", "getsize"): "size shown only",
+        ("simplemask/simplemask_kernel.py", "stat"): "mode of the mask being replaced",
     }
+    # Save Mask reads the mode of the mask it replaces to keep it
     # averaging compares one file before and after its own read, and reads an
     # output's permission bits; neither value is a cache key
     for call in ("stat", "st_dev", "st_ino", "st_size", "st_mtime_ns"):
