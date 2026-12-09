@@ -897,19 +897,16 @@ class SimpleMaskKernel:
         partition.update(static_map)
 
         self.new_partition = partition
-        # Plain Python scalars: NumPy ones are not JSON serializable.
-        options = {
-            "mode": mode,
-            "dq_num": dq_num,
-            "sq_num": sq_num,
-            "dp_num": dp_num,
-            "sp_num": sp_num,
-            "style": style,
-            "phi_offset": phi_offset,
-            "symmetry_fold": symmetry_fold,
-        }
+        # Plain Python scalars: NumPy ones (even longdouble) are not JSON serializable.
         self._partition_options = {
-            k: v.item() if isinstance(v, np.generic) else v for k, v in options.items()
+            "mode": mode,
+            "dq_num": int(dq_num),
+            "sq_num": int(sq_num),
+            "dp_num": int(dp_num),
+            "sp_num": int(sp_num),
+            "style": style,
+            "phi_offset": float(phi_offset),
+            "symmetry_fold": int(symmetry_fold),
         }
         return partition
 

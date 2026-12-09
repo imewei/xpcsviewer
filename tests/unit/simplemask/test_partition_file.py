@@ -885,3 +885,72 @@ def test_numpy_scalar_options_are_saved(kernel, tmp_path):
         and options["dq_num"] == 2
         and options["sq_num"] == 4
     )
+
+
+# ----------------------------------------------------------------------------
+# Fix round 2
+# ----------------------------------------------------------------------------
+
+BAD_TEXT_ATTRS = {  # name -> (attribute, value written to it)
+    "stype_fixed_width": ("stype", np.bytes_(bytes([255]))),
+    "note_fixed_width": ("source_frame_note", np.bytes_(bytes([255]))),
+    "stype_variable_length": ("stype", np.array(b"a\xff", dtype=object)),
+    "note_variable_length": ("source_frame_note", np.array(b"\xff", dtype=object)),
+}
+
+
+def _set_bad_text(group, attribute, value):
+    if isinstance(value, np.ndarray):
+        group.attrs.create(attribute, data=value, dtype=h5py.string_dtype())
+    else:
+        group.attrs[attribute] = value
+
+
+@pytest.mark.parametrize("case", sorted(BAD_TEXT_ATTRS))
+def test_invalidly_encoded_attribute_text_is_a_validation_error(
+    partitioned, tmp_path, case
+):
+    attribute, value = BAD_TEXT_ATTRS[case]
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        _set_bad_text(f["/qmap"], attribute, value)
+    with pytest.raises(PartitionValidationError, match=attribute):
+        read_partition_file(tmp_path / "p.h5")
+
+
+@pytest.mark.parametrize("case", sorted(BAD_TEXT_ATTRS))
+def test_table_errors_precede_invalid_text(partitioned, tmp_path, case):
+    attribute, value = BAD_TEXT_ATTRS[case]
+    path = write_versionless(partitioned, tmp_path, "m")
+    with h5py.File(path, "r+") as f:
+        g = f["/qmap"]
+        _replace(g, "mask", np.where(g["mask"][()], 2, 0).astype(np.uint8))
+        _set_bad_text(g, attribute, value)
+    with pytest.raises(PartitionValidationError, match="mask"):
+        read_partition_file(path, length_unit="m")
+
+
+def test_invalid_text_dataset_does_not_preempt_table_errors(partitioned, tmp_path):
+    path = write_versionless(partitioned, tmp_path, "m")
+    with h5py.File(path, "r+") as f:
+        g = f["/qmap"]
+        _replace(g, "mask", np.where(g["mask"][()], 2, 0).astype(np.uint8))
+        del g["source_file"]
+        g.create_dataset(
+            "source_file",
+            data=np.array(b"/a/\xff", dtype=object),
+            dtype=h5py.string_dtype(),
+        )
+    with pytest.raises(PartitionValidationError, match="mask"):
+        read_partition_file(path, length_unit="m")
+
+
+def test_longdouble_options_are_saved(kernel, tmp_path):
+    kernel.compute_partition(
+        mode="x-y", dq_num=2, sq_num=4, dp_num=1, sp_num=1, phi_offset=np.longdouble(0)
+    )
+    kernel.save_partition(str(tmp_path / "p.h5"))
+    options = json.loads(
+        read_partition_file(tmp_path / "p.h5").attrs["partition_options"]
+    )
+    assert options["phi_offset"] == 0.0 and isinstance(options["phi_offset"], float)

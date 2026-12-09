@@ -101,6 +101,17 @@ def _fail(message: str) -> PartitionValidationError:
     return PartitionValidationError(message)
 
 
+def _is_text(value: Any) -> bool:
+    """A ``str`` that encodes to UTF-8 (no lone surrogates from bad bytes)."""
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _is_int(value: Any) -> bool:
     return isinstance(value, (int, np.integer)) and not isinstance(value, bool)
 
@@ -193,8 +204,8 @@ def _validate(
         raise _fail(
             f"geometry {unknown[0]}: not a field of layout_version {LAYOUT_VERSION}"
         )
-    if "stype" in geometry and not isinstance(geometry["stype"], str):
-        raise _fail(f"stype: must be a string, got {geometry['stype']!r}")
+    if "stype" in geometry and not _is_text(geometry["stype"]):
+        raise _fail(f"stype: must be valid UTF-8 text, got {geometry['stype']!r}")
     for key in ("beam_center_x", "beam_center_y"):
         if not np.isfinite(_geometry_number(geometry, key)):
             raise _fail(f"{key}: must be finite")
@@ -208,7 +219,7 @@ def _validate(
 
     for name in ("map_names", "map_units"):
         value = getattr(record, name)
-        if len(value) != 2 or not all(isinstance(s, str) for s in value):
+        if len(value) != 2 or not all(_is_text(s) for s in value):
             raise _fail(f"{name}: must be two strings, got {value!r}")
 
     scattering = record.scattering
@@ -217,8 +228,14 @@ def _validate(
     ):
         raise _fail("scattering: must be a 2-D array or None")
 
-    if not isinstance(record.frame_note, str):
-        raise _fail(f"source_frame_note: must be a string, got {record.frame_note!r}")
+    if not _is_text(record.source_file):
+        raise _fail(
+            f"source_file: must be valid UTF-8 text, got {record.source_file!r}"
+        )
+    if not _is_text(record.frame_note):
+        raise _fail(
+            f"source_frame_note: must be valid UTF-8 text, got {record.frame_note!r}"
+        )
     if "source_frames" in record.attrs and record.frame_note:
         raise _fail(
             "source_frames and source_frame_note are mutually exclusive: a known "
@@ -396,7 +413,13 @@ def write_partition_file(
 
 
 def _decode(value: Any) -> Any:
-    return value.decode("utf-8") if isinstance(value, bytes) else value
+    """Bytes as text; bytes that are not UTF-8 stay bytes, for ``_is_text`` to refuse."""
+    if isinstance(value, bytes):
+        try:
+            return value.decode("utf-8")
+        except UnicodeDecodeError:
+            return value
+    return value
 
 
 def _unit_text(attrs: Mapping[str, Any]) -> str | None:
@@ -449,10 +472,8 @@ def _read_strings(group: h5py.Group, name: str, shape: tuple[int, ...]) -> Any:
         raise _fail(f"{name}: expected a string dataset")
     if dset.shape != shape:
         raise _fail(f"{name}: unexpected shape {dset.shape}")
-    try:
-        return dset.asstr()[()]
-    except UnicodeDecodeError:
-        raise _fail(f"{name}: text is not valid UTF-8") from None
+    # Undecodable bytes become lone surrogates; _validate refuses them by field.
+    return dset.asstr(errors="surrogateescape")[()]
 
 
 def _length_conversion(
