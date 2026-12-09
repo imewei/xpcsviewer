@@ -113,8 +113,10 @@ Export file layout
 ------------------
 
 The standalone HDF5 file has the root attribute ``xpcsviewer_artifact`` set to
-``g2_regroup``. When the Target loader reads the file, it logs that the file
-is a derived G2 export for downstream analysis. Under
+``g2_regroup``. The viewer does not load it and says that it is a derived G2
+export for downstream analysis: in the status bar when you add it to the Target
+list, and as a warning when a saved session restores it. On the Average tab it
+stays in the Target list and the average job lists it as left out. Under
 ``/xpcs/multitau`` it contains these datasets.
 
 .. list-table::

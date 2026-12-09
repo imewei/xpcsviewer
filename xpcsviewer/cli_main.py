@@ -202,7 +202,13 @@ def main_gui():
         default=None,
         help="positional path to the result folder",
     )
-    argparser.add_argument("--label_style", type=str, help="label style", default=None)
+    argparser.add_argument(
+        "--label_style",
+        type=str,
+        help="comma-separated positions of the '_'-separated file name parts "
+        "to use as the plot label, e.g. 0,2",
+        default=None,
+    )
     argparser.add_argument(
         "--log-level",
         type=str,

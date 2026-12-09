@@ -826,7 +826,7 @@ def put(save_path, result, ftype="nexus", mode="raw"):
     save_path: str
         path to save the result
     result: dict
-        dictionary to save
+        dictionary to save; a None value only removes that dataset
     ftype: str
         file type, 'nexus' or 'aps_8idi'
     mode: str
@@ -837,6 +837,8 @@ def put(save_path, result, ftype="nexus", mode="raw"):
             dest_key = hdf_key[ftype][key] if mode == "alias" else key
             if dest_key in f:
                 del f[dest_key]
+            if value is None:
+                continue
             dest_value = (
                 np.reshape(value, (1, -1))
                 if isinstance(value, np.ndarray) and value.ndim == 1

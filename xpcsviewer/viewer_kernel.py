@@ -285,14 +285,15 @@ def _diffusion_axis_problem(xf) -> str | None:
 
 def _diffusion_usable(xf_list) -> tuple[list, dict[str, str]]:
     """``(files on a reciprocal-length axis, {label: reason} of the refused)``."""
-    usable, refused = [], {}
+    usable: list = []
+    refused: dict[str, str] = {}
     for xf in xf_list:
         problem = _diffusion_axis_problem(xf)
         if problem is None:
             usable.append(xf)
         else:
             logger.warning("tau-q: skipping %s", problem)
-            refused[xf.label] = problem
+            refused[_report_key(refused, xf)] = problem
     return usable, refused
 
 
@@ -389,6 +390,15 @@ def _get_module(module_name: str) -> ModuleType | type:
 logger = get_logger(__name__)
 
 
+def _report_key(report: dict, xf: Any) -> str:
+    """``xf.label``, naming the file too when two share a custom label."""
+    # the full path, not the file name: names can repeat across directories
+    key = xf.label if xf.label not in report else f"{xf.label} ({xf.fname})"
+    while key in report:  # a file name can look like such a key
+        key += " *"
+    return key
+
+
 class ViewerKernel(FileLocator):
     """
     Backend kernel for XPCS data processing and analysis coordination.
@@ -435,8 +445,13 @@ class ViewerKernel(FileLocator):
         """Public interface to lazy load analysis modules"""
         return _get_module(module_name)
 
-    def __init__(self, path: str, statusbar: Any | None = None) -> None:
-        super().__init__(path)
+    def __init__(
+        self,
+        path: str,
+        statusbar: Any | None = None,
+        label_style: str | None = None,
+    ) -> None:
+        super().__init__(path, label_style)
         self.statusbar = statusbar
         self.meta: dict[str, Any] = {}
         # True when the last build() (Reload) re-read or dropped the SAXS background
@@ -684,9 +699,9 @@ class ViewerKernel(FileLocator):
 
     def get_fitting_tree(self, rows: Any) -> Any | None:
         xf_list = self.get_xf_list(rows, filter_atype="Multitau")
-        result = {}
+        result: dict[str, Any] = {}
         for x in xf_list:
-            result[x.label] = x.get_fitting_info(mode="g2_fitting")
+            result[_report_key(result, x)] = x.get_fitting_info(mode="g2_fitting")
         tree = pg.DataTreeWidget(data=result)
         tree.setWindowTitle("fitting summary")
         tree.resize(1024, 800)
@@ -1015,10 +1030,12 @@ class ViewerKernel(FileLocator):
             for x in xf_list:
                 x.fit_tauq(q_range, bounds, fit_flag, force_refit=force_refit)
                 if (x.fit_summary or {}).get("tauq_success", False):
-                    result[x.label] = x.get_fitting_info(mode="tauq_fitting")
+                    result[_report_key(result, x)] = x.get_fitting_info(
+                        mode="tauq_fitting"
+                    )
                 else:
                     logger.error("tau-q fit failed for %s", x.label)
-                    result[x.label] = "tauq fitting failed"
+                    result[_report_key(result, x)] = "tauq fitting failed"
 
             if xf_list:
                 _get_module("tauq").plot(

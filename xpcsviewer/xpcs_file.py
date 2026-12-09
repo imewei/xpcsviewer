@@ -306,7 +306,7 @@ def create_id(fname, label_style=None, simplify_flag=True):
     selected_segments = []
 
     for i in selection:
-        if i < len(segments):
+        if -len(segments) <= i < len(segments):
             selected_segments.append(segments[i])
         else:
             warnings.warn(
@@ -1130,8 +1130,20 @@ class XpcsFile:
         if key in self._G2_PARTIAL_KEYS:
             if key not in self.__dict__:
                 try:
-                    ret = get(self.fname, [key], "alias", ftype="nexus", use_pool=True)
-                    self.__dict__[key] = ret[key]
+                    for name in (key, f"{key}_segments"):
+                        value = get(
+                            self.fname,
+                            [name],
+                            "alias",
+                            ftype="nexus",
+                            use_pool=True,
+                            optional=[name],
+                        )[name]
+                        if value is not None:
+                            break
+                    self.__dict__[key] = value
+                except MemoryError:
+                    raise
                 except Exception as e:
                     self.__dict__[key] = None
                     logger.warning("Cannot load %s due to %s", key, str(e))

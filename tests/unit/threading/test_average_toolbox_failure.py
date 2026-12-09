@@ -1120,7 +1120,11 @@ def test_standalone_average_leaves_its_input_arrays_unchanged(
     assert written["saxs_2d"].dtype == np.float32
     np.testing.assert_array_equal(written["saxs_2d"], np.full((2, 2), 3.0))
     assert written["g2"].dtype == np.float32
-    assert all(not np.shares_memory(written[k], kept[0][k]) for k in written)
+    assert all(
+        not np.shares_memory(written[k], kept[0][k])
+        for k in written
+        if written[k] is not None  # None only removes a dataset
+    )
 
 
 @pytest.mark.parametrize("route", ["pool", "fallback", "serial"])

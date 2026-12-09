@@ -288,6 +288,8 @@ class AverageToolbox(QtCore.QRunnable):
                 if saxs_2d.ndim == 2:
                     saxs_2d = np.expand_dims(saxs_2d, axis=0)
                 result[key] = saxs_2d
+        if "g2" in fields:
+            _finish_partials(result, self._ref, np.sum(mask))
 
         logger.info(
             "the valid dataset number is %d / %d", int(np.sum(mask)), int(tot_num)
@@ -760,6 +762,7 @@ class _FileOutcome:
     reason: str | None = None
     coords: dict | None = None
     signature: tuple | None = None
+    partials: tuple | None = None  # (g2_partial, g2_partial_err)
 
 
 def _resolve_inputs(names, paths) -> list:
@@ -813,6 +816,7 @@ def _read_input(name, operand, fields, check, avg_qindex, standalone=False):
                     value = getattr(xf, "saxs_1d")["data_raw"]
                 # reads a lazy array now, so the identity re-check below covers it
                 data[key] = np.asarray(value)
+            partials = _read_partials(xf) if "g2" in fields else None
             scale = 1.0
             if standalone and "saxs_1d" in fields:
                 if xf.abs_cross_section_scale is not None:
@@ -825,6 +829,7 @@ def _read_input(name, operand, fields, check, avg_qindex, standalone=False):
                 data,
                 coords=coords_of(xf, fields),
                 signature=_identity(st),
+                partials=partials,
             )
         else:
             outcome = _FileOutcome("rejected", val, reason=why)
@@ -887,6 +892,68 @@ def _error_of_mean(sum_of_squares, n):
     return np.sqrt(sum_of_squares) / n
 
 
+def _read_partials(xf):
+    """(g2_partial, g2_partial_err, labels) of one input, or None if unusable.
+
+    Optional data: what cannot be read leaves the file in the main average.
+    """
+    try:
+        pair = [getattr(xf, k, None) for k in ("g2_partial", "g2_partial_err")]
+        if any(p is None for p in pair):
+            return None
+        values, errors = (np.asarray(p, dtype=np.float64) for p in pair)
+        return values, errors, getattr(xf, "g2_partial_labels", None)
+    except (TypeError, ValueError) as e:
+        logger.warning("unusable partial g2: %s", e)
+        return None
+
+
+def _add_partials(ref, partials) -> None:
+    """Sum the partial g2 curves; None for good once one file cannot join."""
+    if "partials" not in ref:  # first accepted file, the output's template
+        ref["partials"] = (
+            None
+            if partials is None
+            else [partials[0].copy(), np.square(partials[1]), partials[2]]
+        )
+        return
+    total = ref["partials"]
+    if total is None:
+        return
+    if partials is None or any(
+        p.shape != t.shape for p, t in zip(partials[:2], total[:2], strict=True)
+    ):
+        logger.warning("partial g2 is not in every input; leaving it out")
+        ref["partials"] = None
+        return
+    total[0] += partials[0]
+    total[1] += np.square(partials[1])
+    if total[2] is not None:
+        try:
+            same = np.array_equal(partials[2], total[2])
+        except (TypeError, ValueError):  # e.g. a compound dataset
+            same = False
+        if not same:
+            total[2] = None
+
+
+def _finish_partials(result, ref, n) -> None:
+    """Add the averaged partial g2 to ``result``.
+
+    The output starts as a copy of one input, so a None entry removes that
+    input's own data rather than let it pass for the average's.
+    """
+    total = ref.get("partials")
+    removed = ["g2_partial", "g2_partial_err"]
+    if total is None or total[2] is None:  # no curves, or no labels all share
+        removed.append("g2_partial_labels")
+    for key in removed:
+        result[key] = result[f"{key}_segments"] = None
+    if total is not None:
+        result["g2_partial"] = total[0] / n
+        result["g2_partial_err"] = _error_of_mean(total[1], n)
+
+
 def _merge_outcome(result, ref, fields, name, operand, outcome, rejected, first):
     """Fold one file into ``result`` all-or-nothing; ``True`` when it was accepted.
 
@@ -903,6 +970,8 @@ def _merge_outcome(result, ref, fields, name, operand, outcome, rejected, first)
         if why is None:
             ref.setdefault("signature", outcome.signature)
             result.update(sums)
+            if "g2" in fields:
+                _add_partials(ref, outcome.partials)
             return True
     note_rejection(rejected, name, why)
     return False
@@ -1118,6 +1187,9 @@ def do_average(
             result[key] /= n_valid
 
     logger.info("the valid dataset number is %d / %d", int(np.sum(mask)), int(tot_num))
+
+    if "g2" in fields:
+        _finish_partials(result, ref, n_valid)
 
     # Report final memory usage and peak memory reduction
     final_memory_mb, _ = MemoryMonitor.get_memory_usage()
