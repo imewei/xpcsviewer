@@ -954,3 +954,82 @@ def test_longdouble_options_are_saved(kernel, tmp_path):
         read_partition_file(tmp_path / "p.h5").attrs["partition_options"]
     )
     assert options["phi_offset"] == 0.0 and isinstance(options["phi_offset"], float)
+
+
+# ----------------------------------------------------------------------------
+# Fix round 3
+# ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "mode,given,expected",
+    [
+        ("q-phi", {"phi_offset": None}, {"phi_offset": None}),
+        ("x-y", {"symmetry_fold": None}, {"symmetry_fold": None}),
+        ("q-phi", {"symmetry_fold": True}, {"symmetry_fold": True}),
+        ("q-phi", {"symmetry_fold": np.bool_(True)}, {"symmetry_fold": True}),
+        ("q-phi", {"phi_offset": np.float32(0.5)}, {"phi_offset": 0.5}),
+    ],
+    ids=["phi_none", "fold_none", "fold_true", "fold_np_true", "phi_float32"],
+)
+def test_partition_options_keep_none_and_booleans(
+    kernel, tmp_path, mode, given, expected
+):
+    kernel.compute_partition(mode=mode, dq_num=2, sq_num=4, dp_num=1, sp_num=1, **given)
+    assert kernel.new_partition is not None
+    kernel.save_partition(str(tmp_path / "p.h5"))
+    options = json.loads(
+        read_partition_file(tmp_path / "p.h5").attrs["partition_options"]
+    )
+    for key, value in expected.items():
+        assert options[key] == value and type(options[key]) is type(value)
+
+
+def test_nothing_is_installed_if_the_options_cannot_be_built(kernel, monkeypatch):
+    from xpcsviewer.simplemask import simplemask_kernel
+
+    def boom(value):
+        raise RuntimeError("options")
+
+    monkeypatch.setattr(simplemask_kernel, "_plain_option", boom)
+    with pytest.raises(RuntimeError, match="options"):
+        kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    assert kernel.new_partition is None and kernel._partition_options is None
+
+
+BAD_MAP_TEXT = {
+    "names_fixed": ("map_names", np.array([b"q", bytes([255])], dtype="S2")),
+    "names_variable": ("map_names", np.array([b"q", b"\xff"], dtype=object)),
+    "units_fixed": ("map_units", np.array([b"a", bytes([255])], dtype="S2")),
+    "units_variable": ("map_units", np.array([b"a", b"\xff"], dtype=object)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(BAD_MAP_TEXT))
+def test_invalid_map_text_names_its_own_dataset(partitioned, tmp_path, case):
+    name, value = BAD_MAP_TEXT[case]
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        g = f["/qmap"]
+        del g[name]
+        if value.dtype == object:
+            g.create_dataset(name, data=value, dtype=h5py.string_dtype())
+        else:
+            g[name] = value
+    with pytest.raises(PartitionValidationError, match=name):
+        read_partition_file(tmp_path / "p.h5")
+
+
+def test_a_bad_mask_still_precedes_invalid_map_text(partitioned, tmp_path):
+    path = write_versionless(partitioned, tmp_path, "m")
+    with h5py.File(path, "r+") as f:
+        g = f["/qmap"]
+        _replace(g, "mask", np.where(g["mask"][()], 2, 0).astype(np.uint8))
+        del g["map_names"]
+        g.create_dataset(
+            "map_names",
+            data=np.array([b"q", b"\xff"], dtype=object),
+            dtype=h5py.string_dtype(),
+        )
+    with pytest.raises(PartitionValidationError, match="mask"):
+        read_partition_file(path, length_unit="m")

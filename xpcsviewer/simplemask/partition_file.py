@@ -175,6 +175,11 @@ def _validate(
                     f"{name}: length {v_list.size} does not match "
                     f"num_pts[{i}] = {num_pts[i]}"
                 )
+    for name in ("map_names", "map_units"):
+        value = getattr(record, name)
+        if len(value) != 2 or not all(_is_text(s) for s in value):
+            raise _fail(f"{name}: must be two strings, got {value!r}")
+
     if after_v_lists is not None:
         after_v_lists()
     for prefix in ("dynamic", "static"):
@@ -216,11 +221,6 @@ def _validate(
         value = _geometry_number(geometry, key)
         if not (np.isfinite(value) and value > 0):
             raise _fail(f"{key}: must be finite and positive, got {value}")
-
-    for name in ("map_names", "map_units"):
-        value = getattr(record, name)
-        if len(value) != 2 or not all(_is_text(s) for s in value):
-            raise _fail(f"{name}: must be two strings, got {value!r}")
 
     scattering = record.scattering
     if scattering is not None and (

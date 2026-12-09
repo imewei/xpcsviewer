@@ -59,6 +59,20 @@ GEOMETRY_KEYS: tuple[str, ...] = ("bcx", "bcy", "det_dist", "pix_dim", "energy")
 GeometrySource = Literal["file", "assumed", "user", "fit"]
 
 
+def _plain_option(value: Any) -> Any:
+    """A recorded partition option as a JSON-serializable Python scalar.
+
+    ``None`` and anything that is not a number or boolean stay as they are.
+    """
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, (int, np.integer)):
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        return float(value)
+    return value
+
+
 class SimpleMaskKernel:
     """Core kernel for SimpleMask operations.
 
@@ -896,18 +910,19 @@ class SimpleMaskKernel:
         partition.update(dynamic_map)
         partition.update(static_map)
 
-        self.new_partition = partition
-        # Plain Python scalars: NumPy ones (even longdouble) are not JSON serializable.
-        self._partition_options = {
+        # Built before the install: nothing may raise once a partition is in place.
+        options = {
             "mode": mode,
-            "dq_num": int(dq_num),
-            "sq_num": int(sq_num),
-            "dp_num": int(dp_num),
-            "sp_num": int(sp_num),
+            "dq_num": dq_num,
+            "sq_num": sq_num,
+            "dp_num": dp_num,
+            "sp_num": sp_num,
             "style": style,
-            "phi_offset": float(phi_offset),
-            "symmetry_fold": int(symmetry_fold),
+            "phi_offset": phi_offset,
+            "symmetry_fold": symmetry_fold,
         }
+        self._partition_options = {k: _plain_option(v) for k, v in options.items()}
+        self.new_partition = partition
         return partition
 
     def update_parameters(
