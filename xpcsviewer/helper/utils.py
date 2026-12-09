@@ -111,3 +111,12 @@ def create_slice(
             break
 
     return slice(start, end + 1)
+
+
+def report_key(report: dict, xf: Any) -> str:
+    """``xf.label``, naming the file too when two share a custom label."""
+    # the full path, not the file name: names can repeat across directories
+    key = xf.label if xf.label not in report else f"{xf.label} ({xf.fname})"
+    while key in report:  # a file name can look like such a key
+        key += " *"
+    return key

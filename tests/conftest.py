@@ -4,8 +4,11 @@ This module provides essential pytest configuration and imports focused
 fixtures from specialized modules.
 """
 
+import atexit
 import logging
 import os
+import shutil
+import tempfile
 import time
 import warnings
 from pathlib import Path
@@ -131,6 +134,12 @@ def configure_test_environment():
 
     # Enable test mode to disable background threads
     os.environ["XPCS_TEST_MODE"] = "1"
+
+    # The viewer saves its session and recent folders under "~" when a window
+    # closes: keep a test run away from the developer's own.
+    home = tempfile.mkdtemp(prefix="xpcs-test-home-")
+    os.environ["HOME"] = os.environ["USERPROFILE"] = home
+    atexit.register(shutil.rmtree, home, ignore_errors=True)
 
     # Configure logging for tests - suppress verbose output
     os.environ["PYXPCS_LOG_LEVEL"] = "WARNING"

@@ -19,6 +19,7 @@ from .constants import MEMORY_CLEANUP_TIMEOUT_S
 from .file_locator import FileLocator
 from .fileIO.hdf_reader import _file_identity
 from .fileIO.qmap_utils import Q_UNIT_DISPLAY, axis_mismatch, convert_q, map_axis
+from .helper.utils import report_key
 from .plothandler.view_utils import set_image
 from .utils.export_guard import ExportCollisionError, ExportGuard
 from .utils.log_utils import log_timing
@@ -293,7 +294,7 @@ def _diffusion_usable(xf_list) -> tuple[list, dict[str, str]]:
             usable.append(xf)
         else:
             logger.warning("tau-q: skipping %s", problem)
-            refused[_report_key(refused, xf)] = problem
+            refused[report_key(refused, xf)] = problem
     return usable, refused
 
 
@@ -388,15 +389,6 @@ def _get_module(module_name: str) -> ModuleType | type:
 
 
 logger = get_logger(__name__)
-
-
-def _report_key(report: dict, xf: Any) -> str:
-    """``xf.label``, naming the file too when two share a custom label."""
-    # the full path, not the file name: names can repeat across directories
-    key = xf.label if xf.label not in report else f"{xf.label} ({xf.fname})"
-    while key in report:  # a file name can look like such a key
-        key += " *"
-    return key
 
 
 class ViewerKernel(FileLocator):
@@ -701,7 +693,7 @@ class ViewerKernel(FileLocator):
         xf_list = self.get_xf_list(rows, filter_atype="Multitau")
         result: dict[str, Any] = {}
         for x in xf_list:
-            result[_report_key(result, x)] = x.get_fitting_info(mode="g2_fitting")
+            result[report_key(result, x)] = x.get_fitting_info(mode="g2_fitting")
         tree = pg.DataTreeWidget(data=result)
         tree.setWindowTitle("fitting summary")
         tree.resize(1024, 800)
@@ -1030,12 +1022,12 @@ class ViewerKernel(FileLocator):
             for x in xf_list:
                 x.fit_tauq(q_range, bounds, fit_flag, force_refit=force_refit)
                 if (x.fit_summary or {}).get("tauq_success", False):
-                    result[_report_key(result, x)] = x.get_fitting_info(
+                    result[report_key(result, x)] = x.get_fitting_info(
                         mode="tauq_fitting"
                     )
                 else:
                     logger.error("tau-q fit failed for %s", x.label)
-                    result[_report_key(result, x)] = "tauq fitting failed"
+                    result[report_key(result, x)] = "tauq fitting failed"
 
             if xf_list:
                 _get_module("tauq").plot(

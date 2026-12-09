@@ -52,6 +52,7 @@ from .gui.theme.manager import ThemeManager
 from .gui.widgets.command_palette import CommandPalette
 from .gui.widgets.drag_drop_list import DragDropListView
 from .gui.widgets.toast_notification import ToastManager
+from .helper.utils import report_key
 from .module.twotime import G2_STYLES
 
 # Import PlotWidgetDev for dynamic tab creation
@@ -4025,7 +4026,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                     if not len(xf.qmap.get_qbin_in_qrange(own_range)[0]):
                         raise ValueError(f"no Q bins in range {g2_q_range}")
                 except ValueError as exc:
-                    not_refitted[xf.label] = str(exc)
+                    not_refitted[report_key(not_refitted, xf)] = str(exc)
                     continue
                 refits.append((xf, own_range))
             for xf, own_range in refits:
@@ -4046,7 +4047,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                     raise  # says nothing about the file
                 except Exception as exc:
                     logger.exception("G2 refit of %s failed", xf.label)
-                    not_refitted[xf.label] = str(exc)
+                    not_refitted[report_key(not_refitted, xf)] = str(exc)
 
             # Now force fresh tau-q fitting with the fresh G2 results
             kwargs["force_refit"] = True
@@ -5123,10 +5124,15 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         else:
             self.update_plot()
 
-        if failures:  # last, so the plot update does not overwrite it
+        # a deferred load has run by now (update_tab_availability reads targets)
+        failures.update(self.vk.load_failures(target))
+        if failures:  # last, so a synchronous plot does not overwrite it
             name, why = next(iter(failures.items()))
             more = f" (+{len(failures) - 1} more, see log)" if len(failures) > 1 else ""
-            self.statusbar.showMessage(f"Not loaded: {name}: {why}{more}", 10000)
+            message = f"Not loaded: {name}: {why}{more}"
+            self.statusbar.showMessage(message, 10000)
+            # a background plot reports to the status bar later; this stays
+            self.toast_manager.show_warning(message)
 
     def update_tab_availability(self):
         """

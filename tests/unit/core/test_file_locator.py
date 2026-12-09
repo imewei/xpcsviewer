@@ -259,7 +259,10 @@ class TestFileLocatorGetXfList:
         assert locator.cache[expected_path] is mock_xf
 
         mock_create_dataset.assert_called_once_with(
-            expected_path, qmap_manager=locator.qmap_manager, label_style=None
+            expected_path,
+            failures={},
+            qmap_manager=locator.qmap_manager,
+            label_style=None,
         )
 
     @patch("xpcsviewer.file_locator.create_xpcs_dataset")

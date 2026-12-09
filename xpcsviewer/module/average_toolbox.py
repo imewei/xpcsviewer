@@ -762,7 +762,7 @@ class _FileOutcome:
     reason: str | None = None
     coords: dict | None = None
     signature: tuple | None = None
-    partials: tuple | None = None  # (g2_partial, g2_partial_err)
+    partials: tuple | None = None  # (g2_partial, g2_partial_err, labels)
 
 
 def _resolve_inputs(names, paths) -> list:

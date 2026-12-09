@@ -42,7 +42,7 @@ Launch the GUI
    xpcsviewer-gui --path /path/to/data
 
    # With custom label style
-   xpcsviewer-gui --path /data --label_style "custom_style"
+   xpcsviewer-gui --path /data --label_style 0,2
 
    # Enable debug logging
    xpcsviewer-gui --log-level DEBUG
@@ -64,7 +64,8 @@ GUI Options
      -h, --help            Show help message and exit
      --version             Show program's version number and exit
      --path PATH           Path to the result folder (default: ./)
-     --label_style STYLE   Custom label style for file identification
+     --label_style STYLE   Plot labels from the _-separated file name parts
+                           at these positions, e.g. 0,2
      --log-level LEVEL     Set logging level (default: INFO)
 
 GUI Workflow
