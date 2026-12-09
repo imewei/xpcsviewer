@@ -40,11 +40,12 @@ def _get_file_size_mb(fname: str) -> float:
 
 
 @log_timing(threshold_ms=500)
-def create_xpcs_dataset(fname, **kwargs):
+def create_xpcs_dataset(fname, failures=None, **kwargs):
     """Create an XpcsFile object from a file path.
 
     Args:
         fname: Path to HDF5 XPCS data file.
+        failures: Optional dict that receives {file name: why it did not load}.
         **kwargs: Additional arguments passed to XpcsFile.
 
     Returns:
@@ -58,21 +59,23 @@ def create_xpcs_dataset(fname, **kwargs):
         temp = XF(fname, **kwargs)
         return temp
     except KeyError as e:
-        logger.warning(
-            f"Failed to load file {fname}: Missing required HDF5 dataset - {e}"
-        )
+        reason = f"Missing required HDF5 dataset - {e}"
     except OSError as e:
-        logger.warning(f"Failed to load file {fname}: File I/O error - {e}")
+        reason = f"File I/O error - {e}"
     except Exception as e:
-        logger.warning(f"Failed to load file {fname}: {type(e).__name__} - {e}")
+        reason = f"{type(e).__name__} - {e}"
         logger.debug("Traceback: %s", traceback.format_exc())
 
+    logger.warning(f"Failed to load file {fname}: {reason}")
+    if failures is not None:
+        failures[os.path.basename(fname)] = reason.replace(str(fname), "this file")
     return None
 
 
 class FileLocator:
-    def __init__(self, path):
+    def __init__(self, path, label_style=None):
         self.path = path
+        self.label_style = label_style
         self.source = ListDataModel()
         self.source_search = ListDataModel()
         self.target = ListDataModel()
@@ -82,6 +85,7 @@ class FileLocator:
         # an entry, including a failed-load sentinel, is only served while the
         # file at its path is still that revision.
         self._cache_identity: dict[str, tuple[int, ...] | None] = {}
+        self._failures: dict[str, str] = {}  # why a cached entry is None
         self._cache_lock = threading.Lock()
         self.timestamp = None
         # Full paths whose cached entry the last build() dropped because the
@@ -114,6 +118,7 @@ class FileLocator:
             for full_fname in stale:
                 del self.cache[full_fname]
                 self._cache_identity.pop(full_fname, None)
+                self._failures.pop(full_fname, None)
         return stale
 
     def file_revision(self, fname):
@@ -121,10 +126,23 @@ class FileLocator:
         target list or an absolute path); this is what the next read serves."""
         return _file_identity(os.path.normpath(os.path.join(self.path, fname)))
 
-    def _store(self, full_fname, xf_obj, identity):
+    def load_failures(self, names):
+        """``{name: why}`` for those of *names* whose load has failed."""
+        with self._cache_lock:
+            found = {
+                n: self._failures.get(os.path.normpath(os.path.join(self.path, n)))
+                for n in names
+            }
+        return {n: why for n, why in found.items() if why is not None}
+
+    def _store(self, full_fname, xf_obj, identity, why=None):
         """Insert ``xf_obj`` loaded from revision ``identity`` (lock held)."""
         self.cache[full_fname] = xf_obj
         self._cache_identity[full_fname] = identity
+        if why is None:
+            self._failures.pop(full_fname, None)
+        else:
+            self._failures[full_fname] = why
 
     def get_xf_list(
         self,
@@ -202,7 +220,13 @@ class FileLocator:
                 # does not prevent concurrent cache lookups.
                 if check_cancelled is not None:
                     check_cancelled()
-                xf_obj = create_xpcs_dataset(full_fname, qmap_manager=self.qmap_manager)
+                failed: dict[str, str] = {}
+                xf_obj = create_xpcs_dataset(
+                    full_fname,
+                    failures=failed,
+                    qmap_manager=self.qmap_manager,
+                    label_style=self.label_style,
+                )
                 # Re-acquire the lock only to insert the new entry.
                 # If another thread raced ahead and already inserted the same
                 # file, prefer the existing entry so we never duplicate objects.
@@ -212,7 +236,8 @@ class FileLocator:
                     if full_fname in self.cache and self._is_current(full_fname):
                         xf_obj = self.cache[full_fname]
                     else:
-                        self._store(full_fname, xf_obj, identity)
+                        why = next(iter(failed.values()), None)
+                        self._store(full_fname, xf_obj, identity, why)
 
             # Skip None objects (failed to load)
             if xf_obj is None:
@@ -243,8 +268,10 @@ class FileLocator:
 
     @log_timing(threshold_ms=1000)
     def add_target(self, alist, threshold=256, preload=True):
+        """Add files to the target list; return {name: why} for those left out."""
+        failures: dict[str, str] = {}
         if not alist:
-            return
+            return failures
         loaded_count = 0
         total_size_mb = 0.0
         if preload and len(alist) <= threshold:
@@ -254,7 +281,12 @@ class FileLocator:
                 full_fname = os.path.normpath(os.path.join(self.path, fn))
                 file_size = _get_file_size_mb(full_fname)
                 identity = _file_identity(full_fname)  # before the read
-                xf_obj = create_xpcs_dataset(full_fname, qmap_manager=self.qmap_manager)
+                xf_obj = create_xpcs_dataset(
+                    full_fname,
+                    failures=failures,
+                    qmap_manager=self.qmap_manager,
+                    label_style=self.label_style,
+                )
                 if xf_obj is not None:
                     self.target.append(fn)
                     with self._cache_lock:
@@ -271,13 +303,14 @@ class FileLocator:
             )
             self.target.extend(alist)
         self.timestamp = str(datetime.datetime.now())
-        return
+        return failures
 
     def clear_target(self):
         self.target.clear()
         with self._cache_lock:
             self.cache.clear()
             self._cache_identity.clear()
+            self._failures.clear()
 
     def remove_target(self, rlist):
         for x in rlist:
@@ -287,6 +320,7 @@ class FileLocator:
                 full_fname = os.path.normpath(os.path.join(self.path, x))
                 self.cache.pop(full_fname, None)
                 self._cache_identity.pop(full_fname, None)
+                self._failures.pop(full_fname, None)
         if not self.target:
             self.clear_target()
         self.timestamp = str(datetime.datetime.now())

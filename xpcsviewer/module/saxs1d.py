@@ -24,6 +24,7 @@ from xpcsviewer.fileIO.qmap_utils import (
 )
 from xpcsviewer.utils.logging_config import get_logger
 
+from ..helper.utils import report_key
 from ..plothandler.plot_constants import get_color_marker
 
 logger = get_logger(__name__)
@@ -386,7 +387,7 @@ def pg_plot(
                         f"SAXS 1D: skipping {fi.label}: {why}; the plot is on "
                         f"{display[0]} in {display[1]} (the first plotted file)"
                     )
-                    left_out[fi.label] = why
+                    left_out[report_key(left_out, fi)] = why
                     continue
                 if axis[1] != display[1]:
                     scale = float(convert_q(1.0, axis[1], display[1]))
@@ -407,8 +408,9 @@ def pg_plot(
                 # nothing of this file lies in the range: leave it out of the plot
                 # and say so
                 unit = (display or axis or ("", ""))[1]
-                left_out[fi.label] = f"no Q bin in [{qmin:g}, {qmax:g}] {unit}".rstrip()
-                logger.warning(f"SAXS 1D: skipping {fi.label}: {left_out[fi.label]}")
+                why = f"no Q bin in [{qmin:g}, {qmax:g}] {unit}".rstrip()
+                left_out[report_key(left_out, fi)] = why
+                logger.warning(f"SAXS 1D: skipping {fi.label}: {why}")
                 continue
             if scale != 1.0:
                 # q is stored in the file's unit; Iq*q^k was weighted with it too
@@ -425,8 +427,8 @@ def pg_plot(
 
         except SaxsNormalizationRefused as e:
             # shown on the status bar through ``left_out``, not only logged
-            left_out[fi.label] = str(e)
-            logger.warning(f"SAXS 1D: skipping {fi.label}: {left_out[fi.label]}")
+            left_out[report_key(left_out, fi)] = str(e)
+            logger.warning(f"SAXS 1D: skipping {fi.label}: {e}")
             continue
         except Exception as e:
             logger.warning(f"Failed to extract data for file {fi.label}: {e}")

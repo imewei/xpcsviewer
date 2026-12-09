@@ -167,7 +167,7 @@ class TestViewerKernelInheritance:
         """Test that ViewerKernel calls parent __init__."""
         ViewerKernel(temp_dir)
 
-        mock_super_init.assert_called_once_with(temp_dir)
+        mock_super_init.assert_called_once_with(temp_dir, None)
 
 
 class TestViewerKernelProperties:
@@ -343,7 +343,7 @@ def test_path_variations(path_input, expected_behavior):
     ):
         kernel = ViewerKernel(path_input)
 
-        mock_super.assert_called_once_with(path_input)
+        mock_super.assert_called_once_with(path_input, None)
         assert kernel.path == path_input
 
         if expected_behavior == "empty":

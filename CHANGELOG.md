@@ -31,6 +31,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A file that cannot be added to the Target list, such as a regrouped G2 export, now says why in the status bar and in a warning instead of only in the log, also when the load is deferred (Average tab, more than 256 files)
+- `--label_style` now changes the plot labels; it was accepted and ignored. Fit summaries, the diffusion refit notice and the SAXS 1D left-out list keep every file when two share a label
+- Partial g2 (stability) data is read from `/xpcs/multitau/normalized_g2_partial*`, with the earlier `normalized_g2_segments*` names as a fallback
+- Averaging g2 also averages the partial g2 curves (errors in quadrature); when some input has none or a different shape, the output has no partial g2 or labels, instead of keeping one input's. Averaged curves keep their labels only if every input has the same ones
 - Mask Editor and SAXS 2D view: a removed ROI is now destroyed by Qt; leaving it to Python's garbage collector could crash the application (segmentation fault, reproduced in the Mask Editor on Python 3.12)
 - Averaging: an output path that is (a link to) one of the job's input files is refused, before the job starts and again right before the output is replaced
 - Averaging: the staging file is private (0600) from its first byte, a destination key whose parent is an external link fails the job before anything is written, and a replaced output keeps its permission bits

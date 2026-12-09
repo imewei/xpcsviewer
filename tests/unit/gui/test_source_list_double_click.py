@@ -18,6 +18,7 @@ class RecordingKernel(file_locator.FileLocator):
 
     def add_target(self, alist, **kwargs):
         self.calls.append((list(alist), kwargs))
+        return {}
 
 
 @pytest.fixture

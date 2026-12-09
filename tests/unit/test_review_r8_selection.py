@@ -267,6 +267,19 @@ def test_r8_06_a_range_matching_no_bin_selects_nothing(tmp_path, norm):
     assert full.size == 3  # a matching range is untouched
 
 
+def test_files_left_out_under_one_label_are_all_reported(qapp, tmp_path):
+    files = [
+        XpcsFile(str(_saxs_file(tmp_path / f"{name}.h5", spec)))
+        for name, spec in (("low", LOW), ("high", HIGH), ("high2", HIGH))
+    ]
+    for xf in files:
+        xf.label = "same"
+    left_out = saxs1d.pg_plot(
+        files, pg.PlotWidget(), qmin=0.075, qmax=0.125, plot_norm=3
+    )
+    assert len(left_out) == 2
+
+
 def test_r8_06_the_renderer_leaves_the_file_out_and_names_it(qapp, tmp_path):
     files = [
         XpcsFile(str(_saxs_file(tmp_path / "low.h5", LOW))),

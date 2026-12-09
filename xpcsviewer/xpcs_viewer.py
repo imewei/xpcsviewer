@@ -52,6 +52,7 @@ from .gui.theme.manager import ThemeManager
 from .gui.widgets.command_palette import CommandPalette
 from .gui.widgets.drag_drop_list import DragDropListView
 from .gui.widgets.toast_notification import ToastManager
+from .helper.utils import report_key
 from .module.twotime import G2_STYLES
 
 # Import PlotWidgetDev for dynamic tab creation
@@ -1636,7 +1637,11 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 )
                 if os.path.isfile(abs_path):
                     # add_target expects names relative to vk.path.
-                    self.vk.add_target([os.path.relpath(abs_path, self.vk.path)])
+                    name = os.path.relpath(abs_path, self.vk.path)
+                    for left_out, why in self.vk.add_target([name]).items():
+                        self.toast_manager.show_warning(
+                            f"Not loaded: {left_out}: {why}"
+                        )
                     restored_any = True
             # Attach the restored targets to the GUI target model so they are
             # both visible in the target list AND persisted on the next save;
@@ -4021,7 +4026,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                     if not len(xf.qmap.get_qbin_in_qrange(own_range)[0]):
                         raise ValueError(f"no Q bins in range {g2_q_range}")
                 except ValueError as exc:
-                    not_refitted[xf.label] = str(exc)
+                    not_refitted[report_key(not_refitted, xf)] = str(exc)
                     continue
                 refits.append((xf, own_range))
             for xf, own_range in refits:
@@ -4042,7 +4047,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                     raise  # says nothing about the file
                 except Exception as exc:
                     logger.exception("G2 refit of %s failed", xf.label)
-                    not_refitted[xf.label] = str(exc)
+                    not_refitted[report_key(not_refitted, xf)] = str(exc)
 
             # Now force fresh tau-q fitting with the fresh G2 results
             kwargs["force_refit"] = True
@@ -4865,7 +4870,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         if self.vk is None:
             logger.debug("Creating new ViewerKernel")
-            self.vk = ViewerKernel(folder, self.statusbar)
+            self.vk = ViewerKernel(folder, self.statusbar, self.label_style)
         else:
             logger.debug("Resetting existing ViewerKernel")
             self.vk.set_path(folder)
@@ -5105,7 +5110,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         tab_id = self.tabWidget.currentIndex()
         tab_name = tab_mapping[tab_id]
         preload = tab_name != "average"
-        self.vk.add_target(target, preload=preload)
+        failures = self.vk.add_target(target, preload=preload)
         self.list_view_source.clearSelection()
         self.update_box(self.vk.target, mode="target")
 
@@ -5118,6 +5123,16 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.init_average()
         else:
             self.update_plot()
+
+        # a deferred load has run by now (update_tab_availability reads targets)
+        failures.update(self.vk.load_failures(target))
+        if failures:  # last, so a synchronous plot does not overwrite it
+            name, why = next(iter(failures.items()))
+            more = f" (+{len(failures) - 1} more, see log)" if len(failures) > 1 else ""
+            message = f"Not loaded: {name}: {why}{more}"
+            self.statusbar.showMessage(message, 10000)
+            # a background plot reports to the status bar later; this stays
+            self.toast_manager.show_warning(message)
 
     def update_tab_availability(self):
         """
