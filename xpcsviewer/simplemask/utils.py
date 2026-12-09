@@ -483,7 +483,7 @@ class PartitionValidationError(ValueError):
 
 def _nesting_violation(
     static: np.ndarray, dynamic: np.ndarray
-) -> tuple[int, list[int]] | None:
+) -> tuple[Any, list[Any]] | None:
     """Return (static bin, its dynamic bins) for the smallest static bin in >1 dynamic bin.
 
     Takes the already-selected flat label arrays; sorts without casting labels.
@@ -494,7 +494,9 @@ def _nesting_violation(
     if bad.size == 0:
         return None
     sbin = s[bad[0]]
-    return int(sbin), [int(v) for v in np.unique(d[s == sbin])]
+    return sbin.item(), np.unique(
+        d[s == sbin]
+    ).tolist()  # lossless; never int() (labels may be nan/inf)
 
 
 def _join_bins(bins: list[int]) -> str:

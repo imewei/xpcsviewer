@@ -90,3 +90,17 @@ def test_check_consistency_checks_masked_out_pixels_too():
 def test_check_consistency_all_zero_maps_with_empty_mask():
     z = np.zeros((2, 2), int)
     assert check_consistency(z, z, z.astype(bool)) is True
+
+
+def test_check_consistency_masked_out_nan_label_returns_false():
+    mask = np.array([[True, False, False]])
+    dq = np.array([[1, 0, np.nan]])
+    sq = np.array([[1, 0, 0]])
+    assert check_consistency(dq, sq, mask) is False
+
+
+def test_check_consistency_masked_out_neg_inf_label_returns_false():
+    mask = np.array([[True, False, False]])
+    dq = np.array([[1, 0, -1]])
+    sq = np.array([[1, -np.inf, -np.inf]])
+    assert check_consistency(dq, sq, mask) is False
