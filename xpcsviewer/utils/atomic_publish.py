@@ -21,11 +21,18 @@ from xpcsviewer.utils.export_guard import ExportGuard
 FileIdentity = tuple[int, int, int]  # (st_dev, st_ino, st_mtime_ns)
 
 
+_STAGING_ATTEMPTS = 8
+
+
+def _new_token() -> str:
+    return uuid.uuid4().hex
+
+
 def file_identity(path: str | os.PathLike[str]) -> FileIdentity | None:
     """Identity of the file at ``path`` (symlinks followed), None if absent."""
     try:
         st = os.stat(path)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
     return (st.st_dev, st.st_ino, st.st_mtime_ns)
 
@@ -54,7 +61,16 @@ def publish_file(
 
     ExportGuard(input_paths).claim(destination)
     directory, name = os.path.split(destination)
-    tmp = os.path.join(directory, f".{name}.{uuid.uuid4().hex}.tmp")
+    # Reserve the staging name exclusively: only a file we created is ever unlinked.
+    for _ in range(_STAGING_ATTEMPTS):
+        tmp = os.path.join(directory, f".{name}.{_new_token()}.tmp")
+        try:
+            os.close(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise FileExistsError(f"could not reserve a staging file next to {destination}")
     try:
         write(tmp)
         try:

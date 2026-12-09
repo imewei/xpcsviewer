@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from xpcsviewer.module.average_checks import fresh_file_mode
+from xpcsviewer.utils import atomic_publish
 from xpcsviewer.utils.atomic_publish import file_identity, publish_file
 from xpcsviewer.utils.export_guard import ExportCollisionError
 
@@ -265,3 +266,39 @@ def test_input_alias_before_write_never_calls_write(tmp_path):
         publish_file(str(src), write, replace=True, input_paths=[str(src)])
     write.assert_not_called()
     assert src.read_bytes() == b"in" and list(tmp_path.iterdir()) == [src]
+
+
+def _tokens(monkeypatch, *values):
+    it = iter(values)
+    monkeypatch.setattr(atomic_publish, "_new_token", lambda: next(it))
+
+
+def test_staging_name_collision_retries_and_spares_the_existing_file(
+    tmp_path, monkeypatch
+):
+    bystander = tmp_path / ".a.dead.tmp"
+    bystander.write_bytes(b"precious")
+    _tokens(monkeypatch, "dead", "beef")
+    publish_file(str(tmp_path / "a"), put(b"x"))
+    assert bystander.read_bytes() == b"precious"
+    assert (tmp_path / "a").read_bytes() == b"x"
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".a.dead.tmp", "a"]
+
+
+def test_staging_name_always_colliding_is_an_error_and_spares_the_file(
+    tmp_path, monkeypatch
+):
+    bystander = tmp_path / ".a.dead.tmp"
+    bystander.write_bytes(b"precious")
+    monkeypatch.setattr(atomic_publish, "_new_token", lambda: "dead")
+    write = Mock()
+    with pytest.raises(FileExistsError):
+        publish_file(str(tmp_path / "a"), write)
+    write.assert_not_called()
+    assert bystander.read_bytes() == b"precious"
+    assert list(tmp_path.iterdir()) == [bystander]
+
+
+def test_file_identity_under_a_regular_file_is_none(tmp_path):
+    (tmp_path / "f").write_bytes(b"x")
+    assert file_identity(tmp_path / "f" / "child") is None
