@@ -46,6 +46,7 @@ from xpcsviewer.simplemask.drawing_tools import (
     ERASER_TOOL,
     get_tool_color,
 )
+from xpcsviewer.simplemask.partition_file import PartitionUnavailableError
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI
 from xpcsviewer.simplemask.raw_file_worker import (
     RawFileLoadResult,
@@ -57,6 +58,7 @@ from xpcsviewer.simplemask.reader.formats import HDF5_SUFFIXES
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 from xpcsviewer.simplemask.ui.simplemask_ui import setup_ui
 from xpcsviewer.simplemask.utils import PartitionValidationError
+from xpcsviewer.utils.atomic_publish import FileIdentity, file_identity
 from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
 
 logger = logging.getLogger(__name__)
@@ -117,6 +119,7 @@ class SimpleMaskWindow(QMainWindow):
     btn_compute_partition: QPushButton
     btn_toggle_partition: QPushButton
     btn_export_partition: QPushButton
+    btn_save_partition: QPushButton
 
     btn_find_beam_center: QPushButton
 
@@ -248,6 +251,7 @@ class SimpleMaskWindow(QMainWindow):
         self.btn_compute_partition.clicked.connect(self._on_compute_partition)
         self.btn_toggle_partition.clicked.connect(self._on_toggle_partition)
         self.btn_export_partition.clicked.connect(self.export_partition_to_viewer)
+        self.btn_save_partition.clicked.connect(self._on_save_partition)
         for spinbox in (
             self.spin_dq_num,
             self.spin_sq_num,
@@ -462,6 +466,72 @@ class SimpleMaskWindow(QMainWindow):
         self.mark_saved()
         self.status_bar.showMessage(f"Mask saved to {Path(file_path).name}")
         logger.info(f"Saved mask to {file_path}")
+
+    def _choose_destination(
+        self, title: str, default_name: str
+    ) -> tuple[str, FileIdentity | None] | None:
+        """Ask for an output file; ``None`` when cancelled, refused or declined.
+
+        Returns the final path and the identity of the existing file the user
+        agreed to replace (``None`` for a new name).
+        """
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            title,
+            self._last_save_path or str(Path.home() / default_name),
+            "HDF5 Files (*.h5 *.hdf5);;All Files (*)",
+            options=QFileDialog.Option.DontConfirmOverwrite,
+        )
+        if not file_path:
+            return None
+        if not file_path.endswith((".h5", ".hdf5")):
+            file_path += ".h5"
+
+        try:
+            ExportGuard(self._protected_paths()).claim(file_path)
+        except ExportCollisionError as exc:
+            self._report_failed_save(
+                title.removeprefix("Save ").lower(), file_path, exc
+            )
+            return None
+
+        identity = file_identity(file_path)
+        if identity is not None:
+            reply = QMessageBox.question(
+                self,
+                "Overwrite File",
+                f"{Path(file_path).name} already exists.\n\nReplace it?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return None
+        return file_path, identity
+
+    def _on_save_partition(self) -> None:
+        """Save the partition as a standalone Q-map file."""
+        if self.kernel is None:
+            return
+        choice = self._choose_destination("Save Partition", "qmap.h5")
+        if choice is None:
+            return
+        path, identity = choice
+        try:
+            self.kernel.save_partition(
+                path,
+                input_paths=self._protected_paths(),
+                replace=identity is not None,
+                confirmed_identity=identity,
+            )
+        except (PartitionValidationError, PartitionUnavailableError) as exc:
+            QMessageBox.warning(self, "Partition Not Saved", str(exc))
+            return
+        except (OSError, ExportCollisionError) as exc:
+            self._report_failed_save("partition", path, exc)
+            return
+        self._last_save_path = path
+        self.status_bar.showMessage(f"Partition saved to {Path(path).name}")
+        logger.info(f"Saved partition to {path}")
 
     def _protected_paths(self) -> list[str]:
         """Files the editor or the viewer has open: no export may write to them.
@@ -1101,6 +1171,7 @@ class SimpleMaskWindow(QMainWindow):
         """Synchronize the overlay and export controls with the current result."""
         available = self.kernel is not None and self.kernel.new_partition is not None
         self.btn_export_partition.setEnabled(available)
+        self.btn_save_partition.setEnabled(available)
         self.btn_toggle_partition.setEnabled(available)
         if self._show_partition_overlay:
             if not available:

@@ -205,6 +205,15 @@ def setup_ui(window) -> None:
     partition_buttons_layout.addWidget(window.btn_compute_partition)
     partition_layout.addRow(partition_buttons_layout)
 
+    # Save partition to a standalone Q-map file
+    save_partition_layout = QHBoxLayout()
+    window.btn_save_partition = QPushButton("Save Partition...")
+    window.btn_save_partition.setToolTip(
+        "Save the partition as a standalone Q-map file"
+    )
+    save_partition_layout.addWidget(window.btn_save_partition)
+    partition_layout.addRow(save_partition_layout)
+
     # Show partition overlay toggle
     partition_overlay_layout = QHBoxLayout()
     window.btn_toggle_partition = QPushButton("Show Partition")
@@ -230,6 +239,7 @@ def setup_ui(window) -> None:
     set_settings_panel(partition_group)
     set_density(right_panel, "compact")
     set_button_style(window.btn_export_partition, "secondary")
+    set_button_style(window.btn_save_partition, "secondary")
     set_button_style(window.btn_toggle_partition, "secondary")
 
     splitter.addWidget(right_panel)
