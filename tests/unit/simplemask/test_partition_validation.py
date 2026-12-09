@@ -104,3 +104,9 @@ def test_check_consistency_masked_out_neg_inf_label_returns_false():
     dq = np.array([[1, 0, -1]])
     sq = np.array([[1, -np.inf, -np.inf]])
     assert check_consistency(dq, sq, mask) is False
+
+
+def test_check_consistency_object_dtype_maps():
+    dq = np.array([[1, 2]], dtype=object)
+    sq = np.array([[1, 1]], dtype=object)
+    assert check_consistency(dq, sq, np.ones((1, 2), bool)) is False

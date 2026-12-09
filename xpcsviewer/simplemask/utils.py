@@ -494,9 +494,8 @@ def _nesting_violation(
     if bad.size == 0:
         return None
     sbin = s[bad[0]]
-    return sbin.item(), np.unique(
-        d[s == sbin]
-    ).tolist()  # lossless; never int() (labels may be nan/inf)
+    # labels returned as-is: no int()/.item() (nan/inf and object dtype are legal in the legacy path)
+    return sbin, np.unique(d[s == sbin]).tolist()
 
 
 def _join_bins(bins: list[int]) -> str:
@@ -541,7 +540,8 @@ def validate_partition_maps(
     bad = _nesting_violation(static[valid], dynamic[valid])
     if bad is not None:
         raise PartitionValidationError(
-            f"static bin {bad[0]} spans dynamic bins {_join_bins(bad[1])}"
+            f"static bin {int(bad[0])} spans dynamic bins "
+            f"{_join_bins([int(v) for v in bad[1]])}"
         )
 
 
