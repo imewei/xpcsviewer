@@ -10,9 +10,11 @@ import contextlib
 import errno
 import json
 import logging
+import numbers
 import os
 import stat
 from collections.abc import Iterable, Mapping
+from decimal import Decimal
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -71,6 +73,25 @@ def _plain_option(value: Any) -> Any:
     if isinstance(value, (float, np.floating)):
         return float(value)
     return value
+
+
+def _option_fallback(value: Any) -> Any:
+    """``json.dumps`` default for recorded options: never raises.
+
+    The options are provenance only, so an unusual value must not fail a save.
+    """
+    try:
+        if isinstance(value, np.ndarray):
+            return value.tolist()
+        if isinstance(value, np.integer):
+            return int(value)
+        if isinstance(value, (np.floating, numbers.Real, Decimal)):
+            return float(value)
+        if isinstance(value, np.generic):
+            return value.item()
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return repr(value)
 
 
 class SimpleMaskKernel:
@@ -419,7 +440,9 @@ class SimpleMaskKernel:
         attrs: dict[str, Any] = {
             "version": package_version,
             "mask_source": "applied",
-            "partition_options": json.dumps(self._partition_options or {}),
+            "partition_options": json.dumps(
+                self._partition_options or {}, default=_option_fallback
+            ),
             "geometry_source": json.dumps(self.geometry_source(), sort_keys=True),
         }
         if "source_frames" in self.metadata:

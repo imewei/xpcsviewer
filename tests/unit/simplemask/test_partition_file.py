@@ -1,6 +1,8 @@
 import dataclasses
 import json
 import os
+from decimal import Decimal
+from fractions import Fraction
 
 import h5py
 import numpy as np
@@ -1033,3 +1035,40 @@ def test_a_bad_mask_still_precedes_invalid_map_text(partitioned, tmp_path):
         )
     with pytest.raises(PartitionValidationError, match="mask"):
         read_partition_file(path, length_unit="m")
+
+
+# ----------------------------------------------------------------------------
+# Fix round 4: options are advisory provenance; a save never fails because of them
+# ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "mode,given,key,expected",
+    [
+        ("q-phi", {"phi_offset": np.array(0.0)}, "phi_offset", 0.0),
+        ("x-y", {"symmetry_fold": np.array(1)}, "symmetry_fold", 1),
+        ("x-y", {"phi_offset": Fraction(1, 2)}, "phi_offset", 0.5),
+        ("x-y", {"phi_offset": Decimal("0.5")}, "phi_offset", 0.5),
+    ],
+    ids=["array_phi", "array_fold", "fraction", "decimal"],
+)
+def test_unusual_option_values_still_save(kernel, tmp_path, mode, given, key, expected):
+    kernel.compute_partition(mode=mode, dq_num=2, sq_num=4, dp_num=1, sp_num=1, **given)
+    kernel.save_partition(str(tmp_path / "p.h5"))
+    options = json.loads(
+        read_partition_file(tmp_path / "p.h5").attrs["partition_options"]
+    )
+    assert options[key] == expected
+
+
+def test_arbitrary_option_object_is_recorded_as_its_repr(partitioned, tmp_path):
+    class Odd:
+        def __repr__(self):
+            return "<odd>"
+
+    partitioned._partition_options["phi_offset"] = Odd()
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    options = json.loads(
+        read_partition_file(tmp_path / "p.h5").attrs["partition_options"]
+    )
+    assert options["phi_offset"] == "<odd>"
