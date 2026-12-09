@@ -1125,3 +1125,24 @@ def test_ordinary_options_serialize_unchanged(partitioned, tmp_path):
     partitioned.save_partition(str(tmp_path / "p.h5"))
     stored = read_partition_file(tmp_path / "p.h5").attrs["partition_options"]
     assert stored == json.dumps(partitioned._partition_options)
+
+
+# ----------------------------------------------------------------------------
+# Fix round 6: the guard itself cannot raise
+# ----------------------------------------------------------------------------
+
+
+class _UnprintableError(ValueError):
+    def __str__(self):
+        raise RuntimeError("no str")
+
+
+class _HostileDict(dict):
+    def items(self):
+        raise _UnprintableError()
+
+
+def test_the_serialization_guard_cannot_itself_raise(partitioned, tmp_path):
+    partitioned._partition_options["phi_offset"] = _HostileDict(a=1)
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    assert read_partition_file(tmp_path / "p.h5").attrs["partition_options"] == "{}"

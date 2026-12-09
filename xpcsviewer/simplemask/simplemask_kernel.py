@@ -98,10 +98,10 @@ def _options_json(options: Mapping[str, Any] | None) -> str:
     """The recorded options as JSON; ``"{}"`` if they cannot be serialized at all."""
     try:
         return json.dumps(options or {}, default=_option_fallback)
-    except (
-        Exception
-    ) as exc:  # cyclic values, digit limits: the encoder, not the default
-        logger.warning(f"Partition options not recorded: {exc}")
+    except Exception:
+        # Cyclic values, digit limits: the encoder, not the default. A constant
+        # message: formatting the exception or the values could itself raise.
+        logger.warning("Recorded partition options could not be serialized; storing {}")
         return "{}"
 
 
