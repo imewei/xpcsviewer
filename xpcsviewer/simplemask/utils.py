@@ -477,6 +477,73 @@ def combine_partitions(
     return _combine_partitions_backend(pack1, pack2, prefix)
 
 
+class PartitionValidationError(ValueError):
+    """Raised when a mask / dynamic map / static map triple is not a valid partition."""
+
+
+def _nesting_violation(
+    mask: np.ndarray, dynamic: np.ndarray, static: np.ndarray
+) -> tuple[int, list[int]] | None:
+    """Return (static bin, its dynamic bins) for the first static bin in >1 dynamic bin."""
+    valid = mask > 0
+    s, d = static[valid].astype(np.int64), dynamic[valid].astype(np.int64)
+    base = int(d.max()) + 1
+    # 1-D key sort is ~10x faster than np.unique(axis=1) on a 2xN stack; same pairs.
+    keys = np.unique(s * base + d)
+    pairs = np.stack([keys // base, keys % base])
+    sbins, counts = np.unique(pairs[0], return_counts=True)
+    if not np.any(counts > 1):
+        return None
+    sbin = sbins[counts > 1][0]
+    return int(sbin), [int(d) for d in pairs[1][pairs[0] == sbin]]
+
+
+def _join_bins(bins: list[int]) -> str:
+    return ", ".join(map(str, bins[:-1])) + f" and {bins[-1]}"
+
+
+def validate_partition_maps(
+    mask: np.ndarray, dynamic: np.ndarray, static: np.ndarray
+) -> None:
+    """Validate that mask, dynamic and static maps form a nested partition.
+
+    Requires equal 2-D shapes, integer maps, ``(mask>0) == (dynamic>0) == (static>0)``,
+    at least one valid pixel, compact labels 1..K in each map, and every static bin
+    inside exactly one dynamic bin.
+
+    Raises:
+        PartitionValidationError: naming the first violated condition.
+    """
+    if not (mask.shape == dynamic.shape == static.shape) or mask.ndim != 2:
+        raise PartitionValidationError(
+            f"mask, dynamic and static maps must share one 2-D shape, got "
+            f"{mask.shape}, {dynamic.shape}, {static.shape}"
+        )
+    for name, arr in (("dynamic", dynamic), ("static", static)):
+        if not np.issubdtype(arr.dtype, np.integer):
+            raise PartitionValidationError(
+                f"{name} map must have an integer dtype, got {arr.dtype}"
+            )
+    valid = mask > 0
+    if not valid.any():
+        raise PartitionValidationError("mask has no valid pixel")
+    for name, arr in (("dynamic", dynamic), ("static", static)):
+        if not np.array_equal(valid, arr > 0):
+            raise PartitionValidationError(
+                f"{name} map labels (>0) do not coincide with the valid pixels of the mask"
+            )
+        labels = np.unique(arr[valid])
+        if not np.array_equal(labels, np.arange(1, labels.size + 1)):
+            raise PartitionValidationError(
+                f"{name} map labels must be compact 1..K, got {labels[:5].tolist()}..."
+            )
+    bad = _nesting_violation(mask, dynamic, static)
+    if bad is not None:
+        raise PartitionValidationError(
+            f"static bin {bad[0]} spans dynamic bins {_join_bins(bad[1])}"
+        )
+
+
 def check_consistency(dqmap: np.ndarray, sqmap: np.ndarray, mask: np.ndarray) -> bool:
     """Check consistency between dynamic and static Q-maps.
 
@@ -498,24 +565,10 @@ def check_consistency(dqmap: np.ndarray, sqmap: np.ndarray, mask: np.ndarray) ->
     if dqmap.shape != mask.shape:
         raise ValueError("dqmap and mask must have the same shape")
 
-    if not np.all((mask > 0) == (dqmap > 0)):
+    valid = mask > 0
+    if not (np.array_equal(valid, dqmap > 0) and np.array_equal(valid, sqmap > 0)):
         return False
-    if not np.all((mask > 0) == (sqmap > 0)):
-        return False
-
-    sq_flat = sqmap.ravel()
-    dq_flat = dqmap.ravel()
-
-    sq_to_dq: dict[int, int] = {}
-
-    for sq_value, dq_value in zip(sq_flat, dq_flat, strict=False):
-        if sq_value in sq_to_dq:
-            if sq_to_dq[sq_value] != dq_value:
-                return False
-        else:
-            sq_to_dq[sq_value] = dq_value
-
-    return True
+    return _nesting_violation(mask, dqmap, sqmap) is None
 
 
 def create_partition(
