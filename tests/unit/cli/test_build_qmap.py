@@ -572,7 +572,9 @@ def test_overwrite_with_a_virtual_input_is_refused_but_a_new_file_saves(
     scan, source = shape(tmp_path, monkeypatch)
     before = source.read_bytes()
     assert run([str(scan), "-o", str(source), "--overwrite", *BINS]) == 1
-    assert "virtual datasets" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert f"{scan}: its source files cannot all be determined" in err
+    assert "virtual datasets or unresolved links" in err
     assert source.read_bytes() == before
     assert run([str(scan), "-o", str(tmp_path / "new.h5"), *BINS]) == 0
 
@@ -767,3 +769,35 @@ def test_a_validation_failure_at_the_save_names_the_output(
     assert run([str(raw), "-o", str(out), *GEOMETRY, *BINS]) == 1
     line = _stderr_line(capsys.readouterr().err)
     assert str(out) in line and "energy_kev" in line
+
+
+def test_a_negative_bin_count_names_the_raw_file(tmp_path, raw, capsys):
+    argv = [str(raw), "-o", str(tmp_path / "q.h5"), *BINS]
+    argv[argv.index("--dq-num") + 1] = "-4"
+    assert run(argv) == 1
+    err = capsys.readouterr().err
+    assert err.startswith(f"build-qmap: {raw}: ")
+    assert "must be non-negative" in err and "ValueError" not in err
+    assert not (tmp_path / "q.h5").exists()
+
+
+def test_a_mask_with_unlisted_inputs_names_the_mask_file(tmp_path, raw, capsys):
+    _image_file(tmp_path / "pieces.h5")
+    with h5py.File(tmp_path / "mask.h5", "w") as f:
+        layout = h5py.VirtualLayout(shape=(8, 8), dtype="u1")
+        layout[...] = h5py.VirtualSource("pieces.h5", "/image", shape=(8, 8))
+        f.create_virtual_dataset("/mask", layout)
+    existing = tmp_path / "q.h5"
+    existing.write_bytes(b"original")
+    argv = [
+        str(raw),
+        "-o",
+        str(existing),
+        "--overwrite",
+        "--mask",
+        str(tmp_path / "mask.h5"),
+        *BINS,
+    ]
+    assert run(argv) == 1
+    assert f"{tmp_path / 'mask.h5'}: its source files" in capsys.readouterr().err
+    assert existing.read_bytes() == b"original"

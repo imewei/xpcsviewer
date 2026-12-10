@@ -767,16 +767,18 @@ def read_partition_file(
             try:
                 qmap = f["/qmap"]
             except KeyError:
-                raise _fail(
+                missing = _fail(
                     f"/qmap: group not found in {name} (or its link is dangling)"
-                ) from None
+                )
+                missing.names_file = True
+                raise missing from None
             return parse_partition_group(qmap, length_unit=length_unit)
     except PartitionValidationError as exc:
-        if name in str(exc):
+        if getattr(exc, "names_file", False):
             raise
         raise _fail(f"{name}: {exc}") from exc
     except OSError as exc:
         # HDF5's own text (a truncated file, say) often omits the file.
-        if type(exc) is OSError and name not in str(exc):
+        if type(exc) is OSError:
             raise OSError(f"{name}: {exc}") from exc
         raise

@@ -1473,6 +1473,26 @@ def test_a_missing_group_names_the_file_once(tmp_path):
     assert str(caught.value).count(str(path)) == 1
 
 
+def test_a_file_named_like_the_failure_is_still_named(
+    partitioned, tmp_path, monkeypatch
+):
+    # "missing" is also in the text "dataset is missing": that is not the name.
+    monkeypatch.chdir(tmp_path)
+    partitioned.save_partition("missing")
+    with h5py.File("missing", "r+") as f:
+        del f["/qmap/static_roi_map"]
+    with pytest.raises(PartitionValidationError, match="static_roi_map") as caught:
+        read_partition_file("missing")
+    assert str(caught.value).startswith("missing: ")
+
+
+def test_the_geometry_source_keys_are_the_kernels():
+    from xpcsviewer.simplemask import partition_file
+    from xpcsviewer.simplemask.simplemask_kernel import GEOMETRY_KEYS
+
+    assert set(GEOMETRY_KEYS) == set(partition_file._GEOMETRY_SOURCE_KEYS)
+
+
 # ----------------------------------------------------------------------------
 # Pinned layout and digest (fix wave 1)
 # ----------------------------------------------------------------------------

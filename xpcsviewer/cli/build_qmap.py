@@ -84,8 +84,9 @@ def run_build_qmap(args: argparse.Namespace) -> int:
         )
         if args.overwrite and not load["inputs_complete"]:
             return _fail(
-                "the raw input uses virtual datasets whose source files cannot all "
-                "be determined; write to a new file instead of using --overwrite"
+                f"{args.raw}: its source files cannot all be determined (virtual "
+                "datasets or unresolved links); write to a new file instead of "
+                "using --overwrite"
             )
         metadata: dict[str, Any] = {
             **load["metadata"],
@@ -132,8 +133,9 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             )
         if args.overwrite and not kernel.mask_inputs_complete:
             return _fail(
-                "the mask uses virtual datasets whose source files cannot all "
-                "be determined; write to a new file instead of using --overwrite"
+                f"{args.mask}: its source files cannot all be determined (virtual "
+                "datasets or unresolved links); write to a new file instead of "
+                "using --overwrite"
             )
         try:
             kernel.compute_partition(
@@ -143,7 +145,7 @@ def run_build_qmap(args: argparse.Namespace) -> int:
                 dp_num=args.dp_num,
                 sp_num=args.sp_num,
             )
-        except PartitionValidationError as exc:
+        except ValueError as exc:  # PartitionValidationError, or a bad bin count
             return _fail(f"{args.raw}: {exc}")
         try:
             kernel.save_partition(

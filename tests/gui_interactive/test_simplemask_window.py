@@ -1464,7 +1464,7 @@ def test_virtual_mask_never_has_an_existing_partition_file_replaced(
     no_question(monkeypatch)
     partition_window.btn_save_partition.click()
     assert existing.read_bytes() == b"original"
-    assert "virtual datasets" in partition_window.status_bar.currentMessage()
+    assert "cannot all be determined" in partition_window.status_bar.currentMessage()
     chooser(monkeypatch, tmp_path / "new.h5")
     partition_window.btn_save_partition.click()
     assert (tmp_path / "new.h5").exists()
@@ -1557,7 +1557,7 @@ def test_virtual_raw_open_never_replaces_an_existing_file(qtbot, tmp_path, monke
     no_question(monkeypatch)
     statuses = _save_both(window, monkeypatch, existing, QMessageBox.StandardButton.Yes)
     assert existing.read_bytes() == b"original"
-    assert all("virtual datasets" in text for text in statuses)
+    assert all("cannot all be determined" in text for text in statuses)
 
 
 def test_virtual_raw_open_still_saves_to_a_new_name(qtbot, tmp_path, monkeypatch):

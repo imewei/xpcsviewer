@@ -577,9 +577,9 @@ class SimpleMaskWindow(QMainWindow):
             path,
             RuntimeError(
                 f"The {' and the '.join(unlisted)} "
-                f"{'uses' if len(unlisted) == 1 else 'use'} virtual datasets whose "
-                "source files cannot all be determined; choose a new file name "
-                "instead of replacing an existing file."
+                f"{'has' if len(unlisted) == 1 else 'have'} source files that "
+                "cannot all be determined (virtual datasets or unresolved links); "
+                "choose a new file name instead of replacing an existing file."
             ),
         )
         return True
