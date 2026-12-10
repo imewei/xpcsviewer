@@ -145,6 +145,9 @@ class SimpleMaskKernel:
         self._geometry_pending = False
         self.metadata: dict[str, Any] = {}
         self._geometry_source: dict[str, GeometrySource] = {}
+        # Files the loaded masks were read from; a partition save must not replace them.
+        self.mask_inputs: tuple[str, ...] = ()
+        self.mask_inputs_complete = True
 
         self.hdl = pg_hdl
         self.infobar = infobar
@@ -180,6 +183,7 @@ class SimpleMaskKernel:
         self.qmap = self.qmap_unit = None
         self.metadata = {}
         self._geometry_source = {}
+        self.mask_inputs, self.mask_inputs_complete = (), True
 
     def read_data(
         self,
@@ -421,7 +425,15 @@ class SimpleMaskKernel:
             return False
 
         # MaskAssemble.evaluate returns a description, not a success flag.
-        if not self.mask_kernel.workers["mask_file"].evaluate(fname=fname, key=key):
+        worker = self.mask_kernel.workers["mask_file"]
+        loaded = worker.evaluate(fname=fname, key=key)
+        # Even a refused file was read, and nothing may replace it while its
+        # content could have shaped the partition.
+        self.mask_inputs = tuple(
+            dict.fromkeys([*self.mask_inputs, *worker.input_files])
+        )
+        self.mask_inputs_complete = self.mask_inputs_complete and worker.inputs_complete
+        if not loaded:
             return False
         self.mask_apply("mask_file")
         return True
@@ -554,6 +566,7 @@ class SimpleMaskKernel:
         inputs = (
             *input_paths,
             *([source] if isinstance(source, str) and source else []),
+            *self.mask_inputs,
         )
         self._claim_output(save_fname, "partition", inputs)
         write_partition_file(

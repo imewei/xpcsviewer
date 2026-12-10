@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Callable
+import posixpath
+from collections.abc import Callable, Iterable
 from typing import cast
 
 import h5py
@@ -92,17 +93,21 @@ def resolve_frame_range(
 _VDS_DEPTH_CAP = 8
 
 
-def _vds_candidates(name: str, home: str) -> list[str]:
-    """Every file HDF5 may open for the virtual source ``name`` of a dataset in ``home``.
+def _vds_candidates(
+    name: str, home: str, prefix_var: str = "HDF5_VDS_PREFIX"
+) -> list[str]:
+    """Every file HDF5 may open for the file ``name`` named by an object in ``home``.
 
-    A superset of HDF5's lookup (``HDF5_VDS_PREFIX``, the name as given, the
+    A superset of HDF5's lookup (the prefix environment variable ``prefix_var``:
+    ``HDF5_VDS_PREFIX`` for virtual sources, ``HDF5_EXTFILE_PREFIX`` for external
+    storage, ``HDF5_EXT_PREFIX`` for external links; the name as given, the
     holding file's directory, and the name's basename there, for a relocated
     source); a candidate that does not exist is harmless to a destination guard.
     Spelled without collapsing ``..``.
     """
     origin = os.path.dirname(home)
     found: list[str] = []
-    env = os.environ.get("HDF5_VDS_PREFIX", "")
+    env = os.environ.get(prefix_var, "")
     for prefix in dict.fromkeys([env, *env.split(os.pathsep)]):
         if prefix:
             prefix = prefix.replace("${ORIGIN}", origin)
@@ -120,6 +125,13 @@ def _collect_files(
 ) -> None:
     home = dataset.file.filename
     out.append(home)
+    # HDF5 external storage: raw bytes in other files, found like virtual sources.
+    for name, *_ in dataset.external or ():
+        out += [
+            c
+            for c in _vds_candidates(os.fsdecode(name), home, "HDF5_EXTFILE_PREFIX")
+            if os.path.isfile(c)
+        ]
     if not dataset.is_virtual:
         return
     if depth >= _VDS_DEPTH_CAP:
@@ -160,6 +172,79 @@ def dataset_files(dataset: h5py.Dataset) -> tuple[str, ...]:
         logger.warning("could not list the sources of %s", dataset.name, exc_info=True)
         out.append(dataset.file.filename)
     return tuple(dict.fromkeys(out))
+
+
+def link_files(f: h5py.File, path: str, depth: int = 0) -> tuple[list[str], bool]:
+    """Files HDF5 opens to reach ``path`` through external links, and whether all were found.
+
+    Walks the links on the way (soft links stay in their file, an external link
+    continues in the file it names, looked up like :func:`_vds_candidates`).
+    The files are the intermediate and final targets, not ``f`` itself. The
+    flag is False when a hop could not be followed (too deep, unreadable file).
+    """
+    out: list[str] = []
+    if depth >= _VDS_DEPTH_CAP:
+        logger.warning("link nesting deeper than %d: not followed", depth)
+        return out, False
+    parts = [p for p in path.split("/") if p]
+    walked = ""
+    for i, part in enumerate(parts):
+        walked += "/" + part
+        link = f.get(walked, getlink=True)
+        rest = "/".join(parts[i + 1 :])
+        if isinstance(link, h5py.SoftLink):
+            base = link.path
+            if not base.startswith("/"):
+                base = posixpath.join(posixpath.dirname(walked), base)
+            files, complete = link_files(f, posixpath.join(base, rest), depth + 1)
+            return files, complete
+        if isinstance(link, h5py.ExternalLink):
+            complete = True
+            target = posixpath.join(link.path, rest)
+            for candidate in _vds_candidates(
+                link.filename, f.filename, "HDF5_EXT_PREFIX"
+            ):
+                if not os.path.isfile(candidate):
+                    continue
+                out.append(candidate)
+                try:
+                    with h5py.File(candidate, "r") as other:
+                        files, ok = link_files(other, target, depth + 1)
+                except Exception:
+                    logger.warning("could not inspect %s", candidate, exc_info=True)
+                    complete = False
+                else:
+                    out += files
+                    complete = complete and ok
+            return out, complete
+    return out, True
+
+
+def hdf5_inputs(f: h5py.File, path: str) -> tuple[list[str], bool]:
+    """Every file read when ``f[path]`` is read, and whether the list is complete.
+
+    ``f`` itself is not listed unless the object lives in it. A virtual dataset
+    makes the list incomplete (its sources are best effort).
+    """
+    files, complete = link_files(f, path)
+    obj = f[path]
+    if isinstance(obj, h5py.Dataset):
+        files += dataset_files(obj)
+        complete = complete and not obj.is_virtual
+    else:
+        files.append(obj.file.filename)
+    return files, complete
+
+
+def with_real_paths(paths: Iterable[str]) -> tuple[str, ...]:
+    """``paths`` made absolute as spelled, then the real path of each existing file.
+
+    A guard resolves symlinks as the reader did, and a link retargeted later
+    must not unprotect what was read.
+    """
+    spelled = [p if os.path.isabs(p) else os.path.join(os.getcwd(), p) for p in paths]
+    real = [os.path.realpath(p) for p in spelled if os.path.exists(p)]
+    return tuple(dict.fromkeys([*spelled, *real]))
 
 
 def average_frames_parallel(

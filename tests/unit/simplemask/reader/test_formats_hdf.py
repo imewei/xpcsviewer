@@ -1,5 +1,7 @@
 """Unit tests for reader/formats/hdf.py and format dispatch."""
 
+from pathlib import Path
+
 import h5py
 import numpy as np
 import pytest
@@ -244,3 +246,18 @@ def test_hdf_single_image_rejects_out_of_range_frames(tmp_path, begin_idx, num_f
         f.create_dataset("/entry/data/data", shape=(2, 2))
     with pytest.raises(ValueError, match="single 2-D image"):
         HdfDataset(fname).get_scattering(num_frames=num_frames, begin_idx=begin_idx)
+
+
+def test_external_storage_and_link_targets_are_backing_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # HDF5 looks up a relative storage name here
+    (tmp_path / "frames.bin").write_bytes(b"\0" * 16)
+    with h5py.File(tmp_path / "store.h5", "w") as f:
+        f.create_dataset("image", (2, 2), "f4", external=[("frames.bin", 0, 16)])
+    with h5py.File(tmp_path / "raw.h5", "w") as f:
+        f["/entry/data/data"] = h5py.ExternalLink("store.h5", "/image")
+    loader = HdfDataset(str(tmp_path / "raw.h5"))
+    loader.get_scattering()
+    assert {tmp_path / "store.h5", tmp_path / "frames.bin"} <= set(
+        map(Path, loader.backing_files)
+    )
+    assert loader.inputs_complete

@@ -18,6 +18,7 @@ from tests.unit.simplemask.conftest import (
 from xpcsviewer.cli.build_qmap import add_build_qmap_parser, run_build_qmap
 from xpcsviewer.simplemask.partition_file import read_partition_file
 from xpcsviewer.simplemask.reader import SUPPORTED_BEAMLINES
+from xpcsviewer.simplemask.reader.beamlines.aps_8idi import METADATA_KEYMAPS
 
 BINS = [
     "--bcx",
@@ -451,6 +452,63 @@ def test_nested_vds_source_is_protected(tmp_path):
     _assert_source_is_protected(
         tmp_path, _vds_scan(tmp_path / "vds.h5", "mid.h5"), leaf
     )
+
+
+def test_external_storage_file_is_protected(tmp_path):
+    external = tmp_path / "frames.bin"
+    scan = Path(_write_raw_scan(tmp_path / "external.h5", np.zeros((8, 8))))
+    with h5py.File(scan, "r+") as f:
+        del f["/entry/data/data"]
+        data = f["/entry/data"].create_dataset(
+            "data",
+            (8, 8),
+            np.float32,
+            external=[(str(external), 0, h5py.h5f.UNLIMITED)],
+        )
+        data[...] = np.full((8, 8), 10.0)
+    _assert_source_is_protected(tmp_path, scan, external)
+
+
+def test_linked_metadata_target_is_protected(tmp_path):
+    calibration = tmp_path / "calibration.h5"
+    with h5py.File(calibration, "w") as f:
+        f["energy"] = 10.0
+    scan = Path(_write_raw_scan(tmp_path / "scan.h5", np.full((8, 8), 10.0)))
+    with h5py.File(scan, "r+") as f:
+        del f[METADATA_KEYMAPS["energy"]]
+        f[METADATA_KEYMAPS["energy"]] = h5py.ExternalLink("calibration.h5", "/energy")
+    _assert_source_is_protected(tmp_path, scan, calibration)
+
+
+def _mask_file(path, key="mask"):
+    with h5py.File(path, "w") as f:
+        f[key] = np.ones((8, 8), np.uint8)
+    return path
+
+
+def test_linked_mask_data_is_protected(tmp_path, raw):
+    backing = _mask_file(tmp_path / "mask_data.h5")
+    with h5py.File(tmp_path / "mask.h5", "w") as f:
+        f["mask"] = h5py.ExternalLink("mask_data.h5", "/mask")
+    mask = ["--mask", str(tmp_path / "mask.h5")]
+    assert run([str(raw), "-o", str(tmp_path / "ok.h5"), *mask, *BINS]) == 0
+    before = backing.read_bytes()
+    assert run([str(raw), "-o", str(backing), "--overwrite", *mask, *BINS]) == 1
+    assert backing.read_bytes() == before
+
+
+def test_virtual_mask_refuses_overwrite_but_not_a_new_file(tmp_path, raw):
+    _mask_file(tmp_path / "pieces.h5", key="image")
+    with h5py.File(tmp_path / "mask.h5", "w") as f:
+        layout = h5py.VirtualLayout(shape=(8, 8), dtype="u1")
+        layout[...] = h5py.VirtualSource("pieces.h5", "/image", shape=(8, 8))
+        f.create_virtual_dataset("/mask", layout)
+    mask = ["--mask", str(tmp_path / "mask.h5")]
+    existing = tmp_path / "existing.h5"
+    existing.write_bytes(b"keep")
+    assert run([str(raw), "-o", str(existing), "--overwrite", *mask, *BINS]) == 1
+    assert existing.read_bytes() == b"keep"
+    assert run([str(raw), "-o", str(tmp_path / "new.h5"), *mask, *BINS]) == 0
 
 
 def _vds_shape_prefix_relocated(tmp_path, monkeypatch):

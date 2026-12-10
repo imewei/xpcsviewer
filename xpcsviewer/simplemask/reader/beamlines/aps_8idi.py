@@ -32,7 +32,10 @@ OPTIONAL_FIELDS: list[str] = ["swing_angle_horizontal", "swing_angle_vertical"]
 
 
 def get_nexus_metadata(
-    fname: str, metadata_fname: str | None = None, inspected: list[str] | None = None
+    fname: str,
+    metadata_fname: str | None = None,
+    inspected: list[str] | None = None,
+    unverified: list[str] | None = None,
 ) -> dict[str, Any]:
     """Read 8-ID-I NeXus metadata and derive the beam center.
 
@@ -40,6 +43,7 @@ def get_nexus_metadata(
         fname: Path to the NeXus HDF5 file.
         metadata_fname: Optional path to an external metadata file.
         inspected: Receives every metadata file opened, before it is parsed.
+        unverified: Receives the fields whose source files cannot all be listed.
 
     Returns:
         Dictionary with derived metadata including energy, detector_distance,
@@ -55,6 +59,7 @@ def get_nexus_metadata(
         OPTIONAL_FIELDS,
         metadata_fname=metadata_fname,
         inspected=inspected,
+        unverified=unverified,
     )
 
     for key in OPTIONAL_FIELDS:
@@ -124,8 +129,8 @@ class APS8IDIReader(FileReader):
 
     @property
     def inputs_complete(self) -> bool:
-        """False when the data is a virtual dataset (its sources are best effort)."""
-        return self.loader.inputs_complete
+        """False when the data or metadata come from virtual datasets (best effort)."""
+        return self.loader.inputs_complete and super().inputs_complete
 
     @property
     def averaged_frames(self) -> tuple[int, int, int] | None:
@@ -168,5 +173,8 @@ class APS8IDIReader(FileReader):
             dead code. Let failures propagate.
         """
         return get_nexus_metadata(
-            self.fname, metadata_fname=metadata_fname, inspected=self._metadata_inputs
+            self.fname,
+            metadata_fname=metadata_fname,
+            inspected=self._metadata_inputs,
+            unverified=self._metadata_unverified,
         )

@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import abc
 import logging
-import os
 from typing import Any
 
 import numpy as np
+
+from .io_utils import with_real_paths
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,8 @@ class FileReader(abc.ABC):
         self.scat: np.ndarray | None = None
         # Metadata files inspected (beyond ``fname``), even those that failed.
         self._metadata_inputs: list[str] = []
+        # Metadata fields whose source files cannot all be listed (virtual).
+        self._metadata_unverified: list[str] = []
 
     @property
     def frame_count(self) -> int | None:
@@ -100,7 +103,7 @@ class FileReader(abc.ABC):
     @property
     def inputs_complete(self) -> bool:
         """Whether :attr:`input_paths` lists every file read (False: virtual datasets)."""
-        return True
+        return not self._metadata_unverified
 
     @property
     def input_paths(self) -> tuple[str, ...]:
@@ -117,11 +120,7 @@ class FileReader(abc.ABC):
             *self._metadata_inputs,
             *([meta_fname] if isinstance(meta_fname, str) else []),
         ]
-        paths = [p if os.path.isabs(p) else os.path.join(os.getcwd(), p) for p in found]
-        # Also the real files behind the spellings now: a link retargeted later
-        # must not unprotect what was read.
-        real = [os.path.realpath(p) for p in paths if os.path.exists(p)]
-        return tuple(dict.fromkeys([*paths, *real]))
+        return with_real_paths(found)
 
     def prepare_data(
         self, *args: Any, metadata_fname: str | None = None, **kwargs: Any

@@ -208,3 +208,20 @@ class TestSwingAngles:
         _add_swing(fname, horizontal, vertical)
         with pytest.raises(ValueError, match=field):
             self._kernel_metadata(fname)
+
+
+def test_a_virtual_metadata_field_makes_the_reader_inputs_incomplete(tmp_path):
+    fname = str(tmp_path / "scan.h5")
+    _write_8idi_file(fname)
+    with h5py.File(tmp_path / "pieces.h5", "w") as f:
+        f["energy"] = np.array([11.0])
+    path = "/entry/instrument/incident_beam/incident_energy"
+    with h5py.File(fname, "r+") as f:
+        del f[path]
+        layout = h5py.VirtualLayout(shape=(1,), dtype="f8")
+        layout[...] = h5py.VirtualSource("pieces.h5", "/energy", shape=(1,))
+        f.create_virtual_dataset(path, layout)
+    reader = get_reader("APS_8IDI", fname)
+    reader.prepare_data(num_frames=0, num_processes=1)
+    assert not reader.inputs_complete
+    assert str(tmp_path / "pieces.h5") in reader.input_paths

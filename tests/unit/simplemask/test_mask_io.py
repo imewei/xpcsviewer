@@ -4,6 +4,7 @@ Tests mask persistence to HDF5 files, dimension validation,
 and round-trip accuracy.
 """
 
+import os
 import tempfile
 from pathlib import Path
 
@@ -11,7 +12,9 @@ import h5py
 import numpy as np
 import pytest
 
+from tests.unit.simplemask.conftest import FULL
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
+from xpcsviewer.utils.export_guard import ExportCollisionError
 
 
 class TestMaskSave:
@@ -331,3 +334,57 @@ class TestMaskDimensionValidation:
                 assert stored_shape == (256, 512)
         finally:
             Path(save_path).unlink(missing_ok=True)
+
+
+class TestMaskInputs:
+    """``load_mask`` remembers every file the mask was read from."""
+
+    @pytest.fixture
+    def loaded_kernel(self, kernel):
+        return kernel
+
+    def test_linked_mask_data_and_aliases_are_remembered(self, loaded_kernel, tmp_path):
+        with h5py.File(tmp_path / "data.h5", "w") as f:
+            f["mask"] = np.ones((8, 8), np.uint8)
+        with h5py.File(tmp_path / "mask.h5", "w") as f:
+            f["mask"] = h5py.ExternalLink("data.h5", "/mask")
+        assert loaded_kernel.load_mask(str(tmp_path / "mask.h5"))
+        real = {os.path.realpath(p) for p in loaded_kernel.mask_inputs}
+        assert {
+            os.path.realpath(tmp_path / "mask.h5"),
+            os.path.realpath(tmp_path / "data.h5"),
+        } <= real
+        assert loaded_kernel.mask_inputs_complete
+
+    def test_a_refused_mask_file_is_still_remembered(self, loaded_kernel, tmp_path):
+        with h5py.File(tmp_path / "wrong.h5", "w") as f:
+            f["mask"] = np.ones((3, 3), np.uint8)
+        assert not loaded_kernel.load_mask(str(tmp_path / "wrong.h5"))
+        assert str(tmp_path / "wrong.h5") in loaded_kernel.mask_inputs
+
+    def test_a_virtual_mask_is_incomplete_until_new_data_is_read(
+        self, loaded_kernel, tmp_path
+    ):
+        with h5py.File(tmp_path / "pieces.h5", "w") as f:
+            f["image"] = np.ones((8, 8), np.uint8)
+        with h5py.File(tmp_path / "mask.h5", "w") as f:
+            layout = h5py.VirtualLayout(shape=(8, 8), dtype="u1")
+            layout[...] = h5py.VirtualSource("pieces.h5", "/image", shape=(8, 8))
+            f.create_virtual_dataset("/mask", layout)
+        assert loaded_kernel.load_mask(str(tmp_path / "mask.h5"))
+        assert not loaded_kernel.mask_inputs_complete
+        loaded_kernel.read_data(np.ones((8, 8)), dict(FULL))
+        assert loaded_kernel.mask_inputs == () and loaded_kernel.mask_inputs_complete
+
+    def test_save_partition_refuses_a_loaded_mask_file_but_save_mask_may_reuse_it(
+        self, loaded_kernel, tmp_path
+    ):
+        with h5py.File(tmp_path / "mask.h5", "w") as f:
+            f["mask"] = np.ones((8, 8), np.uint8)
+        assert loaded_kernel.load_mask(str(tmp_path / "mask.h5"))
+        loaded_kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+        before = (tmp_path / "mask.h5").read_bytes()
+        with pytest.raises(ExportCollisionError):
+            loaded_kernel.save_partition(str(tmp_path / "mask.h5"), replace=True)
+        assert (tmp_path / "mask.h5").read_bytes() == before
+        loaded_kernel.save_mask(str(tmp_path / "mask.h5"))  # load, edit, save back

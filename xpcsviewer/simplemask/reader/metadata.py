@@ -9,6 +9,8 @@ import os
 import h5py
 import numpy as np
 
+from .io_utils import hdf5_inputs
+
 logger = logging.getLogger(__name__)
 
 
@@ -41,12 +43,19 @@ def has_nexus_fields(
 
 
 def read_keymap(
-    fname: str, keymap: dict[str, str], optional_fields: list[str] | None = None
+    fname: str,
+    keymap: dict[str, str],
+    optional_fields: list[str] | None = None,
+    inspected: list[str] | None = None,
+    unverified: list[str] | None = None,
 ) -> dict[str, object | None]:
     """Read metadata values from an HDF5 file using a key -> path mapping.
 
     Optional fields that are missing are returned as ``None``. Required
-    fields that are missing raise ``KeyError``.
+    fields that are missing raise ``KeyError``. Every file a field is read
+    from (external links, external storage, virtual sources) is appended to
+    ``inspected`` before its value is read; a field whose files cannot all be
+    listed is appended to ``unverified``.
     """
     optional_set: set[str] = set(optional_fields or ())
     metadata: dict[str, object | None] = {}
@@ -57,6 +66,11 @@ def read_keymap(
                     metadata[key] = None
                     continue
                 raise KeyError(f"required field {hdf_path!r} missing in {fname}")
+            if inspected is not None:
+                files, complete = hdf5_inputs(f, hdf_path)
+                inspected.extend(files)
+                if not complete and unverified is not None:
+                    unverified.append(hdf_path)
             metadata[key] = _normalize(f[hdf_path][()])
     return metadata
 
@@ -86,13 +100,16 @@ def read_nexus_metadata(
     optional_fields: list[str] | None = None,
     metadata_fname: str | None = None,
     inspected: list[str] | None = None,
+    unverified: list[str] | None = None,
 ) -> tuple[dict[str, object | None], str]:
     """Locate and read NeXus metadata for ``fname``.
 
     Discovery order: an explicit valid ``metadata_fname`` override, then
     ``fname`` itself, then a sibling ``*_metadata.hdf`` file. Every file other
     than ``fname`` is appended to ``inspected`` (when given) as soon as it is
-    selected, before it is opened, whether or not it turns out to be usable.
+    selected, before it is opened, whether or not it turns out to be usable,
+    as is every file a read field is linked to; fields whose files cannot all
+    be listed go to ``unverified``.
 
     Returns:
         tuple: ``(metadata_dict, meta_fname)``.
@@ -120,6 +137,8 @@ def read_nexus_metadata(
             raise FileNotFoundError(f"No valid metadata found in {meta_fname}")
 
     logger.info("using metadata file: %s", meta_fname)
-    metadata = read_keymap(meta_fname, keymap, optional_fields)
+    metadata = read_keymap(
+        meta_fname, keymap, optional_fields, inspected=inspected, unverified=unverified
+    )
     metadata["meta_fname"] = meta_fname
     return metadata, meta_fname

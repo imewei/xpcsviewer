@@ -125,6 +125,11 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             return _fail(
                 f"could not load a mask of the detector shape from {args.mask}"
             )
+        if args.overwrite and not kernel.mask_inputs_complete:
+            return _fail(
+                "the mask uses virtual datasets whose source files cannot all "
+                "be determined; write to a new file instead of using --overwrite"
+            )
         kernel.compute_partition(
             mode="q-phi",
             dq_num=args.dq_num,

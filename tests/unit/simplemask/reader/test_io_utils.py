@@ -10,8 +10,12 @@ import pytest
 from xpcsviewer.simplemask.reader import io_utils
 from xpcsviewer.simplemask.reader.io_utils import (
     average_frames_parallel,
+    dataset_files,
     decode_counts,
+    hdf5_inputs,
+    link_files,
     resolve_frame_range,
+    with_real_paths,
 )
 
 
@@ -236,3 +240,117 @@ def test_a_failing_chunk_raises_in_the_caller_and_its_workers_exit(
     assert all(pid_file.exists() for pid_file in pid_files)
     for pid_file in pid_files:
         assert process_ended(int(pid_file.read_text()))
+
+
+def _same(paths, *expected):
+    return {os.path.realpath(p) for p in paths} == {
+        os.path.realpath(e) for e in expected
+    }
+
+
+def test_external_storage_files_are_listed(tmp_path, monkeypatch):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "raw.bin").write_bytes(b"")
+    (tmp_path / "abs.bin").write_bytes(b"")
+    with h5py.File(tmp_path / "sub" / "scan.h5", "w") as f:
+        f.create_dataset(
+            "d",
+            (4,),
+            "f4",
+            external=[("raw.bin", 0, 16), (str(tmp_path / "abs.bin"), 0, 16)],
+        )
+    with h5py.File(tmp_path / "sub" / "scan.h5", "r") as f:
+        files = dataset_files(f["d"])
+    # beside the HDF5 file (a relocated name) and as given
+    assert _same(
+        files,
+        tmp_path / "sub" / "scan.h5",
+        tmp_path / "sub" / "raw.bin",
+        tmp_path / "abs.bin",
+    )
+
+
+def test_external_storage_prefix_variable_is_searched(tmp_path, monkeypatch):
+    prefix = tmp_path / "prefix"
+    prefix.mkdir()
+    (prefix / "raw.bin").write_bytes(b"")
+    with h5py.File(tmp_path / "scan.h5", "w") as f:
+        f.create_dataset("d", (4,), "f4", external=[("raw.bin", 0, 16)])
+    monkeypatch.setenv("HDF5_EXTFILE_PREFIX", str(prefix))
+    with h5py.File(tmp_path / "scan.h5", "r") as f:
+        assert prefix / "raw.bin" in map(Path, dataset_files(f["d"]))
+
+
+def _link_chain(tmp_path):
+    """a.h5 /x -> b.h5 /y (soft link to /z) -> c.h5 /w -> d.h5 data."""
+    with h5py.File(tmp_path / "d.h5", "w") as f:
+        f["data"] = np.arange(4)
+    with h5py.File(tmp_path / "c.h5", "w") as f:
+        f["w"] = h5py.ExternalLink("d.h5", "/data")
+    with h5py.File(tmp_path / "b.h5", "w") as f:
+        f["z"] = h5py.ExternalLink("c.h5", "/w")
+        f["y"] = h5py.SoftLink("/z")
+    with h5py.File(tmp_path / "a.h5", "w") as f:
+        f["g/x"] = h5py.ExternalLink("b.h5", "/y")
+
+
+def test_every_hop_of_an_external_link_chain_is_listed(tmp_path):
+    _link_chain(tmp_path)
+    with h5py.File(tmp_path / "a.h5", "r") as f:
+        files, complete = link_files(f, "/g/x")
+        every, every_complete = hdf5_inputs(f, "/g/x")
+        assert f["/g/x"][()].tolist() == [0, 1, 2, 3]
+    assert complete and every_complete
+    assert _same(files, tmp_path / "b.h5", tmp_path / "c.h5", tmp_path / "d.h5")
+    assert _same(every, tmp_path / "b.h5", tmp_path / "c.h5", tmp_path / "d.h5")
+
+
+def test_a_link_into_a_group_lists_the_group_file(tmp_path):
+    with h5py.File(tmp_path / "t.h5", "w") as f:
+        f["grp/value"] = 3.0
+    with h5py.File(tmp_path / "a.h5", "w") as f:
+        f["grp"] = h5py.ExternalLink("t.h5", "/grp")
+    with h5py.File(tmp_path / "a.h5", "r") as f:
+        assert _same(link_files(f, "/grp/value")[0], tmp_path / "t.h5")
+        assert _same(hdf5_inputs(f, "/grp/value")[0], tmp_path / "t.h5")
+
+
+def test_plain_path_has_no_link_files(tmp_path):
+    with h5py.File(tmp_path / "a.h5", "w") as f:
+        f["x/y"] = 1
+        assert link_files(f, "/x/y") == ([], True)
+        assert link_files(f, "/missing/y") == ([], True)
+
+
+def test_an_unreadable_link_target_makes_the_list_incomplete(tmp_path):
+    (tmp_path / "t.h5").write_bytes(b"not hdf5")
+    with h5py.File(tmp_path / "a.h5", "w") as f:
+        f["x"] = h5py.ExternalLink("t.h5", "/x")
+        files, complete = link_files(f, "/x")
+    assert not complete and _same(files, tmp_path / "t.h5")
+
+
+def test_a_virtual_dataset_makes_hdf5_inputs_incomplete(tmp_path):
+    with h5py.File(tmp_path / "pieces.h5", "w") as f:
+        f["image"] = np.ones((2, 2))
+    with h5py.File(tmp_path / "a.h5", "w") as f:
+        layout = h5py.VirtualLayout(shape=(2, 2), dtype="f8")
+        layout[...] = h5py.VirtualSource("pieces.h5", "/image", shape=(2, 2))
+        f.create_virtual_dataset("/v", layout)
+    with h5py.File(tmp_path / "a.h5", "r") as f:
+        files, complete = hdf5_inputs(f, "/v")
+    assert not complete and _same(files, tmp_path / "a.h5", tmp_path / "pieces.h5")
+
+
+def test_with_real_paths_keeps_the_spelling_and_adds_the_real_file(tmp_path):
+    (tmp_path / "real.h5").write_bytes(b"")
+    try:
+        os.symlink(tmp_path / "real.h5", tmp_path / "alias.h5")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    out = with_real_paths([str(tmp_path / "alias.h5"), "relative.h5"])
+    assert out == (
+        str(tmp_path / "alias.h5"),
+        os.path.join(os.getcwd(), "relative.h5"),
+        os.path.realpath(tmp_path / "real.h5"),
+    )
