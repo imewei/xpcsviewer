@@ -467,11 +467,7 @@ class SimpleMaskKernel:
                 "assumed geometry: " + ", ".join(sorted(assumed))
             )
 
-        from xpcsviewer import __version__ as package_version
-
         attrs: dict[str, Any] = {
-            "version": package_version,
-            "mask_source": "applied",
             "partition_options": _options_json(self._partition_options),
             "geometry_source": json.dumps(self.geometry_source(), sort_keys=True),
         }

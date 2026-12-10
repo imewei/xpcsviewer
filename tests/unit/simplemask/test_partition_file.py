@@ -1299,3 +1299,67 @@ def test_a_list_of_two_names_is_a_valid_axis_container(partitioned, tmp_path):
         tmp_path / "p.h5",
     )
     assert read_partition_file(tmp_path / "p.h5").map_names == record.map_names
+
+
+def _minimal_record(partitioned):
+    """The record a caller must give: no optional extras, only required provenance."""
+    record = partitioned.build_partition_record()
+    required = {k: record.attrs[k] for k in ("partition_options", "geometry_source")}
+    return dataclasses.replace(record, attrs=required)
+
+
+def test_the_writer_sets_its_own_constants(partitioned, tmp_path):
+    import xpcsviewer
+
+    record = _minimal_record(partitioned)
+    record = dataclasses.replace(
+        record, attrs={**record.attrs, "mask_source": "somewhere else"}
+    )  # writer-owned: always replaced
+    write_partition_file(record, tmp_path / "p.h5")
+    with h5py.File(tmp_path / "p.h5", "r") as f:
+        attrs = f["/qmap"].attrs
+        assert attrs["mask_source"] == "applied"
+        assert attrs["version"] == xpcsviewer.__version__
+        assert attrs["layout_version"] == 1
+        assert attrs["xpcsviewer_artifact"] == "partition"
+        assert {"content_sha256", "partition_options", "geometry_source"} <= set(attrs)
+        assert {"stype", "swing_angle_horizontal", "swing_angle_vertical"} <= set(attrs)
+
+
+@pytest.mark.parametrize("missing", ["partition_options", "geometry_source"])
+def test_the_writer_refuses_missing_provenance_attrs(partitioned, tmp_path, missing):
+    record = _minimal_record(partitioned)
+    attrs = {k: v for k, v in record.attrs.items() if k != missing}
+    with pytest.raises(PartitionValidationError, match=missing):
+        write_partition_file(
+            dataclasses.replace(record, attrs=attrs), tmp_path / "p.h5"
+        )
+    assert not list(tmp_path.iterdir())
+
+
+def test_the_writer_refuses_a_record_with_no_attrs(partitioned, tmp_path):
+    record = dataclasses.replace(partitioned.build_partition_record(), attrs={})
+    with pytest.raises(PartitionValidationError, match="partition_options"):
+        write_partition_file(record, tmp_path / "p.h5")
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "missing", ["stype", "swing_angle_horizontal", "swing_angle_vertical"]
+)
+def test_the_writer_refuses_missing_geometry_attrs(partitioned, tmp_path, missing):
+    record = partitioned.build_partition_record()
+    geometry = {k: v for k, v in record.geometry.items() if k != missing}
+    with pytest.raises(PartitionValidationError, match=missing):
+        write_partition_file(
+            dataclasses.replace(record, geometry=geometry), tmp_path / "p.h5"
+        )
+    assert not list(tmp_path.iterdir())
+
+
+def test_unreadable_options_are_still_read(partitioned, tmp_path):
+    path = tmp_path / "p.h5"
+    partitioned.save_partition(str(path))
+    with h5py.File(path, "r+") as f:
+        f["/qmap"].attrs["partition_options"] = "{not json"
+    assert read_partition_file(path).attrs["partition_options"] == "{not json"

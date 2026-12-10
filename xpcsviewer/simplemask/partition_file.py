@@ -46,6 +46,9 @@ _SCALAR_UNITS = {
 _GEOMETRY_ATTRS = ("stype", "swing_angle_horizontal", "swing_angle_vertical")
 # Group attributes that become record fields instead of ``PartitionFile.attrs``.
 _CONSUMED_ATTRS = frozenset((*_GEOMETRY_ATTRS, "source_frame_note"))
+# What a new file must carry besides the writer-owned constants.
+_REQUIRED_ATTRS = ("partition_options", "geometry_source")
+_REQUIRED_GEOMETRY = _GEOMETRY_ATTRS
 # geometry key -> dataset
 _GEOMETRY_KEYS = frozenset(
     (
@@ -390,9 +393,24 @@ def _write(record: PartitionFile, tmp: str) -> None:
         if record.scattering is not None:
             _put(q, "scattering", np.asarray(record.scattering, dtype=np.float32))
 
+        # Writer-owned constants: whatever the record carried is replaced.
+        from xpcsviewer import __version__ as package_version
+
+        q.attrs["version"] = package_version
+        q.attrs["mask_source"] = "applied"
         q.attrs["content_sha256"] = partition_digest(record)
         q.attrs["layout_version"] = LAYOUT_VERSION
         q.attrs["xpcsviewer_artifact"] = "partition"
+
+
+def _require_provenance(record: PartitionFile) -> None:
+    """A new file always carries the layout's provenance (reading stays lenient)."""
+    for key in _REQUIRED_ATTRS:
+        if not isinstance(record.attrs.get(key), str):
+            raise _fail(f"{key}: required group attribute (a JSON string) is missing")
+    for key in _REQUIRED_GEOMETRY:
+        if key not in record.geometry:
+            raise _fail(f"{key}: required geometry field is missing")
 
 
 def write_partition_file(
@@ -410,6 +428,7 @@ def write_partition_file(
         ExportCollisionError, FileExistsError, ValueError: see ``publish_file``.
     """
     validate_partition(record)
+    _require_provenance(record)
     if not isinstance(record.source_file, str) or (
         record.source_file and not os.path.isabs(record.source_file)
     ):
