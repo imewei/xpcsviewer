@@ -27,9 +27,15 @@ class HdfDataset(ScatteringDataset):
         with h5py.File(self.fname, "r") as f:
             if data_path not in f:
                 raise KeyError(f"dataset {data_path!r} not found in {fname}")
-            shape = f[data_path].shape
+            dataset = f[data_path]
+            shape = dataset.shape
+            # An external link (anywhere on the path) puts the data in another file.
+            if dataset.file.filename != f.filename:
+                self.backing_files = (dataset.file.filename,)
         self.ndim: int = len(shape)
         self.frame_count: int | None = None
+        # (begin, end, total) of the latest frame-stack average, from that read.
+        self.read_range: tuple[int, int, int] | None = None
         if self.ndim == 2:
             self.det_size = cast(tuple[int, int], tuple(shape))
         elif self.ndim == 3:
@@ -62,6 +68,11 @@ class HdfDataset(ScatteringDataset):
                 data = cast(np.ndarray, f[self.data_path][()])
             data = decode_counts(data)
             return data.astype(np.float32)
+        self.read_range = None
+
+        def record(begin: int, end: int, total: int) -> None:
+            self.read_range = (begin, end, total)
+
         return average_frames_parallel(
             self.fname,
             dataset_name=self.data_path,
@@ -70,6 +81,7 @@ class HdfDataset(ScatteringDataset):
             chunk_size=32,
             num_processes=num_processes,
             check_cancelled=check_cancelled,
+            on_range=record,
         )
 
     def get_frames_mean(

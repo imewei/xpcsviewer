@@ -2,24 +2,25 @@
 
 from __future__ import annotations
 
+import importlib
 import logging
 from typing import Any
+
+from xpcsviewer.constants.beamlines import READERS, SUPPORTED_BEAMLINES
 
 from .base_reader import FileReader
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_BEAMLINES: tuple[str, ...] = ("APS_8IDI",)
-
-__all__ = ["SUPPORTED_BEAMLINES", "FileReader", "get_reader"]
+__all__ = ["READERS", "SUPPORTED_BEAMLINES", "FileReader", "get_reader"]
 
 
 def get_reader(beamline: str, fname: str, **kwargs: Any) -> FileReader:
-    """Construct the reader for a beamline.
+    """Construct the reader registered for a beamline.
 
     Args:
-        beamline: Beamline identifier; one of :data:`SUPPORTED_BEAMLINES`
-            (``"APS_9IDD"`` and ``"NativeFiles"`` land in PR2/PR3).
+        beamline: A key of :data:`READERS` (``"APS_9IDD"`` and ``"NativeFiles"``
+            land in PR2/PR3).
         fname: Path to the data file.
         **kwargs: Additional arguments forwarded to the reader constructor
             (e.g., custom data_path for the format loader).
@@ -30,8 +31,9 @@ def get_reader(beamline: str, fname: str, **kwargs: Any) -> FileReader:
     Raises:
         ValueError: If the beamline is not supported.
     """
-    if beamline == "APS_8IDI":
-        from .beamlines.aps_8idi import APS8IDIReader
-
-        return APS8IDIReader(fname, **kwargs)
-    raise ValueError(f"unsupported beamline: {beamline}")
+    try:
+        module, name = READERS[beamline]
+    except KeyError:
+        raise ValueError(f"unsupported beamline: {beamline}") from None
+    reader: type[FileReader] = getattr(importlib.import_module(module), name)
+    return reader(fname, **kwargs)

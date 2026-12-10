@@ -766,6 +766,7 @@ class SimpleMaskWindow(QMainWindow):
             metadata = {
                 **result["metadata"],
                 "geometry_is_placeholder": result["metadata_is_placeholder"],
+                "source_file": result["source_path"],
             }
             if result["frame_range"] is not None:
                 begin, end = result["frame_range"]
@@ -1561,9 +1562,13 @@ class SimpleMaskWindow(QMainWindow):
                 )
                 return
             self.mask_exported.emit(mask)
-            self.mask_applied.emit(
-                mask, self.kernel.seed_mask, self.kernel.metadata.get("source_file")
+            # A raw file is no viewer target: the viewer treats None as "every target".
+            source = (
+                None
+                if self._raw_source_path
+                else self.kernel.metadata.get("source_file")
             )
+            self.mask_applied.emit(mask, self.kernel.seed_mask, source)
             logger.info("Mask exported to viewer")
             self.status_bar.showMessage("Mask exported to XPCS Viewer")
 

@@ -22,6 +22,7 @@ class _FakeReader:
 
     frame_count = 3
     frame_note = ""
+    averaged_frames = (0, 3, 3)
 
     def __init__(self, fname):
         self.fname = fname
@@ -350,3 +351,42 @@ def test_worker_adds_request_id(tmp_path):
 def test_worker_result_carries_frame_range(tmp_path):
     raw = _write_raw_scan(tmp_path / "s.h5", np.full((8, 8), 10.0))
     assert RawFileLoadWorker(raw, "APS_8IDI", "rid").do_work()["frame_range"] is None
+
+
+def test_frame_range_comes_from_the_read_that_made_the_average(tmp_path, monkeypatch):
+    from xpcsviewer.simplemask.raw_file_worker import load_raw_average
+    from xpcsviewer.simplemask.reader.beamlines.aps_8idi import APS8IDIReader
+
+    raw = _write_raw_scan(tmp_path / "s.h5", np.ones((4, 8, 8), np.uint16))
+    # The stack grew after the first inspection: the reader still reports 2 frames.
+    monkeypatch.setattr(APS8IDIReader, "frame_count", property(lambda self: 2))
+    load = load_raw_average(raw, "APS_8IDI", num_frames=0)
+    assert load["frame_range"] == (0, 4) and load["frame_count"] == 4
+
+
+def test_unverifiable_range_is_dropped_with_a_note(tmp_path, monkeypatch):
+    from xpcsviewer.simplemask.raw_file_worker import load_raw_average
+    from xpcsviewer.simplemask.reader.beamlines.aps_8idi import APS8IDIReader
+
+    raw = _write_raw_scan(tmp_path / "s.h5", np.ones((4, 8, 8), np.uint16))
+    monkeypatch.setattr(APS8IDIReader, "averaged_frames", property(lambda self: None))
+    load = load_raw_average(raw, "APS_8IDI", num_frames=0)
+    assert load["frame_range"] is None and load["frame_note"]
+
+
+def test_worker_reads_the_file_named_at_construction(tmp_path, monkeypatch):
+    for name, value in (("a", 10.0), ("b", 20.0)):
+        (tmp_path / name).mkdir()
+        _write_raw_scan(tmp_path / name / "raw.h5", np.full((8, 8), value))
+    monkeypatch.chdir(tmp_path / "a")
+    worker = RawFileLoadWorker("raw.h5", "APS_8IDI", "rid")
+    monkeypatch.chdir(tmp_path / "b")
+    result = worker.do_work()
+    assert result["scattering"][0, 0] == 10.0
+    assert result["source_path"] == str(tmp_path / "a" / "raw.h5")
+
+
+def test_read_error_names_the_original_filename(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(RawDataReadError, match="missing.h5"):
+        RawFileLoadWorker("missing.h5", "APS_8IDI", "rid").do_work()

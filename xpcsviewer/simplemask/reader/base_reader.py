@@ -74,6 +74,9 @@ class FileReader(abc.ABC):
         self.metadata_is_placeholder: bool = False
         self.shape: tuple[int, int] | None = None
         self.scat: np.ndarray | None = None
+        # Files beyond ``fname`` that were read (data) or inspected (metadata).
+        self._data_inputs: list[str] = []
+        self._metadata_inputs: list[str] = []
 
     @property
     def frame_count(self) -> int | None:
@@ -86,13 +89,26 @@ class FileReader(abc.ABC):
         return ""
 
     @property
+    def averaged_frames(self) -> tuple[int, int, int] | None:
+        """``(begin, end, total)`` of the read that made :attr:`scat`, if verified."""
+        return None
+
+    @property
     def input_paths(self) -> tuple[str, ...]:
-        """Absolute paths of every file read (valid after :meth:`prepare_data`)."""
-        paths = [os.path.abspath(self.fname)]
+        """Absolute paths of every file read or inspected (after :meth:`prepare_data`).
+
+        Spelled as opened (``..`` is not collapsed), so a path guard resolves
+        symlinks the way the reader did.
+        """
         meta_fname = (self.metadata or {}).get("meta_fname")
-        if isinstance(meta_fname, str) and os.path.abspath(meta_fname) not in paths:
-            paths.append(os.path.abspath(meta_fname))
-        return tuple(paths)
+        found = [
+            self.fname,
+            *self._data_inputs,
+            *self._metadata_inputs,
+            *([meta_fname] if isinstance(meta_fname, str) else []),
+        ]
+        paths = [p if os.path.isabs(p) else os.path.join(os.getcwd(), p) for p in found]
+        return tuple(dict.fromkeys(paths))
 
     def prepare_data(
         self, *args: Any, metadata_fname: str | None = None, **kwargs: Any

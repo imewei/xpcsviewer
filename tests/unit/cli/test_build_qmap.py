@@ -1,5 +1,8 @@
 import argparse
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import h5py
@@ -25,6 +28,9 @@ BINS = [
     "--sp-num",
     "1",
 ]
+
+
+GEOMETRY = ["--det-dist-mm", "4000", "--pix-dim-mm", "0.075", "--energy-kev", "10"]
 
 
 def run(argv):
@@ -247,3 +253,80 @@ def test_help_smoke():
         text=True,
     )
     assert r.returncode == 0, r.stderr
+
+
+def test_symlink_dotdot_alias_of_the_raw_file_is_protected(tmp_path):
+    (tmp_path / "a" / "sub").mkdir(parents=True)
+    raw = Path(_write_raw_scan(tmp_path / "a" / "raw.h5", np.full((8, 8), 10.0)))
+    (tmp_path / "alias").symlink_to(tmp_path / "a" / "sub")
+    via_alias = os.path.join(tmp_path, "alias", "..", "raw.h5")  # the OS opens a/raw.h5
+    before = raw.read_bytes()
+    # h5py.is_hdf5 rejects this spelling, so the geometry is a placeholder: confirm it.
+    argv = [via_alias, "-o", str(raw), "--overwrite", *GEOMETRY, *BINS]
+    assert run(argv) == 1
+    assert raw.read_bytes() == before
+
+
+def _link_to_detector(tmp_path):
+    detector = tmp_path / "detector.h5"
+    with h5py.File(detector, "w") as f:
+        f["image"] = np.full((8, 8), 10.0)
+    linking = Path(_write_raw_scan(tmp_path / "linking.h5", np.zeros((8, 8))))
+    with h5py.File(linking, "a") as f:
+        del f["/entry/data/data"]
+        f["/entry/data/data"] = h5py.ExternalLink("detector.h5", "/image")
+    return linking, detector
+
+
+def test_external_link_backing_file_is_protected(tmp_path):
+    linking, detector = _link_to_detector(tmp_path)
+    before = detector.read_bytes()
+    assert run([str(linking), "-o", str(detector), "--overwrite", *BINS]) == 1
+    assert detector.read_bytes() == before
+
+
+def test_unreadable_metadata_sidecar_is_still_protected(tmp_path):
+    bare = tmp_path / "scan.h5"
+    with h5py.File(bare, "w") as f:
+        f["/entry/data/data"] = np.full((8, 8), 10.0)
+    sidecar = tmp_path / "scan_metadata.hdf"
+    sidecar.write_bytes(b"not an hdf5 file")  # inspected, then the placeholder is used
+    assert run([str(bare), "-o", str(sidecar), "--overwrite", *GEOMETRY, *BINS]) == 1
+    assert sidecar.read_bytes() == b"not an hdf5 file"
+
+
+def test_raw_backed_save_records_the_source_file(tmp_path, raw):
+    assert run([str(raw), "-o", str(tmp_path / "q.h5"), *BINS]) == 0
+    assert read_partition_file(tmp_path / "q.h5").source_file == str(raw)
+
+
+def test_help_needs_neither_pyqtgraph_nor_the_loader():
+    code = (
+        "import sys, runpy\n"
+        "class Block:\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        "        if name.split('.')[0] == 'pyqtgraph':\n"
+        "            raise ImportError('blocked ' + name)\n"
+        "sys.meta_path.insert(0, Block())\n"
+        "sys.argv = ['xpcsviewer', sys.argv[1], '--help']\n"
+        "try:\n"
+        "    runpy.run_module('xpcsviewer.cli_main', run_name='__main__')\n"
+        "except SystemExit as e:\n"
+        "    sys.exit(e.code)\n"
+    )
+    for command in ("twotime", "build-qmap"):
+        r = subprocess.run(
+            [sys.executable, "-c", code, command], capture_output=True, text=True
+        )
+        assert r.returncode == 0, (command, r.stderr[-500:])
+
+
+def test_registry_drives_get_reader_and_choices(tmp_path, raw, monkeypatch):
+    from xpcsviewer.simplemask import reader as reader_pkg
+
+    entry = reader_pkg.READERS["APS_8IDI"]
+    monkeypatch.setitem(reader_pkg.READERS, "FAKE", entry)
+    assert type(reader_pkg.get_reader("FAKE", str(raw))).__name__ == "APS8IDIReader"
+    monkeypatch.delitem(reader_pkg.READERS, "APS_8IDI")
+    with pytest.raises(ValueError, match="unsupported beamline"):
+        reader_pkg.get_reader("APS_8IDI", str(raw))

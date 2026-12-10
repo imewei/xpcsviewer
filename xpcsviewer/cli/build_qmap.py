@@ -6,9 +6,7 @@ import argparse
 import sys
 from typing import Any
 
-from xpcsviewer.simplemask.raw_file_worker import load_raw_average
-from xpcsviewer.simplemask.reader import SUPPORTED_BEAMLINES
-from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
+from xpcsviewer.constants.beamlines import SUPPORTED_BEAMLINES
 
 
 def _positive_int(text: str) -> int:
@@ -60,6 +58,10 @@ def _fail(message: str) -> int:
 def run_build_qmap(args: argparse.Namespace) -> int:
     """Run ``build-qmap``: 0 on success, 1 on any load, validation or write failure."""
     try:
+        # Imported here so that ``--help`` and the other commands need no Qt.
+        from xpcsviewer.simplemask.raw_file_worker import load_raw_average
+        from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
+
         load = load_raw_average(
             args.raw,
             args.beamline,
@@ -69,6 +71,7 @@ def run_build_qmap(args: argparse.Namespace) -> int:
         metadata: dict[str, Any] = {
             **load["metadata"],
             "geometry_is_placeholder": load["metadata_is_placeholder"],
+            "source_file": load["source_path"],
         }
         if load["frame_range"] is not None:
             begin, end = load["frame_range"]

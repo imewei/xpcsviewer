@@ -31,12 +31,15 @@ METADATA_KEYMAPS: dict[str, str] = {
 OPTIONAL_FIELDS: list[str] = ["swing_angle_horizontal", "swing_angle_vertical"]
 
 
-def get_nexus_metadata(fname: str, metadata_fname: str | None = None) -> dict[str, Any]:
+def get_nexus_metadata(
+    fname: str, metadata_fname: str | None = None, inspected: list[str] | None = None
+) -> dict[str, Any]:
     """Read 8-ID-I NeXus metadata and derive the beam center.
 
     Args:
         fname: Path to the NeXus HDF5 file.
         metadata_fname: Optional path to an external metadata file.
+        inspected: Receives every metadata file opened, before it is parsed.
 
     Returns:
         Dictionary with derived metadata including energy, detector_distance,
@@ -47,7 +50,11 @@ def get_nexus_metadata(fname: str, metadata_fname: str | None = None) -> dict[st
         FileNotFoundError: No valid metadata source could be located.
     """
     meta, _meta_fname = read_nexus_metadata(
-        fname, METADATA_KEYMAPS, OPTIONAL_FIELDS, metadata_fname=metadata_fname
+        fname,
+        METADATA_KEYMAPS,
+        OPTIONAL_FIELDS,
+        metadata_fname=metadata_fname,
+        inspected=inspected,
     )
 
     for key in OPTIONAL_FIELDS:
@@ -104,11 +111,17 @@ class APS8IDIReader(FileReader):
         # once get_scattering() runs, so this value only matters if
         # something reads .shape before prepare_data() is called.
         self.shape = tuple(self.loader.det_size)  # type: ignore[assignment]
+        self._data_inputs.extend(self.loader.backing_files)
 
     @property
     def frame_count(self) -> int | None:
         """Return the number of frames in an HDF5 stack."""
         return self.loader.frame_count if isinstance(self.loader, HdfDataset) else None
+
+    @property
+    def averaged_frames(self) -> tuple[int, int, int] | None:
+        """Range of the stack average as the averaging read itself saw it."""
+        return self.loader.read_range if isinstance(self.loader, HdfDataset) else None
 
     def get_scattering(self, **kwargs: Any) -> Any:
         """Get scattering data from the loader.
@@ -145,4 +158,6 @@ class APS8IDIReader(FileReader):
             class ever sees it, silently making metadata_is_placeholder
             dead code. Let failures propagate.
         """
-        return get_nexus_metadata(self.fname, metadata_fname=metadata_fname)
+        return get_nexus_metadata(
+            self.fname, metadata_fname=metadata_fname, inspected=self._metadata_inputs
+        )

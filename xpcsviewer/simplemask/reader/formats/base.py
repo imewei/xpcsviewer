@@ -17,6 +17,8 @@ class ScatteringDataset(abc.ABC):
 
     def __init__(self, fname: str) -> None:
         self.fname: str = fname
+        # Other files the data lives in (HDF5 external links).
+        self.backing_files: tuple[str, ...] = ()
         # Subclasses set the real detector shape during construction.
         self.det_size: tuple[int, int] = (0, 0)
 

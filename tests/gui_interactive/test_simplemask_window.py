@@ -1403,3 +1403,12 @@ def test_raw_open_records_the_averaged_range_and_inputs(raw_editor):
     }
     assert "source_frame_note" not in window.kernel.metadata
     assert window._raw_input_paths == (source,)
+
+
+def test_raw_open_records_the_source_file_but_not_for_the_viewer(raw_editor):
+    window, _, source = raw_editor
+    assert window.kernel.metadata["source_file"] == source
+    sent = []
+    window.mask_applied.connect(lambda mask, seed, src: sent.append(src))
+    window.export_mask_to_viewer()
+    assert sent == [None]  # a raw file is not a viewer target

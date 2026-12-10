@@ -19,7 +19,6 @@ from xpcsviewer.simplemask.reader import get_reader
 from xpcsviewer.simplemask.reader.adapter import to_kernel_metadata
 from xpcsviewer.simplemask.reader.exceptions import RawDataReadError
 from xpcsviewer.simplemask.reader.formats import HdfDataset, get_format_loader
-from xpcsviewer.simplemask.reader.io_utils import resolve_frame_range
 from xpcsviewer.threading.async_workers import BaseAsyncWorker
 
 
@@ -91,11 +90,13 @@ def load_raw_average(
     begin_idx: int = 0,
     num_frames: int = -1,
     check_cancelled: Callable[[], None] | None = None,
+    label: str | None = None,
 ) -> RawLoad:
     """Load the requested average and validate its geometry before installation.
 
     ``num_frames``: ``> 0`` that many, ``0`` all from ``begin_idx``, ``< 0`` the
-    first ``max(1000, total // 5)`` frames (the GUI default).
+    first ``max(1000, total // 5)`` frames (the GUI default). ``label`` names the
+    file in error messages (default ``path``).
     """
     cancelled = check_cancelled or (lambda: None)
     source_path = str(Path(path).absolute())
@@ -137,19 +138,21 @@ def load_raw_average(
         qmap_result = compute_qmap(reader.stype, metadata)
         frame_count = reader.frame_count
         frame_note = reader.frame_note
-        frame_range = (
-            None
-            if frame_count is None or frame_note
-            else (
-                begin_idx,
-                begin_idx + resolve_frame_range(frame_count, begin_idx, num_frames),
-            )
-        )
+        frame_range = None
+        # The range and total come from the read that made the average: a stack
+        # that grew since the first inspection must not misreport what was averaged.
+        read = reader.averaged_frames
+        if read is not None:
+            frame_count = read[2]
+            if not frame_note:
+                frame_range = (read[0], read[1])
+        elif frame_count is not None and not frame_note:
+            frame_note = "averaged frame range unverified"
         input_paths = reader.input_paths
     except InterruptedError:
         raise
     except Exception as exc:
-        raise RawDataReadError(path, exc) from exc
+        raise RawDataReadError(label or path, exc) from exc
 
     return {
         "scattering": scattering,
@@ -192,8 +195,9 @@ class RawFileLoadWorker(BaseAsyncWorker):
         """Load the requested average and validate its geometry before installation."""
         self.emit_status(f"Reading {self.path}...")
         load = load_raw_average(
-            self.path,
+            self.source_path,  # absolute since construction: a later chdir changes nothing
             self.beamline,
+            label=self.path,
             begin_idx=self.begin_idx,
             num_frames=self.num_frames,
             check_cancelled=self.check_cancelled,
