@@ -255,7 +255,10 @@ Build-qmap Options
 
 Any geometry value the raw file does not provide must be given by its flag;
 otherwise the command fails and names the assumed values. The raw file, its
-metadata sidecar and the mask file are never overwritten. Exit status: 0 on
+metadata sidecar, the files behind an HDF5 external link and the mask file are
+never overwritten. When the raw data is an HDF5 virtual dataset its source files
+cannot all be determined, so ``--overwrite`` is refused (write to a new file
+instead); without ``--overwrite`` an existing output is never replaced. Exit status: 0 on
 success, 1 on a load, validation or write failure (one line on stderr), 2 on
 bad arguments.
 

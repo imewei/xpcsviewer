@@ -123,6 +123,11 @@ class APS8IDIReader(FileReader):
         return self.loader.backing_files
 
     @property
+    def inputs_complete(self) -> bool:
+        """False when the data is a virtual dataset (its sources are best effort)."""
+        return self.loader.inputs_complete
+
+    @property
     def averaged_frames(self) -> tuple[int, int, int] | None:
         """Range of the stack average as the averaging read itself saw it."""
         return self.loader.read_range if isinstance(self.loader, HdfDataset) else None

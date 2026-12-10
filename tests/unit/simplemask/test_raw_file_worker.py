@@ -23,6 +23,7 @@ class _FakeReader:
     frame_count = 3
     frame_note = ""
     averaged_frames = (0, 3, 3)
+    inputs_complete = True
 
     def __init__(self, fname):
         self.fname = fname
@@ -390,3 +391,34 @@ def test_read_error_names_the_original_filename(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     with pytest.raises(RawDataReadError, match="missing.h5"):
         RawFileLoadWorker("missing.h5", "APS_8IDI", "rid").do_work()
+
+
+def test_inputs_complete_flag_and_legacy_worker_keys(tmp_path):
+    from xpcsviewer.simplemask.raw_file_worker import load_raw_average
+
+    raw = _write_raw_scan(tmp_path / "s.h5", np.full((8, 8), 10.0))
+    assert load_raw_average(raw, "APS_8IDI")["inputs_complete"] is True
+    result = RawFileLoadWorker(raw, "APS_8IDI", "rid").do_work()
+    assert {
+        "scattering",
+        "metadata",
+        "metadata_is_placeholder",
+        "source_path",
+        "frame_count",
+        "request_id",
+        "qmap_result",
+    } <= set(result)
+
+
+def test_virtual_dataset_marks_the_inputs_incomplete(tmp_path):
+    from xpcsviewer.simplemask.raw_file_worker import load_raw_average
+
+    with h5py.File(tmp_path / "pieces.h5", "w") as f:
+        f["image"] = np.full((8, 8), 10.0)
+    raw = _write_raw_scan(tmp_path / "v.h5", np.zeros((8, 8)))
+    with h5py.File(raw, "a") as f:
+        del f["/entry/data/data"]
+        layout = h5py.VirtualLayout(shape=(8, 8), dtype="f8")
+        layout[...] = h5py.VirtualSource("pieces.h5", "/image", shape=(8, 8))
+        f.create_virtual_dataset("/entry/data/data", layout)
+    assert load_raw_average(raw, "APS_8IDI")["inputs_complete"] is False

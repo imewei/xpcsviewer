@@ -19,6 +19,8 @@ class ScatteringDataset(abc.ABC):
         self.fname: str = fname
         # Other files the data lives in (HDF5 external links).
         self.backing_files: tuple[str, ...] = ()
+        # False when the data comes from files that cannot all be listed (VDS).
+        self.inputs_complete: bool = True
         # Subclasses set the real detector shape during construction.
         self.det_size: tuple[int, int] = (0, 0)
 

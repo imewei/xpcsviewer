@@ -129,9 +129,11 @@ def _collect_files(
         if mapping.file_name == ".":
             continue
         for candidate in _vds_candidates(mapping.file_name, home):
+            if not os.path.isfile(candidate):
+                continue  # known absent: a new output may take that name
             out.append(candidate)
             key = (os.path.abspath(candidate), mapping.dset_name)
-            if key in seen or not os.path.isfile(candidate):
+            if key in seen:
                 continue
             seen.add(key)
             try:
@@ -145,10 +147,11 @@ def _collect_files(
 def dataset_files(dataset: h5py.Dataset) -> tuple[str, ...]:
     """Files this open dataset is read from: its own and a virtual dataset's sources.
 
-    Virtual sources are listed as a conservative superset of where HDF5 may look
-    (see :func:`_vds_candidates`) and followed through nested virtual datasets.
-    Anything that cannot be listed is logged and skipped: this only widens what a
-    caller protects.
+    Virtual sources are listed, best effort, from where HDF5 may look (see
+    :func:`_vds_candidates`; only files that exist) and followed through nested
+    virtual datasets. The list of a virtual dataset is not exhaustive (the
+    caller must treat the inputs as incomplete); anything that cannot be listed
+    is logged and skipped.
     """
     out: list[str] = []
     try:
@@ -169,7 +172,7 @@ def average_frames_parallel(
     *,
     check_cancelled: Callable[[], None] | None = None,
     on_range: Callable[[int, int, int], None] | None = None,
-    on_files: Callable[[tuple[str, ...]], None] | None = None,
+    on_dataset: Callable[[h5py.Dataset], None] | None = None,
 ) -> np.ndarray:
     """Return the per-pixel mean image over a range of frames in a 3-D HDF5 stack.
 
@@ -177,7 +180,7 @@ def average_frames_parallel(
     ``check_cancelled`` runs before each single-process chunk read, and
     ``on_range(begin, end, total)`` receives the range this call averages
     (``total`` is the stack length it saw, not an earlier inspection's), and
-    ``on_files`` the files the dataset it reads is stored in.
+    ``on_dataset`` the open dataset it reads.
 
     Returns:
         np.ndarray: 2-D ``float32`` mean image.
@@ -190,8 +193,8 @@ def average_frames_parallel(
         if dataset.ndim != 3:
             raise ValueError("expected a 3-D (frame, y, x) dataset")
 
-        if on_files is not None:
-            on_files(dataset_files(dataset))
+        if on_dataset is not None:
+            on_dataset(dataset)
         total_frames = dataset.shape[0]
         logger.info("Total frames in dataset: %d", total_frames)
         num_frames = resolve_frame_range(total_frames, start_frame, num_frames)

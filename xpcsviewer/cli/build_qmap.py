@@ -68,6 +68,11 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             begin_idx=args.begin_idx,
             num_frames=args.num_frames or 0,
         )
+        if args.overwrite and not load["inputs_complete"]:
+            return _fail(
+                "the raw input uses virtual datasets whose source files cannot all "
+                "be determined; write to a new file instead of using --overwrite"
+            )
         metadata: dict[str, Any] = {
             **load["metadata"],
             "geometry_is_placeholder": load["metadata_is_placeholder"],

@@ -98,6 +98,11 @@ class FileReader(abc.ABC):
         return ()
 
     @property
+    def inputs_complete(self) -> bool:
+        """Whether :attr:`input_paths` lists every file read (False: virtual datasets)."""
+        return True
+
+    @property
     def input_paths(self) -> tuple[str, ...]:
         """Absolute paths of every file read or inspected (after :meth:`prepare_data`).
 

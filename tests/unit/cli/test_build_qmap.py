@@ -455,3 +455,95 @@ def test_nested_vds_source_is_protected(tmp_path):
     _assert_source_is_protected(
         tmp_path, _vds_scan(tmp_path / "vds.h5", "mid.h5"), leaf
     )
+
+
+def _vds_shape_prefix_relocated(tmp_path, monkeypatch):
+    prefix = tmp_path / "prefix"
+    prefix.mkdir()
+    source = _image_file(prefix / "pieces.h5")
+    monkeypatch.setenv("HDF5_VDS_PREFIX", str(prefix))
+    return _vds_scan(tmp_path / "vds.h5", "/no/such/dir/pieces.h5"), source
+
+
+def _vds_shape_cwd_relocated(tmp_path, monkeypatch):
+    elsewhere = tmp_path / "cwd"
+    elsewhere.mkdir()
+    source = _image_file(elsewhere / "pieces.h5")
+    monkeypatch.chdir(elsewhere)
+    return _vds_scan(tmp_path / "vds.h5", "/no/such/dir/pieces.h5"), source
+
+
+def _vds_shape_same_file_mapping(tmp_path, monkeypatch):
+    with h5py.File(tmp_path / "mid.h5", "w") as f:
+        f["real"] = np.full((8, 8), 10.0)
+        layout = h5py.VirtualLayout(shape=(8, 8), dtype="f8")
+        layout[...] = h5py.VirtualSource(".", "/real", shape=(8, 8))
+        f.create_virtual_dataset("/image", layout)
+    return _vds_scan(tmp_path / "vds.h5", "mid.h5"), tmp_path / "mid.h5"
+
+
+def _vds_shape_chain_past_the_cap(tmp_path, monkeypatch):
+    depth = 11  # more links than the nesting cap
+    _image_file(tmp_path / f"f{depth}.h5")
+    for i in range(depth - 1, 0, -1):
+        with h5py.File(tmp_path / f"f{i}.h5", "w") as f:
+            layout = h5py.VirtualLayout(shape=(8, 8), dtype="f8")
+            layout[...] = h5py.VirtualSource(f"f{i + 1}.h5", "/image", shape=(8, 8))
+            f.create_virtual_dataset("/image", layout)
+    return _vds_scan(tmp_path / "vds.h5", "f1.h5"), tmp_path / f"f{depth}.h5"
+
+
+def _vds_shape_symlink_dotdot(tmp_path, monkeypatch):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "alias").symlink_to(tmp_path / "sub")
+    source = _image_file(tmp_path / "pieces.h5")
+    return _vds_scan(tmp_path / "vds.h5", "alias/../pieces.h5"), source
+
+
+VDS_SHAPES = [
+    _vds_shape_prefix_relocated,
+    _vds_shape_cwd_relocated,
+    _vds_shape_same_file_mapping,
+    _vds_shape_chain_past_the_cap,
+    _vds_shape_symlink_dotdot,
+]
+
+
+@pytest.mark.parametrize("shape", VDS_SHAPES, ids=lambda f: f.__name__[11:])
+def test_overwrite_with_a_virtual_input_is_refused_but_a_new_file_saves(
+    tmp_path, monkeypatch, shape, capsys
+):
+    scan, source = shape(tmp_path, monkeypatch)
+    before = source.read_bytes()
+    assert run([str(scan), "-o", str(source), "--overwrite", *BINS]) == 1
+    assert "virtual datasets" in capsys.readouterr().err
+    assert source.read_bytes() == before
+    assert run([str(scan), "-o", str(tmp_path / "new.h5"), *BINS]) == 0
+
+
+def test_virtual_input_still_never_clobbers_without_overwrite(tmp_path):
+    scan = _vds_scan(tmp_path / "vds.h5", "pieces.h5")
+    _image_file(tmp_path / "pieces.h5")
+    out = tmp_path / "q.h5"
+    out.write_bytes(b"original")
+    assert run([str(scan), "-o", str(out), *BINS]) == 1
+    assert out.read_bytes() == b"original"
+
+
+def test_plain_and_external_link_inputs_keep_working_with_overwrite(tmp_path, raw):
+    linking, _ = _link_to_detector(tmp_path)
+    for n, scan in enumerate((raw, linking)):
+        out = tmp_path / f"q{n}.h5"
+        assert run([str(scan), "-o", str(out), *BINS]) == 0
+        assert run([str(scan), "-o", str(out), "--overwrite", *BINS]) == 0
+
+
+def test_absent_fallback_candidate_does_not_block_a_new_output(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    data.mkdir()
+    _image_file(data / "leaf.h5")
+    scan = _vds_scan(data / "vds.h5", "leaf.h5")
+    calling = tmp_path / "calling"
+    calling.mkdir()
+    monkeypatch.chdir(calling)
+    assert run([str(scan), "-o", str(calling / "leaf.h5"), *BINS]) == 0

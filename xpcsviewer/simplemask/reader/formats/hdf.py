@@ -29,7 +29,7 @@ class HdfDataset(ScatteringDataset):
                 raise KeyError(f"dataset {data_path!r} not found in {fname}")
             dataset = f[data_path]
             shape = dataset.shape
-            self._note_files(dataset_files(dataset), f.filename)
+            self._note_dataset(dataset, f.filename)
         self.ndim: int = len(shape)
         self.frame_count: int | None = None
         # (begin, end, total) of the latest frame-stack average, from that read.
@@ -44,10 +44,16 @@ class HdfDataset(ScatteringDataset):
         else:
             raise ValueError(f"unexpected dataset rank {self.ndim} for {data_path!r}")
 
-    def _note_files(self, files: tuple[str, ...], opened: str) -> None:
-        """Remember files other than ``opened`` the data is read from (links, VDS)."""
-        extra = (p for p in files if p != opened)
+    def _note_dataset(self, dataset: h5py.Dataset, opened: str) -> None:
+        """Remember files other than ``opened`` the data is read from (links, VDS).
+
+        A virtual dataset's sources cannot be listed exhaustively: the inputs
+        are then flagged incomplete.
+        """
+        extra = (p for p in dataset_files(dataset) if p != opened)
         self.backing_files = tuple(dict.fromkeys([*self.backing_files, *extra]))
+        if dataset.is_virtual:
+            self.inputs_complete = False
 
     def get_scattering(
         self,
@@ -69,7 +75,7 @@ class HdfDataset(ScatteringDataset):
                 if check_cancelled is not None:
                     check_cancelled()
                 dataset = f[self.data_path]
-                self._note_files(dataset_files(dataset), f.filename)
+                self._note_dataset(dataset, f.filename)
                 data = cast(np.ndarray, dataset[()])
             data = decode_counts(data)
             return data.astype(np.float32)
@@ -87,7 +93,7 @@ class HdfDataset(ScatteringDataset):
             num_processes=num_processes,
             check_cancelled=check_cancelled,
             on_range=record,
-            on_files=lambda files: self._note_files(files, self.fname),
+            on_dataset=lambda dataset: self._note_dataset(dataset, self.fname),
         )
 
     def get_frames_mean(
