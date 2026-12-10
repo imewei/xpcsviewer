@@ -202,9 +202,19 @@ def _check_source_frames(value: Any) -> None:
         )
 
 
+def is_windows_rooted(path: str) -> bool:
+    """A Windows path with its drive and root, or a UNC share, spelled out
+    (``C:\\x``, ``C:/x``, ``\\\\server\\share\\x``). A lone leading backslash and
+    ``D:x`` are not: ``ntpath.isabs`` answers differently across Python versions."""
+    drive, rest = ntpath.splitdrive(path)
+    if drive[:2] in ("\\\\", "//"):  # UNC: a server and a share
+        return len([c for c in drive[2:].replace("/", "\\").split("\\") if c]) >= 2
+    return bool(drive) and rest[:1] in ("\\", "/")
+
+
 def _is_absolute(path: str) -> bool:
     """Absolute on the platform that wrote it (a file may travel between them)."""
-    return posixpath.isabs(path) or ntpath.isabs(path)
+    return posixpath.isabs(path) or is_windows_rooted(path)
 
 
 def _check_source_file(record: PartitionFile) -> None:
@@ -505,6 +515,7 @@ def write_partition_file(
     path: str | os.PathLike[str],
     *,
     input_paths: Iterable[str] = (),
+    input_identities: Iterable[tuple[int, int]] = (),
     replace: bool = False,
     confirmed_identity: FileIdentity | None = None,
 ) -> None:
@@ -522,6 +533,7 @@ def write_partition_file(
         lambda tmp: _write(record, tmp),
         replace=replace,
         input_paths=input_paths,
+        input_identities=input_identities,
         confirmed_identity=confirmed_identity,
     )
 

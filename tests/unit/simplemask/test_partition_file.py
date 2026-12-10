@@ -1997,3 +1997,53 @@ def test_only_a_fully_rooted_windows_source_is_kept_as_given(text, rooted):
     from xpcsviewer.simplemask.simplemask_kernel import _is_rooted
 
     assert _is_rooted(text, ntpath) is rooted
+
+
+def test_a_renamed_source_file_is_still_protected(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "original.h5").write_bytes(b"source")
+    kernel = _kernel_with_source(str(tmp_path / "original.h5"))
+    (tmp_path / "original.h5").rename(tmp_path / "renamed.h5")
+    with pytest.raises(ExportCollisionError):
+        kernel.save_partition(str(tmp_path / "renamed.h5"), replace=True)
+    with pytest.raises(ExportCollisionError):
+        kernel.save_mask(str(tmp_path / "renamed.h5"))
+    assert (tmp_path / "renamed.h5").read_bytes() == b"source"
+
+
+def test_a_new_install_forgets_the_previous_sources_identity(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "old.h5").write_bytes(b"source")
+    kernel = _kernel_with_source(str(tmp_path / "old.h5"))
+    kernel.read_data(np.full((8, 8), 10.0), dict(FULL))  # no source this time
+    kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    kernel.save_partition(str(tmp_path / "old.h5"), replace=True)  # free to replace
+    kernel.clear_data()
+    assert kernel.source_identities() == ()
+
+
+@pytest.mark.parametrize(
+    "spelling", ["C:\\data\\scan.h5", "C:/data/scan.h5", "\\\\server\\share\\scan.h5"]
+)
+def test_the_writer_accepts_drive_and_unc_sources(partitioned, tmp_path, spelling):
+    record = dataclasses.replace(
+        partitioned.build_partition_record(), source_file=spelling
+    )
+    write_partition_file(record, tmp_path / "p.h5")
+    assert read_partition_file(tmp_path / "p.h5").source_file == spelling
+
+
+@pytest.mark.parametrize("spelling", ["\\raw.h5", "D:raw.h5", "raw.h5", "\\\\server"])
+def test_the_writer_and_the_versioned_reader_refuse_unrooted_sources(
+    partitioned, tmp_path, spelling
+):
+    record = dataclasses.replace(
+        partitioned.build_partition_record(), source_file=spelling
+    )
+    with pytest.raises(PartitionValidationError, match="source_file"):
+        write_partition_file(record, tmp_path / "w.h5")
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        _replace_dataset(f["/qmap"], "source_file", spelling)
+    with pytest.raises(PartitionValidationError, match="source_file"):
+        read_partition_file(tmp_path / "p.h5")

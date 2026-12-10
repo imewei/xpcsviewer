@@ -495,3 +495,24 @@ class TestMaskInputs:
             )
         monkeypatch.undo()
         assert not target.exists()
+
+    def test_a_confirmation_without_replace_is_the_same_error_as_with_complete_inputs(
+        self, loaded_kernel, tmp_path
+    ):
+        from xpcsviewer.utils.atomic_publish import file_identity
+
+        with h5py.File(tmp_path / "pieces.h5", "w") as f:
+            f["image"] = np.ones((8, 8), np.uint8)
+        with h5py.File(tmp_path / "mask.h5", "w") as f:
+            layout = h5py.VirtualLayout(shape=(8, 8), dtype="u1")
+            layout[...] = h5py.VirtualSource("pieces.h5", "/image", shape=(8, 8))
+            f.create_virtual_dataset("/mask", layout)
+        assert loaded_kernel.load_mask(str(tmp_path / "mask.h5"))
+        loaded_kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+        target = tmp_path / "t.h5"
+        target.write_bytes(b"old")
+        with pytest.raises(ValueError, match="requires replace=True"):
+            loaded_kernel.save_partition(
+                str(target), confirmed_identity=file_identity(str(target))
+            )
+        assert target.read_bytes() == b"old"

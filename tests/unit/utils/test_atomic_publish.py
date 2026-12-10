@@ -333,3 +333,30 @@ def test_close_failure_on_the_reservation_leaves_no_staging_file(tmp_path, monke
     with pytest.raises(OSError, match="io error"):
         publish_file(str(tmp_path / "a"), put(b"x"))
     assert list(tmp_path.iterdir()) == []
+
+
+def test_publish_refuses_a_destination_with_an_input_identity(tmp_path):
+    src = tmp_path / "renamed.h5"
+    src.write_bytes(b"source")
+    st = os.stat(src)
+    with pytest.raises(ExportCollisionError):
+        publish_file(
+            str(src),
+            put(b"new"),
+            replace=True,
+            input_identities=[(st.st_dev, st.st_ino)],
+        )
+    assert src.read_bytes() == b"source"
+    assert [p.name for p in tmp_path.iterdir()] == ["renamed.h5"]
+
+
+def test_an_identity_with_a_zero_inode_is_ignored(tmp_path):
+    target = tmp_path / "t.h5"
+    target.write_bytes(b"old")
+    publish_file(
+        str(target),
+        put(b"new"),
+        replace=True,
+        input_identities=[(os.stat(target).st_dev, 0)],
+    )
+    assert target.read_bytes() == b"new"

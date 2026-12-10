@@ -281,3 +281,24 @@ def test_resending_a_numpy_scalar_of_the_committed_value_is_not_a_change(kernel,
     kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
     kernel.update_parameters({key: np.float64(8.0)})
     assert kernel.new_partition is not None
+
+
+def test_a_python_float_that_differs_from_a_committed_numpy_scalar_is_a_change():
+    from tests.unit.simplemask.conftest import FULL
+    from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
+
+    kernel = SimpleMaskKernel()
+    kernel.read_data(np.full((8, 8), 10.0), dict(FULL, energy=np.float16(10.0)))
+    kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    kernel.update_parameters({"energy": 10.003})
+    assert kernel.metadata["energy"] == 10.003
+    assert kernel.new_partition is None
+    assert kernel.geometry_source()["energy"] == "user"
+
+
+@pytest.mark.parametrize("committed", [np.float32("nan"), np.True_])
+def test_resending_the_very_same_committed_object_changes_nothing(kernel, committed):
+    kernel.metadata["bcx"] = committed  # as a file may have supplied it
+    kernel.update_parameters({"bcx": committed})
+    assert kernel.metadata["bcx"] is committed
+    assert kernel.geometry_source()["bcx"] == "file"

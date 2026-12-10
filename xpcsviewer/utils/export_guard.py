@@ -34,8 +34,15 @@ def _same_file(a: str, b: str) -> bool:
 class ExportGuard:
     """Refuses destinations that alias an input or an earlier output."""
 
-    def __init__(self, input_paths: Iterable[str | os.PathLike[str]] = ()) -> None:
+    def __init__(
+        self,
+        input_paths: Iterable[str | os.PathLike[str]] = (),
+        identities: Iterable[tuple[int, int]] = (),
+    ) -> None:
         self._inputs = {_real(p): os.fspath(p) for p in input_paths}
+        # (st_dev, st_ino) of inputs that may since have been renamed or moved;
+        # an inode of 0 (some Windows file systems) identifies nothing.
+        self._identities = {(d, i) for d, i in identities if i}
         self._written: dict[str, str] = {}
 
     def claim(self, path: str | os.PathLike[str], source: str = "") -> str:
@@ -51,6 +58,16 @@ class ExportGuard:
             if key == real_input or _same_file(path, given):
                 raise ExportCollisionError(
                     f"refusing to write {path}: it is the input file {given}"
+                )
+        if self._identities:
+            try:
+                st = os.stat(path)
+            except OSError:  # does not exist yet
+                st = None
+            if st is not None and (st.st_dev, st.st_ino) in self._identities:
+                raise ExportCollisionError(
+                    f"refusing to write {path}: it is an input file that was "
+                    "renamed or moved after it was read"
                 )
         for real_out, earlier in self._written.items():
             if key == real_out or _same_file(path, real_out):

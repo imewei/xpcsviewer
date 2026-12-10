@@ -1652,3 +1652,27 @@ def test_a_retargeted_viewer_source_still_protects_the_original(
     statuses = _save_both(window, monkeypatch, real, QMessageBox.StandardButton.Yes)
     assert real.read_bytes() == b"original"
     assert all("refusing to write" in text for text in statuses), statuses
+
+
+def test_a_renamed_viewer_source_still_protects_the_file(qtbot, tmp_path, monkeypatch):
+    original, renamed = tmp_path / "original.h5", tmp_path / "renamed.h5"
+    original.write_bytes(b"original")
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    window.load_from_viewer(
+        np.full((4, 4), 10.0),
+        {
+            "bcx": 1.501,
+            "bcy": 1.5,
+            "det_dist": 5000.0,
+            "pix_dim": 0.075,
+            "energy": 10.0,
+            "source_file": str(original),
+        },
+    )
+    window.btn_compute_partition.click()
+    original.rename(renamed)
+    no_question(monkeypatch)
+    statuses = _save_both(window, monkeypatch, renamed, QMessageBox.StandardButton.Yes)
+    assert renamed.read_bytes() == b"original"
+    assert all("refusing to write" in text for text in statuses), statuses
