@@ -5,6 +5,7 @@ and round-trip accuracy.
 """
 
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -561,6 +562,9 @@ class TestMaskInputs:
         assert kernel.mask is not None and kernel.qmap is not None
         assert kernel.metadata["source_file"] == str(source)
 
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="Windows cannot rename a file that is open"
+    )
     def test_a_mask_renamed_between_the_two_snapshots_keeps_its_identity(
         self, loaded_kernel, tmp_path, monkeypatch
     ):

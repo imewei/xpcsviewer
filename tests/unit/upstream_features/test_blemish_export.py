@@ -278,7 +278,10 @@ class TestBlemishSavePartition:
     def kernel_with_partition(self, tmp_path):
         """Create kernel with computed partition."""
         from xpcsviewer.simplemask.area_mask import MaskAssemble
-        from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
+        from xpcsviewer.simplemask.simplemask_kernel import (
+            GEOMETRY_KEYS,
+            SimpleMaskKernel,
+        )
 
         kernel = SimpleMaskKernel()
         shape = (50, 50)
@@ -314,6 +317,8 @@ class TestBlemishSavePartition:
             "det_dist": 5000.0,
             "source_file": "test.h5",
         }
+        # What a real load records: every calibration value came from a file.
+        kernel._geometry_source = dict.fromkeys(GEOMETRY_KEYS, "file")
 
         kernel.compute_partition(
             mode="q-phi",
