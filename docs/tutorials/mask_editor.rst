@@ -208,7 +208,21 @@ bin (full azimuthal average).
 Saved Partition File
 ~~~~~~~~~~~~~~~~~~~~~~
 
-A fresh partition is written to a standalone HDF5 file, atomically, with
+In the editor, press **Save Partition...** (under Compute Partition; it is
+enabled exactly when **Export to Viewer** is, that is, while the partition is
+fresh). Choose the file name; ``.h5`` is appended when the name has no
+``.h5``/``.hdf5`` suffix. If the final name already exists the editor asks once
+whether to replace it; a file that appears or changes after the question is
+never overwritten. A name that is an input is refused and the dialog does not
+start on one: the raw file and its metadata sidecar, files they link to
+(external links, external storage), every mask loaded with **Load Mask**,
+and the files open in the Viewer. When the raw data or a loaded mask is an HDF5
+virtual dataset, whose sources cannot all be listed, an existing file is never
+replaced. Geometry still at an assumed default is refused with a message naming
+the destination.
+
+The same is available from Python: a fresh partition is written to a standalone
+HDF5 file, atomically, with
 :meth:`~xpcsviewer.simplemask.simplemask_kernel.SimpleMaskKernel.save_partition`.
 The method refuses (``PartitionUnavailableError``) when no fresh partition
 exists, refuses while any geometry value is still an assumed default
@@ -248,10 +262,11 @@ The file holds one group, ``/qmap`` (layout version 1):
      - bin centres; attributes ``unit``, ``name``, ``size``
    * - ``{dynamic,static}_index_mapping``
      - int64[K]
-     - label ``L`` -> flat grid index ``i0 * n1 + i1``
+     - label ``L``, stored at array index ``L - 1``, maps to the flat grid
+       index ``i0 * n1 + i1`` (``0 <= g < n0 * n1``)
    * - ``map_names``, ``map_units``
-     - string[2]
-     - for example ``["q", "phi"]``, ``["A^-1", "deg"]``
+     - variable-length UTF-8 string[2]
+     - for example ``["q", "phi"]``, ``["Å⁻¹", "deg"]``
    * - ``beam_center_x``, ``beam_center_y``
      - float64
      - pixels (column, row), swing-corrected; ``unit="pixel"``
@@ -262,7 +277,7 @@ The file holds one group, ``/qmap`` (layout version 1):
      - float64
      - keV; ``unit="keV"``
    * - ``source_file``
-     - string
+     - variable-length UTF-8 string
      - absolute path of the image source, ``""`` if none
    * - ``scattering``
      - float32
@@ -272,13 +287,20 @@ Group attributes: ``content_sha256``, ``layout_version`` (1),
 ``xpcsviewer_artifact`` (``"partition"``), ``version``, ``partition_options``
 (JSON), ``stype``, ``swing_angle_horizontal``, ``swing_angle_vertical``,
 ``mask_source`` (``"applied"``), ``geometry_source`` (JSON: per geometry key
-``"file"``, ``"user"`` or ``"fit"``), and, when known, ``source_frames`` (JSON
-``{"begin", "end", "total"}``) or, when the averaged range is unknown,
-``source_frame_note``. Any other attribute is read back unchanged.
+``"file"``, ``"user"`` or ``"fit"``), and the frame provenance of an averaged
+image. ``source_frames`` is JSON ``{"begin", "end", "total"}``: the zero-based,
+half-open range averaged (``end - begin`` frames) and ``total``, the frames in
+the stack, with ``0 <= begin < end <= total``. It is absent for a single 2-D
+image and for a Viewer source. When the range averaged is not known (a reader
+that cannot report it), ``source_frame_note`` holds the reason in text instead,
+for example ``"averaged frame range unknown"``; the two never appear together
+and no file carries invented bounds. Any other attribute is read back unchanged.
 
 ``read_partition_file(path, length_unit=None)`` validates the file: shapes
-and dtypes, label maps, bin tables, finite positive geometry, and for a
-versioned file the exact units and the digest. A ``layout_version`` it does
+and dtypes, label maps (integers, no negative label), bin tables, finite
+positive geometry, a scattering image of the mask's shape, ``source_frames``,
+and for a versioned file the exact units, an absolute or empty
+``source_file`` and the digest. A failure names the file. A ``layout_version`` it does
 not know is refused. A file without ``layout_version`` (written by older
 code, in millimetres, or by other tools, in metres) is read leniently, and
 if it carries no ``unit`` attribute on ``pixel_size`` and
