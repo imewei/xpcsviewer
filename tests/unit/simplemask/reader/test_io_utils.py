@@ -11,6 +11,7 @@ from xpcsviewer.simplemask.reader import io_utils
 from xpcsviewer.simplemask.reader.io_utils import (
     average_frames_parallel,
     dataset_files,
+    dataset_inputs,
     decode_counts,
     hdf5_inputs,
     link_files,
@@ -354,3 +355,94 @@ def test_with_real_paths_keeps_the_spelling_and_adds_the_real_file(tmp_path):
         os.path.join(os.getcwd(), "relative.h5"),
         os.path.realpath(tmp_path / "real.h5"),
     )
+
+
+def test_a_link_to_a_missing_file_is_incomplete(tmp_path):
+    with h5py.File(tmp_path / "a.h5", "w") as f:
+        f["x"] = h5py.ExternalLink("gone.h5", "/x")
+        assert link_files(f, "/x") == ([], False)
+
+
+def test_a_soft_link_to_a_missing_object_is_incomplete(tmp_path):
+    with h5py.File(tmp_path / "a.h5", "w") as f:
+        f["x"] = h5py.SoftLink("/nowhere")
+        assert link_files(f, "/x") == ([], False)
+
+
+def test_a_dead_end_keeps_the_files_found_on_the_way(tmp_path):
+    with h5py.File(tmp_path / "b.h5", "w") as f:
+        f["y"] = h5py.ExternalLink("gone.h5", "/y")
+    with h5py.File(tmp_path / "a.h5", "w") as f:
+        f["x"] = h5py.ExternalLink("b.h5", "/y")
+        files, complete = link_files(f, "/x")
+    assert not complete and _same(files, tmp_path / "b.h5")
+
+
+def test_external_storage_without_a_file_is_incomplete(tmp_path):
+    with h5py.File(tmp_path / "scan.h5", "w") as f:
+        f.create_dataset("d", (4,), "f4", external=[("nothing.bin", 0, 16)])
+    with h5py.File(tmp_path / "scan.h5", "r") as f:
+        files, found = dataset_inputs(f["d"])
+    assert not found and _same(files, tmp_path / "scan.h5")
+    (tmp_path / "nothing.bin").write_bytes(b"")
+    with h5py.File(tmp_path / "scan.h5", "r") as f:
+        assert dataset_inputs(f["d"])[1]
+
+
+def test_an_enumeration_failure_is_incomplete_and_keeps_the_known_file(
+    tmp_path, monkeypatch
+):
+    with h5py.File(tmp_path / "scan.h5", "w") as f:
+        f["d"] = np.ones(3)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(io_utils, "_collect_files", boom)
+    with h5py.File(tmp_path / "scan.h5", "r") as f:
+        files, found = dataset_inputs(f["d"])
+    assert not found and _same(files, tmp_path / "scan.h5")
+
+
+def _chain(tmp_path, hops):
+    """c0.h5 /x -> c1.h5 /x -> ... -> c{hops}.h5 /x (a dataset)."""
+    with h5py.File(tmp_path / f"c{hops}.h5", "w") as f:
+        f["x"] = np.arange(3)
+    for i in range(hops - 1, -1, -1):
+        with h5py.File(tmp_path / f"c{i}.h5", "w") as f:
+            f["x"] = h5py.ExternalLink(f"c{i + 1}.h5", "/x")
+
+
+def test_an_eight_hop_chain_opens_each_file_once(tmp_path, monkeypatch):
+    _chain(tmp_path, 8)
+    monkeypatch.setenv("HDF5_EXT_PREFIX", str(tmp_path))  # one more spelling per file
+    monkeypatch.chdir(tmp_path)  # and the working directory another
+    opened = []
+    real_file = h5py.File
+
+    def counting(name, *args, **kwargs):
+        opened.append(os.fspath(name))
+        return real_file(name, *args, **kwargs)
+
+    monkeypatch.setattr(io_utils.h5py, "File", counting)
+    with real_file(tmp_path / "c0.h5", "r") as f:
+        files, complete = hdf5_inputs(f, "/x")
+    assert complete
+    assert _same(files, *(tmp_path / f"c{i}.h5" for i in range(1, 9)))
+    assert len(opened) <= 9, opened
+
+
+def test_a_chain_beyond_the_depth_cap_is_incomplete(tmp_path):
+    _chain(tmp_path, 12)
+    with h5py.File(tmp_path / "c0.h5", "r") as f:
+        assert link_files(f, "/x")[1] is False
+
+
+def test_a_link_cycle_terminates(tmp_path):
+    with h5py.File(tmp_path / "a.h5", "w") as f:
+        f["x"] = h5py.ExternalLink("b.h5", "/y")
+    with h5py.File(tmp_path / "b.h5", "w") as f:
+        f["y"] = h5py.ExternalLink("a.h5", "/x")
+    with h5py.File(tmp_path / "a.h5", "r") as f:
+        files, _ = link_files(f, "/x")
+    assert _same(files, tmp_path / "b.h5", tmp_path / "a.h5")

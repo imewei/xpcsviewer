@@ -12,7 +12,7 @@ import numpy as np
 
 from ..io_utils import (
     average_frames_parallel,
-    dataset_files,
+    dataset_inputs,
     decode_counts,
     link_files,
 )
@@ -64,9 +64,10 @@ class HdfDataset(ScatteringDataset):
         sources cannot be listed exhaustively: the inputs are then flagged
         incomplete.
         """
-        extra = (p for p in dataset_files(dataset) if p != opened)
+        files, found = dataset_inputs(dataset)
+        extra = (p for p in files if p != opened)
         self.backing_files = tuple(dict.fromkeys([*self.backing_files, *extra]))
-        if dataset.is_virtual:
+        if dataset.is_virtual or not found:
             self.inputs_complete = False
 
     def get_scattering(

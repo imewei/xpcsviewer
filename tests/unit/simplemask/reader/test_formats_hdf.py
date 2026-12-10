@@ -261,3 +261,11 @@ def test_external_storage_and_link_targets_are_backing_files(tmp_path, monkeypat
         map(Path, loader.backing_files)
     )
     assert loader.inputs_complete
+
+
+def test_external_storage_without_a_file_makes_the_inputs_incomplete(tmp_path):
+    with h5py.File(tmp_path / "raw.h5", "w") as f:
+        f.create_dataset(
+            "/entry/data/data", (2, 2), "f4", external=[("nothing.bin", 0, 16)]
+        )
+    assert HdfDataset(str(tmp_path / "raw.h5")).inputs_complete is False
