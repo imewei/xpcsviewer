@@ -124,7 +124,7 @@ class FileReader(abc.ABC):
 
     @property
     def input_ids(self) -> tuple[tuple[int, int], ...]:
-        """``(st_dev, st_ino)`` of the data file and the metadata files read.
+        """Device and inode of the data file and the metadata files read.
 
         Taken with :attr:`input_paths`, so a file renamed later is still the
         input. Files reached only through links, virtual datasets or external
