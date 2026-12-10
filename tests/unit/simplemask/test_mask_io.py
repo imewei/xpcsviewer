@@ -436,3 +436,27 @@ class TestMaskInputs:
         with pytest.raises(FileExistsError):
             loaded_kernel.save_partition(str(new), replace=True)
         assert new.read_bytes() == b"another writer"
+
+    def test_a_confirmed_destination_that_vanished_is_reported_as_changed(
+        self, loaded_kernel, tmp_path
+    ):
+        from xpcsviewer.utils.atomic_publish import file_identity
+
+        with h5py.File(tmp_path / "pieces.h5", "w") as f:
+            f["image"] = np.ones((8, 8), np.uint8)
+        with h5py.File(tmp_path / "mask.h5", "w") as f:
+            layout = h5py.VirtualLayout(shape=(8, 8), dtype="u1")
+            layout[...] = h5py.VirtualSource("pieces.h5", "/image", shape=(8, 8))
+            f.create_virtual_dataset("/mask", layout)
+        assert loaded_kernel.load_mask(str(tmp_path / "mask.h5"))
+        assert not loaded_kernel.mask_inputs_complete
+        loaded_kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+        confirmed = tmp_path / "confirmed.h5"
+        confirmed.write_bytes(b"old")
+        identity = file_identity(str(confirmed))
+        confirmed.unlink()
+        with pytest.raises(FileExistsError, match="confirmed.h5.*changed"):
+            loaded_kernel.save_partition(
+                str(confirmed), replace=True, confirmed_identity=identity
+            )
+        assert not confirmed.exists()

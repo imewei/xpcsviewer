@@ -232,6 +232,10 @@ class SimpleMaskKernel:
         shape = image.shape
         metadata = metadata.copy()
         metadata["shape"] = shape
+        # Bound now: a relative source must not follow a later chdir.
+        metadata["source_file"] = self._recorded_source_file(
+            metadata.get("source_file")
+        ) or metadata.get("source_file", "")
         # An array in the metadata would break dict comparisons (update_parameters).
         seed = metadata.pop("mask", None)
         base_mask = None
@@ -457,12 +461,13 @@ class SimpleMaskKernel:
 
     @staticmethod
     def _recorded_source_file(source: str | os.PathLike[str] | None) -> str:
-        """Absolute spelling of the source: a given absolute path is kept as is
-        (``abspath`` would collapse ``..`` behind a symlink to another file)."""
-        if not source:
+        """Absolute spelling of the source: a given absolute path is kept as is and
+        a relative one is joined to the working directory (``abspath`` would
+        collapse ``..`` behind a symlink to another file)."""
+        if not isinstance(source, (str, os.PathLike)) or not os.fspath(source):
             return ""
         text = os.fspath(source)
-        return text if os.path.isabs(text) else os.path.abspath(text)
+        return text if os.path.isabs(text) else os.path.join(os.getcwd(), text)
 
     def build_partition_record(self) -> PartitionFile:
         """Build the standalone-file record of the current partition.
@@ -581,6 +586,10 @@ class SimpleMaskKernel:
             # The loaded mask's files cannot all be listed: an existing destination
             # might be one. A new name is safe only if it is published without
             # replacing, even if another writer creates it while staging.
+            if confirmed_identity is not None and not os.path.lexists(save_fname):
+                raise FileExistsError(
+                    f"{save_fname} changed after you confirmed replacing it"
+                )
             if (replace or confirmed_identity is not None) and os.path.lexists(
                 save_fname
             ):
@@ -588,7 +597,7 @@ class SimpleMaskKernel:
                     f"{save_fname}: not replaced, because the files the loaded mask "
                     "was read from cannot all be determined; choose a new file name"
                 )
-            replace = False
+            replace, confirmed_identity = False, None
         inputs = (*input_paths, *self._source_inputs(), *self.mask_inputs)
         self._claim_output(save_fname, "partition", inputs)
         write_partition_file(

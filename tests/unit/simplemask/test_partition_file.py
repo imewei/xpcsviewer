@@ -8,7 +8,7 @@ import h5py
 import numpy as np
 import pytest
 
-from tests.unit.simplemask.conftest import symlink_or_skip
+from tests.unit.simplemask.conftest import FULL, symlink_or_skip
 from xpcsviewer.fileIO.g2_regroup import read_g2_regroup
 from xpcsviewer.simplemask.partition_file import (
     PartitionUnavailableError,
@@ -1912,3 +1912,46 @@ def test_a_container_geometry_source_value_is_a_validation_error(
             dataclasses.replace(record, attrs=attrs), tmp_path / "p.h5"
         )
     assert not list(tmp_path.iterdir())
+
+
+def _kernel_with_source(source):
+    from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
+
+    kernel = SimpleMaskKernel()
+    kernel.read_data(np.full((8, 8), 10.0), dict(FULL, source_file=source))
+    kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    return kernel
+
+
+def test_a_relative_source_behind_a_symlink_keeps_dotdot_for_the_filesystem(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "rel-a").mkdir()
+    (tmp_path / "rel-live" / "sub").mkdir(parents=True)
+    symlink_or_skip(tmp_path / "rel-a" / "sub-link", "../rel-live/sub")
+    raw = tmp_path / "rel-live" / "raw.h5"
+    raw.write_bytes(b"original")
+    monkeypatch.chdir(tmp_path)
+    source = "rel-a/sub-link/../raw.h5"  # the file is rel-live/raw.h5, not rel-a/raw.h5
+    kernel = _kernel_with_source(source)
+    with pytest.raises(ExportCollisionError):
+        kernel.save_partition(str(raw), replace=True)
+    assert raw.read_bytes() == b"original"
+    expected = os.path.join(os.getcwd(), source)
+    assert kernel.build_partition_record().source_file == expected
+    assert kernel.metadata["source_file"] == expected
+
+
+def test_a_relative_source_is_bound_when_the_image_is_installed(tmp_path, monkeypatch):
+    before, after = tmp_path / "before", tmp_path / "after"
+    before.mkdir()
+    after.mkdir()
+    raw = before / "relative.h5"
+    raw.write_bytes(b"original")
+    monkeypatch.chdir(before)
+    kernel = _kernel_with_source("relative.h5")
+    monkeypatch.chdir(after)  # the working directory moves before saving
+    with pytest.raises(ExportCollisionError):
+        kernel.save_partition(str(raw), replace=True)
+    assert raw.read_bytes() == b"original"
+    assert kernel.build_partition_record().source_file == str(raw)
