@@ -1517,6 +1517,26 @@ def _open_raw_with_partition(qtbot, path):
     return window
 
 
+def test_unknown_range_note_goes_through_the_window_into_the_saved_file(
+    qtbot, tmp_path, monkeypatch
+):
+    from xpcsviewer.simplemask.reader.beamlines.aps_8idi import APS8IDIReader
+
+    note = "averaged frame range unknown"
+    monkeypatch.setattr(APS8IDIReader, "frame_note", property(lambda self: note))
+    raw = _write_raw_scan(tmp_path / "stack.h5", np.full((2, 8, 8), 10.0))
+    window = _open_raw_with_partition(qtbot, raw)
+    metadata = window.kernel.metadata
+    assert metadata["source_frame_note"] == note and "source_frames" not in metadata
+    chooser(monkeypatch, tmp_path / "q.h5")
+    window.btn_save_partition.click()
+    saved = read_partition_file(tmp_path / "q.h5")
+    assert saved.frame_note == note and "source_frames" not in saved.attrs
+    with h5py.File(tmp_path / "q.h5", "r") as f:
+        assert f["/qmap"].attrs["source_frame_note"] == note
+        assert "source_frames" not in f["/qmap"].attrs
+
+
 def _save_both(window, monkeypatch, destination, answer):
     """Click Save Partition and run Save Mask against ``destination``."""
     chooser(monkeypatch, destination)

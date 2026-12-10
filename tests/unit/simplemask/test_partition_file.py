@@ -1471,3 +1471,259 @@ def test_a_missing_group_names_the_file_once(tmp_path):
     with pytest.raises(PartitionValidationError) as caught:
         read_partition_file(path)
     assert str(caught.value).count(str(path)) == 1
+
+
+# ----------------------------------------------------------------------------
+# Pinned layout and digest (fix wave 1)
+# ----------------------------------------------------------------------------
+
+
+def _independent_record(*, reflection: bool = False, scattering: bool = True):
+    """A 3x4 detector with an uneven partition, built without the kernel."""
+    from xpcsviewer.simplemask.partition_file import PartitionFile
+
+    mask = np.array([[1, 1, 0, 1], [1, 1, 1, 0], [1, 0, 1, 1]], np.uint8)
+    dynamic = np.array([[1, 1, 0, 2], [1, 3, 3, 0], [2, 0, 3, 3]], np.uint8)
+    static = np.array([[1, 2, 0, 3], [1, 4, 5, 0], [3, 0, 6, 6]], np.uint8)
+    geometry = {
+        "beam_center_x": 1.25,
+        "beam_center_y": -0.5,
+        "pixel_size_m": 7.5e-05,
+        "detector_distance_m": 4.0,
+        "energy_kev": 8.0,
+        "stype": "Reflection" if reflection else "Transmission",
+        "swing_angle_horizontal": 0.0,
+        "swing_angle_vertical": 0.5,
+    }
+    return PartitionFile(
+        mask=mask,
+        blemish=np.ones((3, 4), np.uint8),
+        dynamic_roi_map=dynamic,
+        static_roi_map=static,
+        dynamic_num_pts=(2, 2),
+        static_num_pts=(3, 2),
+        dynamic_v_list=(np.array([0.1, 0.2]), np.array([-90.0, 90.0])),
+        static_v_list=(np.array([0.05, 0.15, 0.25]), np.array([-45.0, 45.0])),
+        dynamic_index_mapping=np.array([0, 1, 3]),
+        static_index_mapping=np.arange(6),
+        map_names=("qx", "qy") if reflection else ("q", "phi"),
+        map_units=("nm⁻¹", "µm") if reflection else ("Å⁻¹", "deg"),
+        geometry=geometry,
+        source_file="/data/衰射/scan.h5",
+        scattering=(np.arange(12, dtype=np.float32).reshape(3, 4) - 1)
+        if scattering
+        else None,
+        attrs={"partition_options": "{}", "geometry_source": "{}"},
+        length_unit_source="file",
+    )
+
+
+def _spec_digest(record) -> str:
+    """The digest as the design spec's table spells it, with only struct and hashlib."""
+    import hashlib
+    import struct
+
+    def u64(n):
+        return struct.pack("<Q", n)
+
+    def text(s):
+        raw = s.encode("utf-8")
+        return u64(len(raw)) + raw
+
+    def array(a, code):
+        a = np.ascontiguousarray(a, dtype=code)
+        return u64(a.ndim) + b"".join(u64(d) for d in a.shape) + a.tobytes()
+
+    out = b""
+
+    def field(name, value):
+        nonlocal out
+        out += text(name) + value
+
+    field("mask", array(record.mask, "<u1"))
+    field("blemish", array(record.blemish, "<u1"))
+    for name in ("dynamic_roi_map", "static_roi_map"):
+        field(name, array(getattr(record, name), "<i8"))
+    for name in ("dynamic_index_mapping", "static_index_mapping"):
+        field(name, array(getattr(record, name), "<i8"))
+    for name in ("dynamic_num_pts", "static_num_pts"):
+        field(name, array(getattr(record, name), "<i8"))
+    for prefix in ("dynamic", "static"):
+        for i in (0, 1):
+            field(
+                f"{prefix}_v_list_dim{i}",
+                array(getattr(record, f"{prefix}_v_list")[i], "<f8"),
+            )
+    for name in ("map_names", "map_units"):
+        field(name, u64(2) + b"".join(text(s) for s in getattr(record, name)))
+    body = b""
+    for key in sorted(record.geometry):
+        value = record.geometry[key]
+        body += text(key) + (
+            b"s" + text(value)
+            if isinstance(value, str)
+            else b"f" + struct.pack("<d", value)
+        )
+    field("geometry", u64(len(record.geometry)) + body)
+    field(
+        "scattering",
+        b"\x00"
+        if record.scattering is None
+        else b"\x01" + array(record.scattering, "<f4"),
+    )
+    return hashlib.sha256(out).hexdigest()
+
+
+# Computed once by _spec_digest and pinned: a change to field order, framing, widths
+# or the scattering marker must break these, in the writer and the reader alike.
+DIGEST_VECTORS = {
+    (False, True): "17684ef0b5e6331160489915c2e943e371c2b50df90e49053ff42ed1c0d24b64",
+    (True, False): "0630946e965355253631d83f63c60909df14db5131a8e922bbe0a045c6cfe95a",
+    (False, False): "79fd0d3ede11e7819615b44674d8a071a934b6dde1abf9844eab52c527b26583",
+    (True, True): "a4bc7ac805370855f9142b9e226d5b4b71cb12efb94e4934e59195e72fd5c844",
+}
+
+
+@pytest.mark.parametrize(("reflection", "scattering"), sorted(DIGEST_VECTORS))
+def test_digest_matches_an_independently_encoded_vector(
+    tmp_path, reflection, scattering
+):
+    record = _independent_record(reflection=reflection, scattering=scattering)
+    expected = DIGEST_VECTORS[(reflection, scattering)]
+    assert _spec_digest(record) == expected
+    assert partition_digest(record) == expected
+    write_partition_file(record, tmp_path / "p.h5")
+    with h5py.File(tmp_path / "p.h5", "r") as f:
+        assert f["/qmap"].attrs["content_sha256"] == expected
+    assert partition_digest(read_partition_file(tmp_path / "p.h5")) == expected
+
+
+def _dataset_layout(group):
+    """name -> (numpy dtype string or "vlen-utf8", shape, sorted attribute names)."""
+    layout = {}
+    for name, dset in group.items():
+        info = h5py.check_string_dtype(dset.dtype)
+        kind = (
+            "vlen-utf8"
+            if info is not None and info.encoding == "utf-8"
+            else dset.dtype.str
+        )
+        layout[name] = (kind, dset.shape, tuple(sorted(dset.attrs)))
+    return layout
+
+
+def test_on_disk_layout_is_pinned(tmp_path):
+    import xpcsviewer
+
+    record = _independent_record()
+    write_partition_file(record, tmp_path / "p.h5")
+    unit_attrs = ("unit",)
+    bin_attrs = ("name", "size", "unit")
+    with h5py.File(tmp_path / "p.h5", "r") as f:
+        assert list(f) == ["qmap"]
+        q = f["qmap"]
+        assert _dataset_layout(q) == {
+            "mask": ("|u1", (3, 4), ()),
+            "blemish": ("|u1", (3, 4), ()),
+            "dynamic_roi_map": ("|u1", (3, 4), ()),
+            "static_roi_map": ("|u1", (3, 4), ()),
+            "dynamic_num_pts": ("<i8", (2,), ()),
+            "static_num_pts": ("<i8", (2,), ()),
+            "dynamic_v_list_dim0": ("<f8", (2,), bin_attrs),
+            "dynamic_v_list_dim1": ("<f8", (2,), bin_attrs),
+            "static_v_list_dim0": ("<f8", (3,), bin_attrs),
+            "static_v_list_dim1": ("<f8", (2,), bin_attrs),
+            "dynamic_index_mapping": ("<i8", (3,), ()),
+            "static_index_mapping": ("<i8", (6,), ()),
+            "map_names": ("vlen-utf8", (2,), ()),
+            "map_units": ("vlen-utf8", (2,), ()),
+            "beam_center_x": ("<f8", (), unit_attrs),
+            "beam_center_y": ("<f8", (), unit_attrs),
+            "pixel_size": ("<f8", (), unit_attrs),
+            "detector_distance": ("<f8", (), unit_attrs),
+            "energy": ("<f8", (), unit_attrs),
+            "source_file": ("vlen-utf8", (), ()),
+            "scattering": ("<f4", (3, 4), ()),
+        }
+        for scalar, unit in (
+            ("beam_center_x", "pixel"),
+            ("beam_center_y", "pixel"),
+            ("pixel_size", "m"),
+            ("detector_distance", "m"),
+            ("energy", "keV"),
+        ):
+            assert q[scalar].attrs["unit"] == unit
+        for prefix, num_pts in (("dynamic", (2, 2)), ("static", (3, 2))):
+            for i in (0, 1):
+                attrs = q[f"{prefix}_v_list_dim{i}"].attrs
+                assert attrs["name"] == record.map_names[i]
+                assert attrs["unit"] == record.map_units[i]
+                assert attrs["size"] == num_pts[i]
+        assert list(q["map_names"].asstr()[()]) == ["q", "phi"]
+        assert list(q["map_units"].asstr()[()]) == ["Å⁻¹", "deg"]
+        assert q["source_file"].asstr()[()] == "/data/衰射/scan.h5"
+        assert set(q.attrs) == {
+            "content_sha256",
+            "version",
+            "xpcsviewer_artifact",
+            "layout_version",
+            "partition_options",
+            "geometry_source",
+            "mask_source",
+            "stype",
+            "swing_angle_horizontal",
+            "swing_angle_vertical",
+        }
+        assert q.attrs["layout_version"] == 1
+        assert q.attrs["xpcsviewer_artifact"] == "partition"
+        assert q.attrs["mask_source"] == "applied"
+        assert q.attrs["version"] == xpcsviewer.__version__
+        assert q.attrs["stype"] == "Transmission"
+        assert q.attrs["swing_angle_vertical"] == 0.5
+        assert len(q.attrs["content_sha256"]) == 64
+
+
+def test_scattering_is_omitted_and_note_written_only_when_present(tmp_path):
+    record = dataclasses.replace(
+        _independent_record(scattering=False), frame_note="averaged frame range unknown"
+    )
+    write_partition_file(record, tmp_path / "p.h5")
+    with h5py.File(tmp_path / "p.h5", "r") as f:
+        assert "scattering" not in f["qmap"]
+        assert f["qmap"].attrs["source_frame_note"] == "averaged frame range unknown"
+        assert "source_frames" not in f["qmap"].attrs
+
+
+@pytest.mark.parametrize(
+    ("labels", "dtype"),
+    [(255, "|u1"), (256, "<u2"), (65535, "<u2"), (65536, "<u4")],
+)
+def test_label_map_width_thresholds(tmp_path, labels, dtype):
+    from xpcsviewer.simplemask.partition_file import PartitionFile
+
+    ids = np.arange(1, labels + 1)[None, :]
+    record = PartitionFile(
+        mask=np.ones((1, labels), np.uint8),
+        blemish=np.ones((1, labels), np.uint8),
+        dynamic_roi_map=ids,
+        static_roi_map=ids,
+        dynamic_num_pts=(labels, 1),
+        static_num_pts=(labels, 1),
+        dynamic_v_list=(np.linspace(0.1, 0.2, labels), np.array([0.0])),
+        static_v_list=(np.linspace(0.1, 0.2, labels), np.array([0.0])),
+        dynamic_index_mapping=np.arange(labels),
+        static_index_mapping=np.arange(labels),
+        map_names=("q", "phi"),
+        map_units=("nm", "deg"),
+        geometry=_independent_record().geometry,
+        source_file="",
+        scattering=None,
+        attrs={"partition_options": "{}", "geometry_source": "{}"},
+        length_unit_source="file",
+    )
+    write_partition_file(record, tmp_path / "p.h5")
+    with h5py.File(tmp_path / "p.h5", "r") as f:
+        assert f["qmap/dynamic_roi_map"].dtype.str == dtype
+        assert f["qmap/static_roi_map"].dtype.str == dtype
+    back = read_partition_file(tmp_path / "p.h5")
+    np.testing.assert_array_equal(back.dynamic_roi_map, ids)
