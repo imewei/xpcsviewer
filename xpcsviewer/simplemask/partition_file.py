@@ -180,8 +180,13 @@ def _validate(
                 )
     for name in ("map_names", "map_units"):
         value = getattr(record, name)
-        if len(value) != 2 or not all(_is_text(s) for s in value):
-            raise _fail(f"{name}: must be two strings, got {value!r}")
+        # A bare string of two characters has length 2 and character elements.
+        if (
+            not isinstance(value, (tuple, list))
+            or len(value) != 2
+            or not all(_is_text(s) for s in value)
+        ):
+            raise _fail(f"{name}: must be a pair of two strings, got {value!r}")
 
     if after_v_lists is not None:
         after_v_lists()
@@ -226,10 +231,18 @@ def _validate(
             raise _fail(f"{key}: must be finite and positive, got {value}")
 
     scattering = record.scattering
-    if scattering is not None and (
-        not isinstance(scattering, np.ndarray) or scattering.ndim != 2
-    ):
-        raise _fail("scattering: must be a 2-D array or None")
+    if scattering is not None:
+        if not isinstance(scattering, np.ndarray) or scattering.ndim != 2:
+            raise _fail("scattering: must be a 2-D array or None")
+        # Before any cast to float32: a complex image would silently lose its
+        # imaginary part, and another detector's image is not this partition's.
+        if scattering.dtype.kind not in "iuf":
+            raise _fail(f"scattering: unsupported dtype {scattering.dtype}")
+        if scattering.shape != record.mask.shape:
+            raise _fail(
+                f"scattering: shape {scattering.shape} must equal the mask shape "
+                f"{record.mask.shape}"
+            )
 
     if not _is_text(record.source_file):
         raise _fail(

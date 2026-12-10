@@ -769,6 +769,42 @@ UNREADABLE_RECORDS = {  # name -> (record -> record the reader would refuse, tex
         lambda r: dataclasses.replace(r, scattering=np.ones(4, np.float32)),
         "scattering",
     ),
+    "scattering_wrong_shape": (
+        lambda r: dataclasses.replace(r, scattering=np.ones((0, 3), np.float32)),
+        "scattering.*shape",
+    ),
+    "scattering_transposed_shape": (
+        lambda r: dataclasses.replace(r, scattering=np.ones((4, 8), np.float32)),
+        "scattering.*shape",
+    ),
+    "scattering_complex": (
+        lambda r: dataclasses.replace(r, scattering=r.scattering.astype(complex)),
+        "scattering.*dtype",
+    ),
+    "scattering_bool": (
+        lambda r: dataclasses.replace(r, scattering=r.scattering > 0),
+        "scattering.*dtype",
+    ),
+    "scattering_text": (
+        lambda r: dataclasses.replace(r, scattering=r.scattering.astype(str)),
+        "scattering.*dtype",
+    ),
+    "map_names_scalar_string": (
+        lambda r: dataclasses.replace(r, map_names="qx"),
+        "map_names",
+    ),
+    "map_units_scalar_string": (
+        lambda r: dataclasses.replace(r, map_units="mm"),
+        "map_units",
+    ),
+    "map_names_three": (
+        lambda r: dataclasses.replace(r, map_names=("q", "phi", "x")),
+        "map_names",
+    ),
+    "map_units_nested": (
+        lambda r: dataclasses.replace(r, map_units=(("a", "b"), "c")),
+        "map_units",
+    ),
     "source_file_relative": (
         lambda r: dataclasses.replace(r, source_file="rel/input.h5"),
         "source_file",
@@ -1232,3 +1268,34 @@ def test_timedelta_labels_are_refused_when_writing(partitioned, tmp_path):
             dataclasses.replace(rec, static_roi_map=labels), tmp_path / "t.h5"
         )
     assert not (tmp_path / "t.h5").exists()
+
+
+@pytest.mark.parametrize("dtype", [np.int16, np.int64, np.float32, np.float64])
+def test_signed_counts_and_invalid_pixel_markers_still_save(
+    partitioned, tmp_path, dtype
+):
+    record = partitioned.build_partition_record()
+    image = np.full(record.mask.shape, 5).astype(dtype)
+    image[0, 0] = -1  # the loader's invalid-pixel marker
+    write_partition_file(
+        dataclasses.replace(record, scattering=image), tmp_path / "p.h5"
+    )
+    back = read_partition_file(tmp_path / "p.h5")
+    assert back.scattering.dtype == np.float32 and back.scattering[0, 0] == -1
+
+
+def test_a_stored_scattering_of_another_shape_is_refused(partitioned, tmp_path):
+    path = write_versionless(partitioned, tmp_path, "m")
+    with h5py.File(path, "r+") as f:
+        f["/qmap"].create_dataset("scattering", data=np.ones((2, 2), np.float32))
+    with pytest.raises(PartitionValidationError, match="scattering.*shape"):
+        read_partition_file(path, length_unit="m")
+
+
+def test_a_list_of_two_names_is_a_valid_axis_container(partitioned, tmp_path):
+    record = partitioned.build_partition_record()
+    write_partition_file(
+        dataclasses.replace(record, map_names=list(record.map_names)),
+        tmp_path / "p.h5",
+    )
+    assert read_partition_file(tmp_path / "p.h5").map_names == record.map_names
