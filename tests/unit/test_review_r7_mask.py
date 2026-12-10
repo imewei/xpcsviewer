@@ -288,7 +288,8 @@ def test_r7_02_raw_open_replaces_the_hand_off_protection(env, qtbot, tmp_path):
     _leave_the_viewer(env, "A.h5")
     raw = Path(write_raw(tmp_path / "raw.h5", np.full((2, 4, 4), 7, np.uint16)))
     open_raw(qtbot, editor, str(raw))
-    assert "source_file" not in editor.kernel.metadata
+    # the viewer's hand-off source is gone; the raw file is now the recorded source
+    assert editor.kernel.metadata["source_file"] == str(raw)
     assert str(raw) in editor._protected_paths()
     assert str(env.a_path) not in editor._protected_paths()
     before = raw.read_bytes()

@@ -85,11 +85,14 @@ def read_nexus_metadata(
     keymap: dict[str, str],
     optional_fields: list[str] | None = None,
     metadata_fname: str | None = None,
+    inspected: list[str] | None = None,
 ) -> tuple[dict[str, object | None], str]:
     """Locate and read NeXus metadata for ``fname``.
 
     Discovery order: an explicit valid ``metadata_fname`` override, then
-    ``fname`` itself, then a sibling ``*_metadata.hdf`` file.
+    ``fname`` itself, then a sibling ``*_metadata.hdf`` file. Every file other
+    than ``fname`` is appended to ``inspected`` (when given) as soon as it is
+    selected, before it is opened, whether or not it turns out to be usable.
 
     Returns:
         tuple: ``(metadata_dict, meta_fname)``.
@@ -97,6 +100,8 @@ def read_nexus_metadata(
     Raises:
         FileNotFoundError: If no source has all required fields.
     """
+    if metadata_fname and inspected is not None:
+        inspected.append(metadata_fname)
     if metadata_fname and has_nexus_fields(metadata_fname, keymap, optional_fields):
         meta_fname = metadata_fname
     elif has_nexus_fields(fname, keymap, optional_fields):
@@ -109,6 +114,8 @@ def read_nexus_metadata(
                 metadata_fname,
             )
         meta_fname = find_metadata_file(fname)
+        if inspected is not None:
+            inspected.append(meta_fname)
         if not has_nexus_fields(meta_fname, keymap, optional_fields):
             raise FileNotFoundError(f"No valid metadata found in {meta_fname}")
 

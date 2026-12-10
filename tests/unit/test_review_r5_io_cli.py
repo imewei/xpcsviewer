@@ -340,6 +340,9 @@ def test_r5_03_no_other_code_stats_a_file_to_decide_the_revision():
     # output's permission bits; neither value is a cache key
     for call in ("stat", "st_dev", "st_ino", "st_size", "st_mtime_ns"):
         allowed["module/average_toolbox.py", call] = "in-job change detection"
+    # publish_file's file_identity and mode: what the user confirmed replacing
+    for call in ("stat", "st_dev", "st_ino", "st_mtime_ns"):
+        allowed["utils/atomic_publish.py", call] = "confirmed-replacement identity"
     pattern = re.compile(
         r"\b(stat)\(|\b(getmtime|getctime|getsize|st_ino|st_dev|st_size|"
         r"st_[mca]time\w*)\b"

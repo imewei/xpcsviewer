@@ -8,6 +8,7 @@ automatically by the base class; this file only implements do_work()).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -21,16 +22,28 @@ from xpcsviewer.simplemask.reader.formats import HdfDataset, get_format_loader
 from xpcsviewer.threading.async_workers import BaseAsyncWorker
 
 
-class RawFileLoadResult(TypedDict):
-    """Shape of the dict RawFileLoadWorker.do_work() returns on success."""
+class RawLoad(TypedDict):
+    """What :func:`load_raw_average` returns: one averaged raw detector image."""
 
     scattering: np.ndarray
     metadata: dict[str, Any]
     metadata_is_placeholder: bool
     source_path: str
     frame_count: int | None
-    request_id: str
+    # Half-open averaged range; None for a 2-D image or when ``frame_note`` is set.
+    frame_range: tuple[int, int] | None
+    # "" when ``frame_range`` is accurate or the source is a single image.
+    frame_note: str
+    input_paths: tuple[str, ...]
+    # False when ``input_paths`` may miss files read (virtual dataset sources).
+    inputs_complete: bool
     qmap_result: tuple[dict[str, np.ndarray], dict[str, str]]
+
+
+class RawFileLoadResult(RawLoad):
+    """Shape of the dict RawFileLoadWorker.do_work() returns on success."""
+
+    request_id: str
 
 
 class RawFramePreviewResult(TypedDict):
@@ -72,6 +85,92 @@ class RawFramePreviewWorker(BaseAsyncWorker):
         }
 
 
+def load_raw_average(
+    path: str,
+    beamline: str,
+    *,
+    begin_idx: int = 0,
+    num_frames: int = -1,
+    check_cancelled: Callable[[], None] | None = None,
+    label: str | None = None,
+) -> RawLoad:
+    """Load the requested average and validate its geometry before installation.
+
+    ``num_frames``: ``> 0`` that many, ``0`` all from ``begin_idx``, ``< 0`` the
+    first ``max(1000, total // 5)`` frames (the GUI default). ``label`` names the
+    file in error messages (default ``path``).
+    """
+    cancelled = check_cancelled or (lambda: None)
+    source_path = str(Path(path).absolute())
+    try:
+        cancelled()
+        reader = get_reader(beamline, source_path)
+        reader.prepare_data(
+            begin_idx=begin_idx,
+            num_frames=num_frames,
+            num_processes=1,
+            check_cancelled=check_cancelled,
+        )
+        cancelled()
+        assert reader.metadata is not None
+        scattering = reader.scat
+        if (
+            not isinstance(scattering, np.ndarray)
+            or scattering.ndim != 2
+            or not scattering.size
+        ):
+            raise ValueError("expected a nonempty 2-D scattering image")
+        metadata = to_kernel_metadata(reader.metadata, reader.stype)
+        if metadata["shape"] != scattering.shape:
+            raise ValueError(
+                f"geometry shape {metadata['shape']} does not match "
+                f"scattering image shape {scattering.shape}"
+            )
+        for key, name in (
+            ("det_dist", "detector_distance"),
+            ("pix_dim", "pixel_size"),
+            ("energy", "energy"),
+        ):
+            value = metadata[key]
+            if not np.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+        for key, name in (("bcx", "beam_center_x"), ("bcy", "beam_center_y")):
+            if not np.isfinite(metadata[key]):
+                raise ValueError(f"{name} must be finite")
+        qmap_result = compute_qmap(reader.stype, metadata)
+        frame_count = reader.frame_count
+        frame_note = reader.frame_note
+        frame_range = None
+        # The range and total come from the read that made the average: a stack
+        # that grew since the first inspection must not misreport what was averaged.
+        read = reader.averaged_frames
+        if read is not None:
+            frame_count = read[2]
+            if not frame_note:
+                frame_range = (read[0], read[1])
+        elif frame_count is not None and not frame_note:
+            frame_note = "averaged frame range unverified"
+        input_paths = reader.input_paths
+        inputs_complete = reader.inputs_complete
+    except InterruptedError:
+        raise
+    except Exception as exc:
+        raise RawDataReadError(label or path, exc) from exc
+
+    return {
+        "scattering": scattering,
+        "metadata": metadata,
+        "metadata_is_placeholder": reader.metadata_is_placeholder,
+        "source_path": source_path,
+        "frame_count": frame_count,
+        "frame_range": frame_range,
+        "frame_note": frame_note,
+        "input_paths": input_paths,
+        "inputs_complete": inputs_complete,
+        "qmap_result": qmap_result,
+    }
+
+
 class RawFileLoadWorker(BaseAsyncWorker):
     """Loads a raw detector file and adapts it to SimpleMaskKernel's schema.
 
@@ -99,55 +198,13 @@ class RawFileLoadWorker(BaseAsyncWorker):
     def do_work(self) -> RawFileLoadResult:
         """Load the requested average and validate its geometry before installation."""
         self.emit_status(f"Reading {self.path}...")
-        try:
-            self.check_cancelled()
-            reader = get_reader(self.beamline, self.source_path)
-            reader.prepare_data(
-                begin_idx=self.begin_idx,
-                num_frames=self.num_frames,
-                num_processes=1,
-                check_cancelled=self.check_cancelled,
-            )
-            self.check_cancelled()
-            assert reader.metadata is not None
-            scattering = reader.scat
-            if (
-                not isinstance(scattering, np.ndarray)
-                or scattering.ndim != 2
-                or not scattering.size
-            ):
-                raise ValueError("expected a nonempty 2-D scattering image")
-            metadata = to_kernel_metadata(reader.metadata, reader.stype)
-            if metadata["shape"] != scattering.shape:
-                raise ValueError(
-                    f"geometry shape {metadata['shape']} does not match "
-                    f"scattering image shape {scattering.shape}"
-                )
-            for key, name in (
-                ("det_dist", "detector_distance"),
-                ("pix_dim", "pixel_size"),
-                ("energy", "energy"),
-            ):
-                value = metadata[key]
-                if not np.isfinite(value) or value <= 0:
-                    raise ValueError(f"{name} must be finite and positive")
-            for key, name in (("bcx", "beam_center_x"), ("bcy", "beam_center_y")):
-                if not np.isfinite(metadata[key]):
-                    raise ValueError(f"{name} must be finite")
-            qmap_result = compute_qmap(reader.stype, metadata)
-            frame_count = reader.frame_count
-        except InterruptedError:
-            raise
-        except Exception as exc:
-            raise RawDataReadError(self.path, exc) from exc
-
+        load = load_raw_average(
+            self.source_path,  # absolute since construction: a later chdir changes nothing
+            self.beamline,
+            label=self.path,
+            begin_idx=self.begin_idx,
+            num_frames=self.num_frames,
+            check_cancelled=self.check_cancelled,
+        )
         self.emit_status("Read complete")
-        return {
-            "scattering": scattering,
-            "metadata": metadata,
-            "metadata_is_placeholder": reader.metadata_is_placeholder,
-            "source_path": self.source_path,
-            "frame_count": frame_count,
-            "request_id": self.worker_id,
-            "qmap_result": qmap_result,
-        }
+        return {**load, "request_id": self.worker_id}

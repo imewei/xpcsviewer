@@ -11,6 +11,7 @@ process-pool path below is a real bottleneck.
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable
 from typing import cast
 
@@ -88,6 +89,79 @@ def resolve_frame_range(
     return num_frames
 
 
+_VDS_DEPTH_CAP = 8
+
+
+def _vds_candidates(name: str, home: str) -> list[str]:
+    """Every file HDF5 may open for the virtual source ``name`` of a dataset in ``home``.
+
+    A superset of HDF5's lookup (``HDF5_VDS_PREFIX``, the name as given, the
+    holding file's directory, and the name's basename there, for a relocated
+    source); a candidate that does not exist is harmless to a destination guard.
+    Spelled without collapsing ``..``.
+    """
+    origin = os.path.dirname(home)
+    found: list[str] = []
+    env = os.environ.get("HDF5_VDS_PREFIX", "")
+    for prefix in dict.fromkeys([env, *env.split(os.pathsep)]):
+        if prefix:
+            prefix = prefix.replace("${ORIGIN}", origin)
+            found += [os.path.join(prefix, name), prefix + os.sep + name.lstrip(os.sep)]
+    found += [
+        os.path.join(os.getcwd(), name),
+        os.path.join(origin, name),
+        os.path.join(origin, os.path.basename(name)),
+    ]
+    return found
+
+
+def _collect_files(
+    dataset: h5py.Dataset, depth: int, seen: set[tuple[str, str]], out: list[str]
+) -> None:
+    home = dataset.file.filename
+    out.append(home)
+    if not dataset.is_virtual:
+        return
+    if depth >= _VDS_DEPTH_CAP:
+        logger.warning("virtual dataset nesting deeper than %d: not followed", depth)
+        return
+    for mapping in dataset.virtual_sources():
+        if mapping.file_name == ".":
+            continue
+        for candidate in _vds_candidates(mapping.file_name, home):
+            if not os.path.isfile(candidate):
+                continue  # known absent: a new output may take that name
+            out.append(candidate)
+            key = (os.path.abspath(candidate), mapping.dset_name)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                with h5py.File(candidate, "r") as f:
+                    if mapping.dset_name in f:
+                        _collect_files(f[mapping.dset_name], depth + 1, seen, out)
+            except Exception:
+                logger.warning("could not inspect %s", candidate, exc_info=True)
+
+
+def dataset_files(dataset: h5py.Dataset) -> tuple[str, ...]:
+    """Files this open dataset is read from: its own and a virtual dataset's sources.
+
+    Virtual sources are listed, best effort, from where HDF5 may look (see
+    :func:`_vds_candidates`; only files that exist) and followed through nested
+    virtual datasets. The list of a virtual dataset is not exhaustive (the
+    caller must treat the inputs as incomplete); anything that cannot be listed
+    is logged and skipped.
+    """
+    out: list[str] = []
+    try:
+        _collect_files(dataset, 0, set(), out)
+    except Exception:
+        logger.warning("could not list the sources of %s", dataset.name, exc_info=True)
+        out.append(dataset.file.filename)
+    return tuple(dict.fromkeys(out))
+
+
 def average_frames_parallel(
     file_path: str,
     dataset_name: str = "/entry/data/data",
@@ -97,11 +171,16 @@ def average_frames_parallel(
     num_processes: int | None = None,
     *,
     check_cancelled: Callable[[], None] | None = None,
+    on_range: Callable[[int, int, int], None] | None = None,
+    on_dataset: Callable[[h5py.Dataset], None] | None = None,
 ) -> np.ndarray:
     """Return the per-pixel mean image over a range of frames in a 3-D HDF5 stack.
 
     See :func:`resolve_frame_range` for ``num_frames`` semantics. If provided,
-    ``check_cancelled`` runs before each single-process chunk read.
+    ``check_cancelled`` runs before each single-process chunk read, and
+    ``on_range(begin, end, total)`` receives the range this call averages
+    (``total`` is the stack length it saw, not an earlier inspection's), and
+    ``on_dataset`` the open dataset it reads.
 
     Returns:
         np.ndarray: 2-D ``float32`` mean image.
@@ -114,10 +193,14 @@ def average_frames_parallel(
         if dataset.ndim != 3:
             raise ValueError("expected a 3-D (frame, y, x) dataset")
 
+        if on_dataset is not None:
+            on_dataset(dataset)
         total_frames = dataset.shape[0]
         logger.info("Total frames in dataset: %d", total_frames)
         num_frames = resolve_frame_range(total_frames, start_frame, num_frames)
         stop = start_frame + num_frames
+        if on_range is not None:
+            on_range(start_frame, stop, total_frames)
         logger.info(
             "Averaging frames [%d, %d) of %d%s",
             start_frame,

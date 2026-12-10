@@ -678,3 +678,22 @@ def test_r8_session_g2_q_index_is_not_a_saved_ordinal():
     xv = sys.modules["xpcsviewer.xpcs_viewer"]
     assert "sb_g2_bayesian_qidx" not in {row[1] for row in xv._SESSION_CONTROLS}
     assert "g2_q_index" not in {row[0] for row in xv._SESSION_CONTROLS}
+
+
+def test_default_qmap_file_opens_with_all_geometry_assumed(saxs, monkeypatch):
+    monkeypatch.setattr(
+        sys.modules["xpcsviewer.xpcs_viewer"], "has_placeholder_qmap", lambda xf: True
+    )
+    _click(saxs.view, 0)
+    saxs.view.open_simplemask()  # returns None; the window is the attribute
+    editor = saxs.view._simplemask_window
+    try:
+        assert editor.kernel.assumed_geometry() == {
+            "bcx",
+            "bcy",
+            "det_dist",
+            "pix_dim",
+            "energy",
+        }
+    finally:
+        editor.close()

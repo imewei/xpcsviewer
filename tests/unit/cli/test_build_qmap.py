@@ -1,0 +1,605 @@
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import h5py
+import numpy as np
+import pytest
+
+from tests.unit.simplemask.conftest import (
+    _image_file,
+    _vds_scan,
+    _write_raw_scan,
+    symlink_or_skip,
+)
+from xpcsviewer.cli.build_qmap import add_build_qmap_parser, run_build_qmap
+from xpcsviewer.simplemask.partition_file import read_partition_file
+from xpcsviewer.simplemask.reader import SUPPORTED_BEAMLINES
+
+BINS = [
+    "--bcx",
+    "4",
+    "--bcy",
+    "4",
+    "--dq-num",
+    "2",
+    "--sq-num",
+    "4",
+    "--dp-num",
+    "1",
+    "--sp-num",
+    "1",
+]
+
+
+GEOMETRY = ["--det-dist-mm", "4000", "--pix-dim-mm", "0.075", "--energy-kev", "10"]
+
+
+def run(argv):
+    p = argparse.ArgumentParser()
+    add_build_qmap_parser(p.add_subparsers(dest="cmd"))
+    return run_build_qmap(p.parse_args(["build-qmap", *argv]))
+
+
+@pytest.fixture
+def raw(tmp_path):
+    return Path(_write_raw_scan(tmp_path / "scan.h5", np.full((8, 8), 10.0)))
+
+
+@pytest.fixture
+def stack(tmp_path):  # 1200 frames: above the 1000-frame subset threshold
+    return _write_raw_scan(tmp_path / "stack.h5", np.ones((1200, 8, 8), np.uint16))
+
+
+def test_build_qmap_writes_file(tmp_path, raw):
+    assert run([str(raw), "-o", str(tmp_path / "q.h5"), *BINS]) == 0
+    rec = read_partition_file(tmp_path / "q.h5")
+    assert (
+        rec.static_num_pts == (4, 1)
+        and json.loads(rec.attrs["geometry_source"])["bcx"] == "user"
+    )
+
+
+def test_default_averages_every_frame_and_records_it(tmp_path, stack):
+    assert run([stack, "-o", str(tmp_path / "q.h5"), *BINS]) == 0
+    rec = read_partition_file(tmp_path / "q.h5")
+    assert json.loads(rec.attrs["source_frames"]) == {
+        "begin": 0,
+        "end": 1200,
+        "total": 1200,
+    }
+    assert rec.frame_note == ""
+    with h5py.File(tmp_path / "q.h5", "r") as f:
+        assert "source_frame_note" not in f["/qmap"].attrs  # known range: no note
+
+
+def test_requested_range_is_recorded(tmp_path, stack):
+    assert (
+        run(
+            [
+                stack,
+                "-o",
+                str(tmp_path / "q.h5"),
+                "--begin-idx",
+                "100",
+                "--num-frames",
+                "50",
+                *BINS,
+            ]
+        )
+        == 0
+    )
+    assert json.loads(
+        read_partition_file(tmp_path / "q.h5").attrs["source_frames"]
+    ) == {"begin": 100, "end": 150, "total": 1200}
+
+
+def test_unknown_range_average_stores_the_note(tmp_path, stack, monkeypatch):
+    from xpcsviewer.simplemask.reader.base_reader import FileReader
+
+    monkeypatch.setattr(
+        FileReader, "frame_note", property(lambda self: "averaged frame range unknown")
+    )
+    assert run([stack, "-o", str(tmp_path / "q.h5"), *BINS]) == 0
+    rec = read_partition_file(tmp_path / "q.h5")
+    assert (
+        rec.frame_note == "averaged frame range unknown"
+        and "source_frames" not in rec.attrs
+    )
+
+
+def test_num_frames_zero_is_a_usage_error(stack, tmp_path):
+    with pytest.raises(SystemExit) as e:
+        run([stack, "-o", str(tmp_path / "q.h5"), "--num-frames", "0"])
+    assert e.value.code == 2
+
+
+def test_mask_output_alias_refused(tmp_path, raw):
+    mask = tmp_path / "mask.h5"
+    with h5py.File(mask, "w") as f:
+        f["mask"] = np.ones((8, 8), np.uint8)
+    before = mask.read_bytes()
+    assert (
+        run([str(raw), "--mask", str(mask), "-o", str(mask), "--overwrite", *BINS]) == 1
+    )
+    assert mask.read_bytes() == before
+
+
+def test_metadata_sidecar_is_protected(tmp_path, capsys):
+    bare = (
+        tmp_path / "scan.h5"
+    )  # image only: the reader must find scan_metadata.hdf beside it
+    with h5py.File(bare, "w") as f:
+        f["/entry/data/data"] = np.full((8, 8), 10.0)
+    sidecar = Path(
+        _write_raw_scan(tmp_path / "scan_metadata.hdf", np.zeros((8, 8)), distance=4.0)
+    )
+    before = sidecar.read_bytes()
+    assert run([str(bare), "-o", str(sidecar), "--overwrite", *BINS]) == 1
+    assert sidecar.read_bytes() == before and "input file" in capsys.readouterr().err
+
+
+def test_nondefault_mask_key(tmp_path, raw):
+    mask = tmp_path / "mask.h5"
+    m = np.ones((8, 8), np.uint8)
+    m[0, 0] = 0
+    with h5py.File(mask, "w") as f:
+        f["/exchange/mask"] = m
+    assert (
+        run(
+            [
+                str(raw),
+                "--mask",
+                str(mask),
+                "--mask-key",
+                "/exchange/mask",
+                "-o",
+                str(tmp_path / "q.h5"),
+                *BINS,
+            ]
+        )
+        == 0
+    )
+    assert read_partition_file(tmp_path / "q.h5").mask[0, 0] == 0
+
+
+def test_placeholder_geometry_without_flags_fails(tmp_path, capsys):
+    bare = tmp_path / "bare.h5"
+    with h5py.File(bare, "w") as f:
+        f["/entry/data/data"] = np.full((8, 8), 10.0)  # no metadata: placeholder
+    assert run([str(bare), "-o", str(tmp_path / "q.h5")]) == 1
+    assert "assumed" in capsys.readouterr().err and not (tmp_path / "q.h5").exists()
+
+
+def test_flags_confirm_geometry(tmp_path):
+    bare = tmp_path / "bare.h5"
+    with h5py.File(bare, "w") as f:
+        f["/entry/data/data"] = np.full((8, 8), 10.0)
+    argv = [
+        str(bare),
+        "-o",
+        str(tmp_path / "q.h5"),
+        "--det-dist-mm",
+        "4000",
+        "--pix-dim-mm",
+        "0.075",
+        "--energy-kev",
+        "10",
+        *BINS,
+    ]
+    assert run(argv) == 0
+    assert read_partition_file(tmp_path / "q.h5").geometry[
+        "detector_distance_m"
+    ] == pytest.approx(4.0)
+
+
+def test_existing_output_needs_overwrite(tmp_path, raw):
+    out = tmp_path / "q.h5"
+    out.write_bytes(b"original")
+    assert (
+        run([str(raw), "-o", str(out), *BINS]) == 1 and out.read_bytes() == b"original"
+    )
+    assert run(
+        [str(raw), "-o", str(out), "--overwrite", *BINS]
+    ) == 0 and read_partition_file(out).static_num_pts == (4, 1)
+
+
+def test_output_equal_to_raw_is_refused(tmp_path, raw):
+    before = raw.read_bytes()
+    assert (
+        run([str(raw), "-o", str(raw), "--overwrite", *BINS]) == 1
+        and raw.read_bytes() == before
+    )
+
+
+def test_non_nesting_bins_fail(tmp_path, raw, capsys):
+    argv = [
+        str(raw),
+        "-o",
+        str(tmp_path / "q.h5"),
+        "--bcx",
+        "4",
+        "--bcy",
+        "4",
+        "--dq-num",
+        "3",
+        "--sq-num",
+        "5",
+        "--dp-num",
+        "1",
+        "--sp-num",
+        "1",
+    ]
+    assert (
+        run(argv) == 1
+        and "static bin 2 spans dynamic bins 1 and 2" in capsys.readouterr().err
+    )
+
+
+def test_beamline_choices_follow_reader():
+    p = argparse.ArgumentParser()
+    sub = add_build_qmap_parser(p.add_subparsers(dest="cmd"))
+    assert (
+        tuple(next(a for a in sub._actions if a.dest == "beamline").choices)
+        == SUPPORTED_BEAMLINES
+    )
+
+
+def test_help_smoke():
+    import subprocess
+    import sys
+
+    r = subprocess.run(
+        [sys.executable, "-m", "xpcsviewer.cli_main", "build-qmap", "--help"],
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows resolves '..' lexically, before a symlink is followed",
+)
+def test_symlink_dotdot_alias_of_the_raw_file_is_protected(tmp_path):
+    (tmp_path / "a" / "sub").mkdir(parents=True)
+    raw = Path(_write_raw_scan(tmp_path / "a" / "raw.h5", np.full((8, 8), 10.0)))
+    symlink_or_skip((tmp_path / "alias"), tmp_path / "a" / "sub")
+    via_alias = os.path.join(tmp_path, "alias", "..", "raw.h5")  # the OS opens a/raw.h5
+    before = raw.read_bytes()
+    # h5py.is_hdf5 rejects this spelling, so the geometry is a placeholder: confirm it.
+    argv = [via_alias, "-o", str(raw), "--overwrite", *GEOMETRY, *BINS]
+    assert run(argv) == 1
+    assert raw.read_bytes() == before
+
+
+def _link_to_detector(tmp_path):
+    detector = tmp_path / "detector.h5"
+    with h5py.File(detector, "w") as f:
+        f["image"] = np.full((8, 8), 10.0)
+    linking = Path(_write_raw_scan(tmp_path / "linking.h5", np.zeros((8, 8))))
+    with h5py.File(linking, "a") as f:
+        del f["/entry/data/data"]
+        f["/entry/data/data"] = h5py.ExternalLink("detector.h5", "/image")
+    return linking, detector
+
+
+def test_external_link_backing_file_is_protected(tmp_path):
+    linking, detector = _link_to_detector(tmp_path)
+    before = detector.read_bytes()
+    assert run([str(linking), "-o", str(detector), "--overwrite", *BINS]) == 1
+    assert detector.read_bytes() == before
+
+
+def test_unreadable_metadata_sidecar_is_still_protected(tmp_path):
+    bare = tmp_path / "scan.h5"
+    with h5py.File(bare, "w") as f:
+        f["/entry/data/data"] = np.full((8, 8), 10.0)
+    sidecar = tmp_path / "scan_metadata.hdf"
+    sidecar.write_bytes(b"not an hdf5 file")  # inspected, then the placeholder is used
+    assert run([str(bare), "-o", str(sidecar), "--overwrite", *GEOMETRY, *BINS]) == 1
+    assert sidecar.read_bytes() == b"not an hdf5 file"
+
+
+def test_raw_backed_save_records_the_source_file(tmp_path, raw):
+    assert run([str(raw), "-o", str(tmp_path / "q.h5"), *BINS]) == 0
+    assert read_partition_file(tmp_path / "q.h5").source_file == str(raw)
+
+
+def test_help_needs_neither_pyqtgraph_nor_the_loader():
+    code = (
+        "import sys, runpy\n"
+        "class Block:\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        "        if name.split('.')[0] == 'pyqtgraph':\n"
+        "            raise ImportError('blocked ' + name)\n"
+        "sys.meta_path.insert(0, Block())\n"
+        "sys.argv = ['xpcsviewer', sys.argv[1], '--help']\n"
+        "try:\n"
+        "    runpy.run_module('xpcsviewer.cli_main', run_name='__main__')\n"
+        "except SystemExit as e:\n"
+        "    sys.exit(e.code)\n"
+    )
+    for command in ("twotime", "build-qmap"):
+        r = subprocess.run(
+            [sys.executable, "-c", code, command], capture_output=True, text=True
+        )
+        assert r.returncode == 0, (command, r.stderr[-500:])
+
+
+def test_registry_drives_get_reader_and_choices(tmp_path, raw, monkeypatch):
+    from xpcsviewer.simplemask import reader as reader_pkg
+
+    entry = reader_pkg.READERS["APS_8IDI"]
+    monkeypatch.setitem(reader_pkg.READERS, "FAKE", entry)
+    assert type(reader_pkg.get_reader("FAKE", str(raw))).__name__ == "APS8IDIReader"
+    monkeypatch.delitem(reader_pkg.READERS, "APS_8IDI")
+    with pytest.raises(ValueError, match="unsupported beamline"):
+        reader_pkg.get_reader("APS_8IDI", str(raw))
+
+
+def test_retargeted_external_link_is_protected(tmp_path, monkeypatch):
+    from xpcsviewer.simplemask.reader.formats.hdf import HdfDataset
+
+    linking, _ = _link_to_detector(tmp_path)
+    retargeted = tmp_path / "retargeted.h5"
+    with h5py.File(retargeted, "w") as f:
+        f["image"] = np.full((8, 8), 30.0)
+    original_init = HdfDataset.__init__
+
+    def init_then_retarget(self, fname, *args, **kwargs):
+        original_init(self, fname, *args, **kwargs)  # the inspection sees detector.h5
+        with h5py.File(fname, "a") as f:
+            del f["/entry/data/data"]
+            f["/entry/data/data"] = h5py.ExternalLink("retargeted.h5", "/image")
+
+    monkeypatch.setattr(HdfDataset, "__init__", init_then_retarget)
+    before = retargeted.read_bytes()
+    assert run([str(linking), "-o", str(retargeted), "--overwrite", *BINS]) == 1
+    assert retargeted.read_bytes() == before
+
+
+@pytest.mark.parametrize("shape", [(8, 8), (2, 8, 8)])
+def test_virtual_dataset_sources_are_protected(tmp_path, shape):
+    source = tmp_path / "pieces.h5"
+    with h5py.File(source, "w") as f:
+        f["image"] = np.full(shape, 10.0)
+    vds = Path(_write_raw_scan(tmp_path / "vds.h5", np.zeros((8, 8))))
+    with h5py.File(vds, "a") as f:
+        del f["/entry/data/data"]
+        layout = h5py.VirtualLayout(shape=shape, dtype="f8")
+        layout[...] = h5py.VirtualSource("pieces.h5", "/image", shape=shape)
+        f.create_virtual_dataset("/entry/data/data", layout)
+    before = source.read_bytes()
+    assert run([str(vds), "-o", str(source), "--overwrite", *BINS]) == 1
+    assert source.read_bytes() == before
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows resolves '..' lexically, before a symlink is followed",
+)
+def test_raw_backed_save_keeps_an_absolute_alias_spelling(tmp_path):
+    (tmp_path / "a" / "sub").mkdir(parents=True)
+    _write_raw_scan(tmp_path / "a" / "raw.h5", np.full((8, 8), 10.0))
+    symlink_or_skip((tmp_path / "alias"), tmp_path / "a" / "sub")
+    via_alias = os.path.join(tmp_path, "alias", "..", "raw.h5")
+    out = tmp_path / "q.h5"
+    assert run([via_alias, "-o", str(out), *GEOMETRY, *BINS]) == 0
+    assert read_partition_file(out).source_file == via_alias
+
+
+def test_parser_choices_follow_the_live_registry(monkeypatch):
+    from xpcsviewer.constants import beamlines
+
+    monkeypatch.setitem(beamlines.READERS, "FAKE", beamlines.READERS["APS_8IDI"])
+    monkeypatch.delitem(beamlines.READERS, "APS_8IDI")
+    p = argparse.ArgumentParser()
+    add_build_qmap_parser(p.add_subparsers(dest="cmd"))
+    with pytest.raises(SystemExit):
+        p.parse_args(["build-qmap", "x", "-o", "y", "--beamline", "APS_8IDI"])
+    assert (
+        p.parse_args(["build-qmap", "x", "-o", "y", "--beamline", "FAKE"]).beamline
+        == "FAKE"
+    )
+
+
+def _assert_source_is_protected(tmp_path, scan, source):
+    # HDF5 really reads the source (an unrelated destination succeeds) ...
+    assert run([str(scan), "-o", str(tmp_path / "ok.h5"), *BINS]) == 0
+    # ... so it must not be replaceable.
+    before = source.read_bytes()
+    assert run([str(scan), "-o", str(source), "--overwrite", *BINS]) == 1
+    assert source.read_bytes() == before
+
+
+def test_vds_prefix_environment_source_is_protected(tmp_path, monkeypatch):
+    prefix = tmp_path / "prefix"
+    prefix.mkdir()
+    source = _image_file(prefix / "pieces.h5")
+    monkeypatch.setenv("HDF5_VDS_PREFIX", str(prefix))
+    _assert_source_is_protected(
+        tmp_path, _vds_scan(tmp_path / "vds.h5", "pieces.h5"), source
+    )
+
+
+def test_vds_cwd_fallback_source_is_protected(tmp_path, monkeypatch):
+    elsewhere = tmp_path / "cwd"
+    elsewhere.mkdir()
+    source = _image_file(elsewhere / "pieces.h5")
+    monkeypatch.chdir(elsewhere)
+    _assert_source_is_protected(
+        tmp_path, _vds_scan(tmp_path / "vds.h5", "pieces.h5"), source
+    )
+
+
+def test_vds_missing_absolute_source_relocated_beside_the_file_is_protected(tmp_path):
+    source = _image_file(tmp_path / "pieces.h5")
+    scan = _vds_scan(tmp_path / "vds.h5", "/no/such/dir/pieces.h5")
+    _assert_source_is_protected(tmp_path, scan, source)
+
+
+def test_nested_vds_source_is_protected(tmp_path):
+    leaf = _image_file(tmp_path / "leaf.h5")
+    with h5py.File(tmp_path / "mid.h5", "w") as f:
+        layout = h5py.VirtualLayout(shape=(8, 8), dtype="f8")
+        layout[...] = h5py.VirtualSource("leaf.h5", "/image", shape=(8, 8))
+        f.create_virtual_dataset("/image", layout)
+    _assert_source_is_protected(
+        tmp_path, _vds_scan(tmp_path / "vds.h5", "mid.h5"), leaf
+    )
+
+
+def _vds_shape_prefix_relocated(tmp_path, monkeypatch):
+    prefix = tmp_path / "prefix"
+    prefix.mkdir()
+    source = _image_file(prefix / "pieces.h5")
+    monkeypatch.setenv("HDF5_VDS_PREFIX", str(prefix))
+    return _vds_scan(tmp_path / "vds.h5", "/no/such/dir/pieces.h5"), source
+
+
+def _vds_shape_cwd_relocated(tmp_path, monkeypatch):
+    elsewhere = tmp_path / "cwd"
+    elsewhere.mkdir()
+    source = _image_file(elsewhere / "pieces.h5")
+    monkeypatch.chdir(elsewhere)
+    return _vds_scan(tmp_path / "vds.h5", "/no/such/dir/pieces.h5"), source
+
+
+def _vds_shape_same_file_mapping(tmp_path, monkeypatch):
+    with h5py.File(tmp_path / "mid.h5", "w") as f:
+        f["real"] = np.full((8, 8), 10.0)
+        layout = h5py.VirtualLayout(shape=(8, 8), dtype="f8")
+        layout[...] = h5py.VirtualSource(".", "/real", shape=(8, 8))
+        f.create_virtual_dataset("/image", layout)
+    return _vds_scan(tmp_path / "vds.h5", "mid.h5"), tmp_path / "mid.h5"
+
+
+def _vds_shape_chain_past_the_cap(tmp_path, monkeypatch):
+    depth = 11  # more links than the nesting cap
+    _image_file(tmp_path / f"f{depth}.h5")
+    for i in range(depth - 1, 0, -1):
+        with h5py.File(tmp_path / f"f{i}.h5", "w") as f:
+            layout = h5py.VirtualLayout(shape=(8, 8), dtype="f8")
+            layout[...] = h5py.VirtualSource(f"f{i + 1}.h5", "/image", shape=(8, 8))
+            f.create_virtual_dataset("/image", layout)
+    return _vds_scan(tmp_path / "vds.h5", "f1.h5"), tmp_path / f"f{depth}.h5"
+
+
+def _vds_shape_symlink_dotdot(tmp_path, monkeypatch):
+    if sys.platform == "win32":
+        pytest.skip("Windows resolves '..' lexically, before a symlink is followed")
+    (tmp_path / "sub").mkdir()
+    symlink_or_skip((tmp_path / "alias"), tmp_path / "sub")
+    source = _image_file(tmp_path / "pieces.h5")
+    return _vds_scan(tmp_path / "vds.h5", "alias/../pieces.h5"), source
+
+
+VDS_SHAPES = [
+    _vds_shape_prefix_relocated,
+    _vds_shape_cwd_relocated,
+    _vds_shape_same_file_mapping,
+    _vds_shape_chain_past_the_cap,
+    _vds_shape_symlink_dotdot,
+]
+
+
+@pytest.mark.parametrize("shape", VDS_SHAPES, ids=lambda f: f.__name__[11:])
+def test_overwrite_with_a_virtual_input_is_refused_but_a_new_file_saves(
+    tmp_path, monkeypatch, shape, capsys
+):
+    scan, source = shape(tmp_path, monkeypatch)
+    before = source.read_bytes()
+    assert run([str(scan), "-o", str(source), "--overwrite", *BINS]) == 1
+    assert "virtual datasets" in capsys.readouterr().err
+    assert source.read_bytes() == before
+    assert run([str(scan), "-o", str(tmp_path / "new.h5"), *BINS]) == 0
+
+
+def test_virtual_input_still_never_clobbers_without_overwrite(tmp_path):
+    scan = _vds_scan(tmp_path / "vds.h5", "pieces.h5")
+    _image_file(tmp_path / "pieces.h5")
+    out = tmp_path / "q.h5"
+    out.write_bytes(b"original")
+    assert run([str(scan), "-o", str(out), *BINS]) == 1
+    assert out.read_bytes() == b"original"
+
+
+def test_plain_and_external_link_inputs_keep_working_with_overwrite(tmp_path, raw):
+    linking, _ = _link_to_detector(tmp_path)
+    for n, scan in enumerate((raw, linking)):
+        out = tmp_path / f"q{n}.h5"
+        assert run([str(scan), "-o", str(out), *BINS]) == 0
+        assert run([str(scan), "-o", str(out), "--overwrite", *BINS]) == 0
+
+
+def test_absent_fallback_candidate_does_not_block_a_new_output(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    data.mkdir()
+    _image_file(data / "leaf.h5")
+    scan = _vds_scan(data / "vds.h5", "leaf.h5")
+    calling = tmp_path / "calling"
+    calling.mkdir()
+    monkeypatch.chdir(calling)
+    assert run([str(scan), "-o", str(calling / "leaf.h5"), *BINS]) == 0
+
+
+def test_symlink_retargeted_after_the_read_still_protects_the_original(
+    tmp_path, monkeypatch
+):
+    from xpcsviewer.simplemask import raw_file_worker
+
+    first = Path(_write_raw_scan(tmp_path / "A.h5", np.full((8, 8), 10.0)))
+    second = Path(_write_raw_scan(tmp_path / "B.h5", np.full((8, 8), 20.0)))
+    link = tmp_path / "link.h5"
+    symlink_or_skip(link, first)
+    real_load = raw_file_worker.load_raw_average
+
+    def load_then_retarget(*args, **kwargs):
+        load = real_load(*args, **kwargs)
+        link.unlink()
+        symlink_or_skip(link, second)  # the link no longer leads to A
+        return load
+
+    monkeypatch.setattr(raw_file_worker, "load_raw_average", load_then_retarget)
+    before = first.read_bytes()
+    assert run([str(link), "-o", str(first), "--overwrite", *BINS]) == 1
+    assert first.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "error,shown",
+    [(AssertionError(), "AssertionError"), (KeyError("x"), "KeyError: 'x'")],
+)
+def test_unexpected_error_names_its_type(
+    tmp_path, raw, monkeypatch, capsys, error, shown
+):
+    from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
+
+    def fail(self, *args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(SimpleMaskKernel, "compute_partition", fail)
+    assert run([str(raw), "-o", str(tmp_path / "q.h5"), *BINS]) == 1
+    assert f"build-qmap: {shown}" in capsys.readouterr().err
+
+
+def test_interrupt_exits_130():
+    code = (
+        "import sys\n"
+        "import xpcsviewer.cli.build_qmap as m\n"
+        "def interrupted(args):\n"
+        "    raise KeyboardInterrupt\n"
+        "m.run_build_qmap = interrupted\n"
+        "sys.argv = ['xpcsviewer', 'build-qmap', 'x.h5', '-o', 'y.h5']\n"
+        "from xpcsviewer import cli_main\n"
+        "cli_main.main()\n"
+    )
+    r = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120
+    )
+    assert r.returncode == 130, r.stderr[-500:]
+    assert "build-qmap: interrupted" in r.stderr

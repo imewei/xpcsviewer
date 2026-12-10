@@ -1,0 +1,140 @@
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+from xpcsviewer.simplemask import simplemask_kernel
+from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
+
+from .conftest import FULL
+
+GEOMETRY = {"bcx", "bcy", "det_dist", "pix_dim", "energy"}
+IMG = np.full((8, 8), 10.0)
+
+
+def _refuse(monkeypatch):
+    monkeypatch.setattr(
+        simplemask_kernel, "compute_qmap", Mock(side_effect=ValueError("bad"))
+    )
+
+
+def test_missing_keys_are_assumed():
+    k = SimpleMaskKernel()
+    k.read_data(IMG, {"bcx": 4.0, "bcy": 4.0})
+    assert k.assumed_geometry() == {"det_dist", "pix_dim", "energy"}
+    assert k.geometry_source() == {
+        "bcx": "file",
+        "bcy": "file",
+        "det_dist": "assumed",
+        "pix_dim": "assumed",
+        "energy": "assumed",
+    }
+
+
+def test_placeholder_flag_marks_all_five(kernel):
+    kernel.read_data(IMG, {**FULL, "geometry_is_placeholder": True})
+    assert (
+        kernel.assumed_geometry() == GEOMETRY
+        and "geometry_is_placeholder" not in kernel.metadata
+    )
+
+
+def test_confirm_with_unchanged_default_clears_key():
+    k = SimpleMaskKernel()
+    k.read_data(IMG, {"bcx": 4.0, "bcy": 4.0})
+    k.confirm_geometry({"energy": 10.0, "det_dist": 5000.0, "pix_dim": 0.075})
+    assert k.assumed_geometry() == frozenset()
+    assert k.geometry_source()["energy"] == "user"
+
+
+def test_overriding_a_file_value_records_user(kernel):
+    kernel.update_parameters({"det_dist": 4000.0})
+    assert kernel.geometry_source() == {
+        "bcx": "file",
+        "bcy": "file",
+        "det_dist": "user",
+        "pix_dim": "file",
+        "energy": "file",
+    }
+
+
+def test_resending_an_unchanged_file_value_keeps_file(kernel):
+    kernel.update_parameters({"det_dist": 5000.0})
+    assert kernel.geometry_source()["det_dist"] == "file"
+
+
+def test_failed_update_changes_nothing(kernel, monkeypatch):
+    before = (kernel.geometry_source(), dict(kernel.metadata))
+    _refuse(monkeypatch)
+    with pytest.raises(ValueError):
+        kernel.update_parameters({"det_dist": 4000.0})
+    assert (kernel.geometry_source(), dict(kernel.metadata)) == before
+
+
+def test_refused_calibration_keeps_valid_partition(partitioned, monkeypatch):
+    partition, qmap = partitioned.new_partition, partitioned.qmap
+    before = (dict(partitioned.metadata), partitioned._geometry_pending)
+    _refuse(monkeypatch)
+    with pytest.raises(ValueError):
+        partitioned.update_parameters({"det_dist": 4000.0})
+    assert partitioned.new_partition is partition and partitioned.qmap is qmap
+    assert (dict(partitioned.metadata), partitioned._geometry_pending) == before
+
+
+def test_refused_calibration_keeps_provenance(partitioned, monkeypatch):
+    before = partitioned.geometry_source()
+    _refuse(monkeypatch)
+    with pytest.raises(ValueError):
+        partitioned.update_parameters({"det_dist": 4000.0})
+    assert partitioned.geometry_source() == before
+
+
+def test_refused_calibration_keeps_pending_flag(kernel, monkeypatch):
+    kernel.set_geometry_pending(True)  # edits typed in the window, not yet applied
+    _refuse(monkeypatch)
+    with pytest.raises(ValueError):
+        kernel.update_parameters({"det_dist": 4000.0})
+    assert kernel._geometry_pending is True and kernel.new_partition is None
+
+
+def test_accepted_calibration_invalidates_partition(partitioned):
+    partitioned.update_parameters({"det_dist": 4000.0})
+    assert partitioned.new_partition is None and partitioned._geometry_pending is False
+
+
+def test_unchanged_calibration_keeps_partition(partitioned):
+    partition = partitioned.new_partition
+    partitioned.update_parameters({"det_dist": 5000.0})
+    assert partitioned.new_partition is partition
+
+
+def test_failed_confirmation_keeps_key(monkeypatch):
+    k = SimpleMaskKernel()
+    k.read_data(IMG, {"bcx": 4.0, "bcy": 4.0})
+    _refuse(monkeypatch)
+    with pytest.raises(ValueError):
+        k.confirm_geometry({"energy": -1.0})
+    assert "energy" in k.assumed_geometry()
+
+
+def test_beam_centre_fit_records_fit(kernel, monkeypatch):
+    monkeypatch.setattr(
+        simplemask_kernel,
+        "compute_center_from_ring",
+        Mock(return_value=(4.2, 3.9, {})),
+    )
+    kernel.find_beam_center()
+    assert kernel.geometry_source()["bcx"] == kernel.geometry_source()["bcy"] == "fit"
+
+
+def test_clear_data_resets(kernel):
+    kernel.clear_data()
+    assert kernel.geometry_source() == {} and kernel.assumed_geometry() == frozenset()
+
+
+def test_resending_the_same_nan_object_keeps_file():
+    n = float("nan")
+    k = SimpleMaskKernel()
+    k.read_data(IMG, {**FULL, "energy": n})
+    k.update_parameters({"energy": n})
+    assert k.geometry_source()["energy"] == "file"

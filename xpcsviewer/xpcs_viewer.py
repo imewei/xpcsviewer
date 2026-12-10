@@ -3356,6 +3356,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 "det_dist": det_dist * 1000.0 if det_dist is not None else None,
                 "pix_dim": pix_dim * 1000.0 if pix_dim is not None else None,
                 "energy": getattr(xf, "X_energy", None),
+                "geometry_is_placeholder": has_placeholder_qmap(xf),
                 "shape": detector_image.shape if detector_image is not None else None,
                 # The editor protects this file from Save Mask/Partition for as
                 # long as it shows its data, whatever the viewer later does with it.

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import abc
 import logging
+import os
 from typing import Any
 
 import numpy as np
@@ -73,11 +74,54 @@ class FileReader(abc.ABC):
         self.metadata_is_placeholder: bool = False
         self.shape: tuple[int, int] | None = None
         self.scat: np.ndarray | None = None
+        # Metadata files inspected (beyond ``fname``), even those that failed.
+        self._metadata_inputs: list[str] = []
 
     @property
     def frame_count(self) -> int | None:
         """Return the size of the frame stack when the format supplies one."""
         return None
+
+    @property
+    def frame_note(self) -> str:
+        """Why the averaged frame range is not recorded; ``""`` when it is known."""
+        return ""
+
+    @property
+    def averaged_frames(self) -> tuple[int, int, int] | None:
+        """``(begin, end, total)`` of the read that made :attr:`scat`, if verified."""
+        return None
+
+    @property
+    def _data_inputs(self) -> tuple[str, ...]:
+        """Files other than ``fname`` the image data was read from."""
+        return ()
+
+    @property
+    def inputs_complete(self) -> bool:
+        """Whether :attr:`input_paths` lists every file read (False: virtual datasets)."""
+        return True
+
+    @property
+    def input_paths(self) -> tuple[str, ...]:
+        """Absolute paths of every file read or inspected (after :meth:`prepare_data`).
+
+        Spelled as opened (``..`` is not collapsed), so a path guard resolves
+        symlinks the way the reader did, followed by the resolved real path of
+        each existing file as of this call.
+        """
+        meta_fname = (self.metadata or {}).get("meta_fname")
+        found = [
+            self.fname,
+            *self._data_inputs,
+            *self._metadata_inputs,
+            *([meta_fname] if isinstance(meta_fname, str) else []),
+        ]
+        paths = [p if os.path.isabs(p) else os.path.join(os.getcwd(), p) for p in found]
+        # Also the real files behind the spellings now: a link retargeted later
+        # must not unprotect what was read.
+        real = [os.path.realpath(p) for p in paths if os.path.exists(p)]
+        return tuple(dict.fromkeys([*paths, *real]))
 
     def prepare_data(
         self, *args: Any, metadata_fname: str | None = None, **kwargs: Any

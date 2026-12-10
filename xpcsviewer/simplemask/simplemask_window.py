@@ -46,6 +46,7 @@ from xpcsviewer.simplemask.drawing_tools import (
     ERASER_TOOL,
     get_tool_color,
 )
+from xpcsviewer.simplemask.partition_file import PartitionUnavailableError
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI
 from xpcsviewer.simplemask.raw_file_worker import (
     RawFileLoadResult,
@@ -56,6 +57,8 @@ from xpcsviewer.simplemask.raw_file_worker import (
 from xpcsviewer.simplemask.reader.formats import HDF5_SUFFIXES
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 from xpcsviewer.simplemask.ui.simplemask_ui import setup_ui
+from xpcsviewer.simplemask.utils import PartitionValidationError
+from xpcsviewer.utils.atomic_publish import FileIdentity, file_identity
 from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
 
 logger = logging.getLogger(__name__)
@@ -116,6 +119,7 @@ class SimpleMaskWindow(QMainWindow):
     btn_compute_partition: QPushButton
     btn_toggle_partition: QPushButton
     btn_export_partition: QPushButton
+    btn_save_partition: QPushButton
 
     btn_find_beam_center: QPushButton
 
@@ -172,6 +176,9 @@ class SimpleMaskWindow(QMainWindow):
         self._close_after_raw_open = False
         self._raw_source_path: str | None = None
         self._raw_source_frame_count: int | None = None
+        self._raw_input_paths: tuple[str, ...] = ()
+        # False: the raw data comes from files that cannot all be listed (VDS).
+        self._raw_inputs_complete = True
         self._raw_preview_worker: RawFramePreviewWorker | None = None
         self._raw_preview_pending: tuple[str, int, int, int] | None = None
         self._raw_preview_request_id = 0
@@ -247,6 +254,7 @@ class SimpleMaskWindow(QMainWindow):
         self.btn_compute_partition.clicked.connect(self._on_compute_partition)
         self.btn_toggle_partition.clicked.connect(self._on_toggle_partition)
         self.btn_export_partition.clicked.connect(self.export_partition_to_viewer)
+        self.btn_save_partition.clicked.connect(self._on_save_partition)
         for spinbox in (
             self.spin_dq_num,
             self.spin_sq_num,
@@ -438,6 +446,11 @@ class SimpleMaskWindow(QMainWindow):
             self._report_failed_save("mask", file_path, exc)
             return
 
+        if Path(file_path).exists() and self._refuse_replacing_with_unlisted_inputs(
+            "mask", file_path
+        ):
+            return
+
         if file_path != confirmed and Path(file_path).exists():
             # The file dialog only asked about the name without the extension.
             reply = QMessageBox.question(
@@ -462,6 +475,94 @@ class SimpleMaskWindow(QMainWindow):
         self.status_bar.showMessage(f"Mask saved to {Path(file_path).name}")
         logger.info(f"Saved mask to {file_path}")
 
+    def _choose_destination(
+        self, title: str, default_name: str
+    ) -> tuple[str, FileIdentity | None] | None:
+        """Ask for an output file; ``None`` when cancelled, refused or declined.
+
+        Returns the final path and the identity of the existing file the user
+        agreed to replace (``None`` for a new name).
+        """
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            title,
+            self._last_save_path or str(Path.home() / default_name),
+            "HDF5 Files (*.h5 *.hdf5);;All Files (*)",
+            options=QFileDialog.Option.DontConfirmOverwrite,
+        )
+        if not file_path:
+            return None
+        if not file_path.endswith((".h5", ".hdf5")):
+            file_path += ".h5"
+
+        try:
+            ExportGuard(self._protected_paths()).claim(file_path)
+            identity = file_identity(file_path)
+        except (OSError, ExportCollisionError) as exc:
+            self._report_failed_save(
+                title.removeprefix("Save ").lower(), file_path, exc
+            )
+            return None
+
+        if identity is not None and self._refuse_replacing_with_unlisted_inputs(
+            title.removeprefix("Save ").lower(), file_path
+        ):
+            return None
+        if identity is not None:
+            reply = QMessageBox.question(
+                self,
+                "Overwrite File",
+                f"{Path(file_path).name} already exists.\n\nReplace it?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return None
+        return file_path, identity
+
+    def _on_save_partition(self) -> None:
+        """Save the partition as a standalone Q-map file."""
+        if self.kernel is None:
+            return
+        choice = self._choose_destination("Save Partition", "qmap.h5")
+        if choice is None:
+            return
+        path, identity = choice
+        try:
+            self.kernel.save_partition(
+                path,
+                input_paths=self._protected_paths(),
+                replace=identity is not None,
+                confirmed_identity=identity,
+            )
+        except (PartitionValidationError, PartitionUnavailableError) as exc:
+            QMessageBox.warning(self, "Partition Not Saved", str(exc))
+            return
+        except (OSError, ExportCollisionError) as exc:
+            self._report_failed_save("partition", path, exc)
+            return
+        except (RuntimeError, TypeError, ValueError) as exc:
+            # h5py reports some write failures this way (see SimpleMaskKernel.save_mask).
+            self._report_failed_save("partition", path, exc)
+            return
+        self.status_bar.showMessage(f"Partition saved to {Path(path).name}")
+        logger.info(f"Saved partition to {path}")
+
+    def _refuse_replacing_with_unlisted_inputs(self, what: str, path: str) -> bool:
+        """Refuse replacing an existing file when the raw input's files are unknown."""
+        if self._raw_inputs_complete:
+            return False
+        self._report_failed_save(
+            what,
+            path,
+            RuntimeError(
+                "The raw input uses virtual datasets whose source files cannot all "
+                "be determined; choose a new file name instead of replacing an "
+                "existing file."
+            ),
+        )
+        return True
+
     def _protected_paths(self) -> list[str]:
         """Files the editor or the viewer has open: no export may write to them.
 
@@ -470,6 +571,7 @@ class SimpleMaskWindow(QMainWindow):
         not the viewer still holds that file; only loading other data clears it.
         """
         paths = [self._raw_source_path] if self._raw_source_path else []
+        paths += self._raw_input_paths
         source = self.kernel.metadata.get("source_file") if self.kernel else None
         if isinstance(source, str) and source:
             paths.append(source)
@@ -691,17 +793,36 @@ class SimpleMaskWindow(QMainWindow):
             return
         self._raw_open_committing = True
         try:
+            metadata = {
+                **result["metadata"],
+                "geometry_is_placeholder": result["metadata_is_placeholder"],
+                "source_file": result["source_path"],
+            }
+            if result["frame_range"] is not None:
+                begin, end = result["frame_range"]
+                metadata["source_frames"] = {
+                    "begin": begin,
+                    "end": end,
+                    "total": result["frame_count"],
+                }
+            if result["frame_note"]:
+                metadata["source_frame_note"] = result["frame_note"]
             try:
                 self._install_detector_image(
                     result["scattering"],
-                    result["metadata"],
+                    metadata,
                     qmap_result=result["qmap_result"],
                 )
             finally:
                 released = self._release_raw_open(request_id)
             if not released or self._pending_viewer_load is not None:
                 return
-            self._set_raw_source(result["source_path"], result["frame_count"])
+            self._set_raw_source(
+                result["source_path"],
+                result["frame_count"],
+                input_paths=result["input_paths"],
+                inputs_complete=result["inputs_complete"],
+            )
             if result["metadata_is_placeholder"]:
                 self.status_bar.showMessage(
                     "Loaded with placeholder geometry — the file's metadata "
@@ -738,9 +859,17 @@ class SimpleMaskWindow(QMainWindow):
             self.status_bar.showMessage(f"Raw file load cancelled: {message}", 3000)
             self._release_raw_open(worker_id)
 
-    def _set_raw_source(self, path: str | None, frame_count: int | None) -> None:
+    def _set_raw_source(
+        self,
+        path: str | None,
+        frame_count: int | None,
+        input_paths: tuple[str, ...] = (),
+        inputs_complete: bool = True,
+    ) -> None:
         self._invalidate_raw_preview()
         self._raw_source_path = path
+        self._raw_input_paths = tuple(input_paths)
+        self._raw_inputs_complete = inputs_complete
         self._raw_source_frame_count = frame_count
         with (
             QtCore.QSignalBlocker(self.raw_frame_display),
@@ -936,6 +1065,9 @@ class SimpleMaskWindow(QMainWindow):
             if self.kernel.qmap is None
             or field.value() != self._committed_geometry[key]
         }
+        # Pressing Generate accepts the shown value of every assumed field.
+        for key in self.kernel.assumed_geometry():
+            new_metadata[key] = self._geometry_fields[key].value()
 
         try:
             self.kernel.update_parameters(new_metadata)
@@ -1058,6 +1190,11 @@ class SimpleMaskWindow(QMainWindow):
                 dp_num=dp_num,
                 sp_num=sp_num,
             )
+        except PartitionValidationError as e:
+            logger.warning(f"Partition not valid: {e}")
+            partition = None
+            self._refresh_partition_controls()
+            QMessageBox.warning(self, "Partition Not Valid", str(e))
         except ValueError as e:
             logger.warning(f"Partition computation failed: {e}")
             partition = None
@@ -1089,6 +1226,7 @@ class SimpleMaskWindow(QMainWindow):
         """Synchronize the overlay and export controls with the current result."""
         available = self.kernel is not None and self.kernel.new_partition is not None
         self.btn_export_partition.setEnabled(available)
+        self.btn_save_partition.setEnabled(available)
         self.btn_toggle_partition.setEnabled(available)
         if self._show_partition_overlay:
             if not available:
@@ -1457,9 +1595,13 @@ class SimpleMaskWindow(QMainWindow):
                 )
                 return
             self.mask_exported.emit(mask)
-            self.mask_applied.emit(
-                mask, self.kernel.seed_mask, self.kernel.metadata.get("source_file")
+            # A raw file is no viewer target: the viewer treats None as "every target".
+            source = (
+                None
+                if self._raw_source_path
+                else self.kernel.metadata.get("source_file")
             )
+            self.mask_applied.emit(mask, self.kernel.seed_mask, source)
             logger.info("Mask exported to viewer")
             self.status_bar.showMessage("Mask exported to XPCS Viewer")
 

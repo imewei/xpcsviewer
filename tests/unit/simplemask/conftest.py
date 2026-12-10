@@ -1,0 +1,79 @@
+import os
+from pathlib import Path
+
+import h5py
+import numpy as np
+import pytest
+
+from xpcsviewer.simplemask.reader.beamlines.aps_8idi import METADATA_KEYMAPS
+from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
+
+FULL = {"bcx": 4.0, "bcy": 4.0, "det_dist": 5000.0, "pix_dim": 0.075, "energy": 10.0}
+
+
+@pytest.fixture
+def kernel():
+    k = SimpleMaskKernel()
+    k.read_data(np.full((8, 8), 10.0), dict(FULL))
+    return k
+
+
+@pytest.fixture
+def partitioned(kernel):  # 8x8, centre (4, 4), all five keys "file"; 2/4 nests (Task 2)
+    kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    return kernel
+
+
+@pytest.fixture
+def synthetic_g2_source(tmp_path):
+    path = tmp_path / "source.h5"
+    with h5py.File(path, "w") as f:
+        f["/xpcs/multitau/unnormalized_G2"] = np.ones((3, 3, 8, 8))
+        f["/xpcs/multitau/delay_list"] = np.array([0, 2, 4], dtype=np.int32)
+        f["/xpcs/multitau/delay_list"].attrs["units"] = "frames"
+        f["/entry/instrument/detector_1/frame_time"] = 0.25
+    return path
+
+
+def _write_raw_scan(path, image, distance=5.0):
+    with h5py.File(path, "w") as file:
+        file["/entry/data/data"] = image
+        for field, value in {
+            "energy": 10.0,
+            "detector_distance": distance,
+            "x_pixel_size": 75e-6,
+            "y_pixel_size": 75e-6,
+            "ccdx": 0.0,
+            "ccdy": 0.0,
+            "ccdx0": 0.0,
+            "ccdy0": 0.0,
+            "bcx0": 1.5,
+            "bcy0": 1.5,
+        }.items():
+            file[METADATA_KEYMAPS[field]] = value
+    return str(path)
+
+
+def _vds_scan(path, mapped_name, shape=(8, 8)):
+    """A raw scan whose data is a virtual dataset mapping ``mapped_name``."""
+    scan = Path(_write_raw_scan(path, np.zeros(shape)))
+    with h5py.File(scan, "a") as f:
+        del f["/entry/data/data"]
+        layout = h5py.VirtualLayout(shape=shape, dtype="f8")
+        layout[...] = h5py.VirtualSource(mapped_name, "/image", shape=shape)
+        f.create_virtual_dataset("/entry/data/data", layout)
+    return scan
+
+
+def _image_file(path, value=10.0):
+    with h5py.File(path, "w") as f:
+        f["image"] = np.full((8, 8), value)
+    return path
+
+
+def symlink_or_skip(link, target):
+    """Create ``link`` -> ``target``; skip where symlinks need a privilege."""
+    try:
+        os.symlink(target, link, target_is_directory=os.path.isdir(target))
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")

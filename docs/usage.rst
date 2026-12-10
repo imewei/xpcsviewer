@@ -158,13 +158,14 @@ CLI Output:
 
    usage: xpcsviewer [-h] [--version]
                      [--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
-                     {twotime} ...
+                     {twotime,build-qmap} ...
 
    XPCS Viewer CLI: Command-line tools for XPCS data analysis
 
    positional arguments:
-     {twotime}             Available commands
+     {twotime,build-qmap}  Available commands
        twotime             Batch process twotime correlation data
+       build-qmap          Build a Q-map partition file from a raw detector file
 
    options:
      -h, --help            Show help message and exit
@@ -216,6 +217,50 @@ Twotime Options
      --q-phi Q_PHI         Specific q-phi pair as 'q,phi' (single image)
      --dpi DPI             Image resolution in DPI (default: 300)
      --format FORMAT       Image format: png, jpg, pdf, svg (default: png)
+
+Building a Q-map File
+---------------------
+
+Build a standalone Q-map partition file from a raw detector file, without the
+GUI. The averaged frame range is recorded in the file.
+
+.. code-block:: bash
+
+   xpcsviewer build-qmap scan.h5 -o qmap.h5 --mask mask.h5 \
+       --dq-num 10 --sq-num 100 --dp-num 36 --sp-num 360
+
+   # Geometry the raw file does not carry must be given (and so is confirmed)
+   xpcsviewer build-qmap scan.h5 -o qmap.h5 \
+       --bcx 512 --bcy 480 --det-dist-mm 4000 --pix-dim-mm 0.075 --energy-kev 10
+
+Build-qmap Options
+~~~~~~~~~~~~~~~~~~
+
+.. code-block:: text
+
+   usage: xpcsviewer build-qmap [-h] -o OUTPUT [--beamline {APS_8IDI}]
+                                [--begin-idx N] [--num-frames N]
+                                [--mask FILE] [--mask-key KEY]
+                                [--bcx PX] [--bcy PX] [--det-dist-mm MM]
+                                [--pix-dim-mm MM] [--energy-kev KEV]
+                                [--dq-num N] [--sq-num N] [--dp-num N]
+                                [--sp-num N] [--overwrite]
+                                raw
+
+   --num-frames N    frames to average (>= 1; default: all from --begin-idx)
+   --mask-key KEY    mask dataset key (default: mask)
+   --bcx, --bcy      beam center, pixels; each geometry flag is independent
+   --dq-num ...      bins (defaults 10, 100, 36, 360)
+   --overwrite       replace an existing output file
+
+Any geometry value the raw file does not provide must be given by its flag;
+otherwise the command fails and names the assumed values. The raw file, its
+metadata sidecar, the files behind an HDF5 external link and the mask file are
+never overwritten. When the raw data is an HDF5 virtual dataset its source files
+cannot all be determined, so ``--overwrite`` is refused (write to a new file
+instead); without ``--overwrite`` an existing output is never replaced. Exit status: 0 on
+success, 1 on a load, validation or write failure (one line on stderr), 2 on
+bad arguments, 130 if interrupted.
 
 Python API
 ==========

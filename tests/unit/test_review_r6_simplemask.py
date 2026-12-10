@@ -565,7 +565,13 @@ class TestSaveMask:
 # --------------------------------------------------------------------------- #
 WRITE_MODES = re.compile(r"[wax+]")
 # (module path relative to the package, function) -> reason it is not gated
-UNGATED_WRITES: dict[tuple[str, str], str] = {}
+UNGATED_WRITES: dict[tuple[str, str], str] = {
+    ("partition_file.py", "_write"): (
+        "writes the staging file publish_file hands over; publish_file claims "
+        "the destination on a fresh guard before and after it, and "
+        "save_partition claims it first"
+    ),
+}
 # the kernel's writers call its one helper, which builds the guard and claims
 GATES = {"claim", "_claim_output"}
 WRITERS = {
@@ -636,7 +642,8 @@ def test_every_file_write_in_the_package_is_behind_a_claim():
             if not gated and (rel, name) not in UNGATED_WRITES:
                 ungated.append((rel, name, call.lineno))
     assert ("simplemask_kernel.py", "save_mask") in found
-    assert ("simplemask_kernel.py", "save_partition") in found
+    assert ("partition_file.py", "_write") in found
+    assert "_claim_output(" in inspect.getsource(SimpleMaskKernel.save_partition)
     assert not ungated, f"file writes without ExportGuard.claim: {ungated}"
     helper = inspect.getsource(SimpleMaskKernel._claim_output)
     assert "ExportGuard(" in helper and ".claim(" in helper
