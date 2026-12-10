@@ -801,3 +801,43 @@ def test_a_mask_with_unlisted_inputs_names_the_mask_file(tmp_path, raw, capsys):
     assert run(argv) == 1
     assert f"{tmp_path / 'mask.h5'}: its source files" in capsys.readouterr().err
     assert existing.read_bytes() == b"original"
+
+
+def test_a_symlinked_wrappers_alias_side_hop_is_protected(tmp_path):
+    real, alias = tmp_path / "real", tmp_path / "alias"
+    real.mkdir()
+    alias.mkdir()
+    for where, value in ((real, 10.0), (alias, 20.0)):
+        with h5py.File(where / "pix.h5", "w") as f:
+            f["image"] = np.full((8, 8), value)
+        with h5py.File(where / "hop.h5", "w") as f:  # an intermediate, not the pixels
+            f["image"] = h5py.ExternalLink("pix.h5", "/image")
+    with h5py.File(real / "wrapper.h5", "w") as f:
+        f["x"] = h5py.ExternalLink("hop.h5", "/image")
+    symlink_or_skip(alias / "wrapper.h5", real / "wrapper.h5")
+    scan = Path(_write_raw_scan(alias / "scan.h5", np.zeros((8, 8))))
+    with h5py.File(scan, "a") as f:
+        del f["/entry/data/data"]
+        f["/entry/data/data"] = h5py.ExternalLink("wrapper.h5", "/x")
+    hop = alias / "hop.h5"
+    before = hop.read_bytes()
+    assert run([str(scan), "-o", str(hop), "--overwrite", *BINS]) == 1
+    assert hop.read_bytes() == before
+
+
+def test_a_literal_dotdot_group_does_not_hide_a_hop(tmp_path):
+    mid, end = tmp_path / "literal-mid.h5", tmp_path / "end.h5"
+    with h5py.File(end, "w") as f:
+        f["image"] = np.full((8, 8), 10.0)
+    with h5py.File(mid, "w") as f:
+        f["image"] = h5py.ExternalLink("end.h5", "/image")
+    scan = Path(_write_raw_scan(tmp_path / "scan.h5", np.zeros((8, 8))))
+    with h5py.File(scan, "a") as f:
+        del f["/entry/data/data"]
+        f.create_group("entry/data/x/..")
+        f["entry/data/x/../data"] = h5py.ExternalLink("literal-mid.h5", "/image")
+        f["/entry/data/data"] = h5py.SoftLink("/entry/data/x/../data")
+    before = mid.read_bytes()
+    assert run([str(scan), "-o", str(mid), "--overwrite", *BINS]) == 1
+    assert mid.read_bytes() == before
+    assert run([str(scan), "-o", str(tmp_path / "new.h5"), *BINS]) == 0

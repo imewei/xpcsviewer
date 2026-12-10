@@ -200,29 +200,58 @@ def link_files(
     path: str,
     depth: int = 0,
     *,
-    _seen: set[tuple[str, str]] | None = None,
+    _seen: dict[tuple[str, str, str], bool] | None = None,
     _via_link: bool = False,
 ) -> tuple[list[str], bool]:
     """Files HDF5 opens to reach ``path`` through links, and whether all were found.
 
     Walks the links on the way (soft links stay in their file, an external link
     continues in the file it names, looked up like :func:`_vds_candidates`).
-    The files are the intermediate and final targets, not ``f`` itself. Each
-    (file, path) is walked once and a file reached under several spellings is
-    opened once. The flag is False when a link leads nowhere (no such file or
-    object), a hop could not be followed (too deep, unreadable file) or the
-    walk failed; the files found so far are kept. A plain path that does not
-    exist is not a link problem (reading it fails by itself).
+    The files are the intermediate and final targets, not ``f`` itself. A
+    candidate is opened under its own spelling, because HDF5 resolves a relative
+    link against the directory of the name it opened (a symlink's, not its
+    target's). Each (file, directory, path) is walked once. The flag is False
+    when a link leads nowhere (no such file or object), a hop could not be
+    followed (too deep, a cycle, an unreadable file) or the walk failed; the
+    files found so far are kept. A plain path that does not exist is not a link
+    problem (reading it fails by itself).
     """
     out: list[str] = []
     if depth > _VDS_DEPTH_CAP:
         logger.warning("link nesting deeper than %d: not followed", depth)
         return out, False
-    seen = set() if _seen is None else _seen
-    key = (os.path.realpath(f.filename), posixpath.normpath("/" + path))
+    seen = {} if _seen is None else _seen
+    spelled = (
+        f.filename
+        if os.path.isabs(f.filename)
+        else os.path.join(os.getcwd(), f.filename)
+    )
+    # HDF5 object paths: a group may be literally named "..", so no normalization.
+    key = (
+        os.path.realpath(f.filename),
+        os.path.dirname(spelled),
+        "/" + "/".join(p for p in path.split("/") if p),
+    )
     if key in seen:
-        return out, True  # walked already, or a cycle HDF5 refuses itself
-    seen.add(key)
+        # False: still being walked (a cycle HDF5 refuses itself). True: done, and
+        # its files and flag already belong to the walk that finished it.
+        return out, seen[key]
+    seen[key] = False
+    try:
+        return _walk_links(f, path, depth, seen, _via_link, out)
+    finally:
+        seen[key] = True
+
+
+def _walk_links(
+    f: h5py.File,
+    path: str,
+    depth: int,
+    seen: dict[tuple[str, str, str], bool],
+    _via_link: bool,
+    out: list[str],
+) -> tuple[list[str], bool]:
+    """The link walk of :func:`link_files` for one (file, path)."""
     try:
         parts = [p for p in path.split("/") if p]
         walked = ""
@@ -255,7 +284,10 @@ def link_files(
                 ]
                 complete = bool(candidates)
                 out += candidates
-                for real in dict.fromkeys(os.path.realpath(c) for c in candidates):
+                # One open per file and base directory, however it is spelled.
+                for real in {
+                    (os.path.realpath(c), os.path.dirname(c)): c for c in candidates
+                }.values():
                     try:
                         with h5py.File(real, "r") as other:
                             files, ok = link_files(

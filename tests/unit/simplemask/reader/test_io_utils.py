@@ -7,6 +7,7 @@ import h5py
 import numpy as np
 import pytest
 
+from tests.unit.simplemask.conftest import symlink_or_skip
 from xpcsviewer.simplemask.reader import io_utils
 from xpcsviewer.simplemask.reader.io_utils import (
     average_frames_parallel,
@@ -444,5 +445,78 @@ def test_a_link_cycle_terminates(tmp_path):
     with h5py.File(tmp_path / "b.h5", "w") as f:
         f["y"] = h5py.ExternalLink("a.h5", "/x")
     with h5py.File(tmp_path / "a.h5", "r") as f:
-        files, _ = link_files(f, "/x")
+        files, complete = link_files(f, "/x")
     assert _same(files, tmp_path / "b.h5", tmp_path / "a.h5")
+    assert complete is False  # HDF5 refuses to read it: not a verified input set
+
+
+def test_a_soft_link_cycle_is_incomplete(tmp_path):
+    with h5py.File(tmp_path / "a.h5", "w") as f:
+        f["x"] = h5py.SoftLink("/y")
+        f["y"] = h5py.SoftLink("/x")
+    with h5py.File(tmp_path / "a.h5", "r") as f:
+        assert link_files(f, "/x")[1] is False
+
+
+def test_a_file_reached_twice_without_a_cycle_stays_complete(tmp_path):
+    with h5py.File(tmp_path / "end.h5", "w") as f:
+        f["v"] = np.arange(3)
+    with h5py.File(tmp_path / "a.h5", "w") as f:
+        f["x"] = h5py.ExternalLink("end.h5", "/v")
+        f["y"] = h5py.SoftLink("/x")
+        f["z"] = h5py.SoftLink("/y")
+    with h5py.File(tmp_path / "a.h5", "r") as f:
+        files, complete = link_files(f, "/z")
+    assert complete
+    assert _same(files, tmp_path / "end.h5")
+
+
+def _alias_tree(tmp_path):
+    """alias/top.h5 -> alias/wrapper.h5 (a symlink to real/wrapper.h5) -> hop.h5 -> pix.h5.
+
+    HDF5 resolves the wrapper's relative link against the spelling it opened, so
+    the hop read is alias/hop.h5, not real/hop.h5.
+    """
+    real, alias = tmp_path / "real", tmp_path / "alias"
+    real.mkdir()
+    alias.mkdir()
+    for where, value in ((real, 1.0), (alias, 2.0)):
+        with h5py.File(where / "pix.h5", "w") as f:
+            f["image"] = np.full((8, 8), value)
+        with h5py.File(where / "hop.h5", "w") as f:
+            f["image"] = h5py.ExternalLink("pix.h5", "/image")
+    with h5py.File(real / "wrapper.h5", "w") as f:
+        f["x"] = h5py.ExternalLink("hop.h5", "/image")
+    symlink_or_skip(alias / "wrapper.h5", real / "wrapper.h5")
+    with h5py.File(alias / "top.h5", "w") as f:
+        f["x"] = h5py.ExternalLink("wrapper.h5", "/x")
+    return real, alias
+
+
+def test_a_symlinked_wrapper_lists_the_hop_beside_the_alias(tmp_path):
+    real, alias = _alias_tree(tmp_path)
+    with h5py.File(alias / "top.h5", "r") as f:
+        assert f["/x"][0, 0] == 2.0  # HDF5 read the alias-side hop
+        files, complete = link_files(f, "/x")
+        hop = alias / "hop.h5"
+        assert complete
+        assert os.path.realpath(hop) in {os.path.realpath(p) for p in files}
+        assert os.path.realpath(real / "wrapper.h5") in {
+            os.path.realpath(p) for p in files
+        }
+
+
+def test_a_group_literally_named_dotdot_is_not_collapsed(tmp_path):
+    with h5py.File(tmp_path / "mid.h5", "w") as f:
+        f["image"] = h5py.ExternalLink("end.h5", "/image")
+    with h5py.File(tmp_path / "end.h5", "w") as f:
+        f["image"] = np.ones((2, 2))
+    with h5py.File(tmp_path / "top.h5", "w") as f:
+        f.create_group("e/d/x/..")
+        f["e/d/x/../data"] = h5py.ExternalLink("mid.h5", "/image")
+        f["e/d/data"] = h5py.SoftLink("/e/d/x/../data")
+    with h5py.File(tmp_path / "top.h5", "r") as f:
+        assert f["/e/d/data"].shape == (2, 2)
+        files, complete = link_files(f, "/e/d/data")
+    assert complete
+    assert _same(files, tmp_path / "mid.h5", tmp_path / "end.h5")
