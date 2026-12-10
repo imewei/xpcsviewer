@@ -560,3 +560,28 @@ class TestMaskInputs:
         monkeypatch.undo()
         assert kernel.mask is not None and kernel.qmap is not None
         assert kernel.metadata["source_file"] == str(source)
+
+    def test_a_mask_renamed_between_the_two_snapshots_keeps_its_identity(
+        self, loaded_kernel, tmp_path, monkeypatch
+    ):
+        from xpcsviewer.simplemask import area_mask
+
+        mask = tmp_path / "loaded-mask.h5"
+        with h5py.File(mask, "w") as f:
+            f["mask"] = np.ones((8, 8), np.uint8)
+        renamed = tmp_path / "renamed-mask.h5"
+        real_inputs = area_mask.hdf5_inputs
+
+        def inputs_then_rename(f, key):
+            result = real_inputs(f, key)
+            mask.rename(renamed)  # the open handle still reads the original
+            return result
+
+        monkeypatch.setattr(area_mask, "hdf5_inputs", inputs_then_rename)
+        assert loaded_kernel.load_mask(str(mask))
+        monkeypatch.undo()
+        loaded_kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+        before = renamed.read_bytes()
+        with pytest.raises(ExportCollisionError):
+            loaded_kernel.save_partition(str(renamed), replace=True)
+        assert renamed.read_bytes() == before

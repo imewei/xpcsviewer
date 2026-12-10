@@ -1693,3 +1693,26 @@ def test_a_renamed_loaded_mask_is_still_protected_by_save_partition(
     partition_window.btn_save_partition.click()
     assert renamed.read_bytes() == before
     assert "refusing to write" in partition_window.status_bar.currentMessage()
+
+
+def test_a_renamed_raw_sidecar_is_still_protected_by_save_partition(
+    qtbot, tmp_path, monkeypatch
+):
+    raw = tmp_path / "scan.h5"
+    with h5py.File(raw, "w") as f:
+        f["/entry/data/data"] = np.full((8, 8), 10.0)
+    sidecar = Path(
+        _write_raw_scan(
+            tmp_path / "scan_metadata.hdf", np.full((8, 8), 10.0), distance=4.0
+        )
+    )
+    window = _open_raw_with_partition(qtbot, raw)
+    assert str(sidecar) in window._raw_input_paths
+    renamed = tmp_path / "renamed-calibration.h5"
+    sidecar.rename(renamed)
+    before = renamed.read_bytes()
+    chooser(monkeypatch, renamed)
+    no_question(monkeypatch)  # refused by the dialog's own check, before asking
+    window.btn_save_partition.click()
+    assert renamed.read_bytes() == before
+    assert "refusing to write" in window.status_bar.currentMessage()

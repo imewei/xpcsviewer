@@ -177,6 +177,7 @@ class SimpleMaskWindow(QMainWindow):
         self._raw_source_path: str | None = None
         self._raw_source_frame_count: int | None = None
         self._raw_input_paths: tuple[str, ...] = ()
+        self._raw_input_ids: tuple[tuple[int, int], ...] = ()
         # False: the raw data comes from files that cannot all be listed (VDS).
         self._raw_inputs_complete = True
         self._raw_preview_worker: RawFramePreviewWorker | None = None
@@ -545,6 +546,7 @@ class SimpleMaskWindow(QMainWindow):
                 path,
                 input_paths=self._protected_paths(),
                 replace=identity is not None,
+                input_identities=self._raw_input_ids,
                 confirmed_identity=identity,
             )
         except PartitionUnavailableError as exc:
@@ -590,8 +592,14 @@ class SimpleMaskWindow(QMainWindow):
         if not self.kernel:
             return ExportGuard(inputs)
         if masks:
-            return ExportGuard(inputs, self.kernel.input_identities())
+            return ExportGuard(inputs, self._partition_identities())
         return ExportGuard(inputs, self.kernel.source_identities())
+
+    def _partition_identities(self) -> tuple[tuple[int, int], ...]:
+        """Inodes a partition is built from: the image source, the raw loader's
+        files and the loaded masks, whatever they were renamed to since."""
+        kernel_ids = self.kernel.input_identities() if self.kernel else ()
+        return (*kernel_ids, *self._raw_input_ids)
 
     def _protected_paths(self) -> list[str]:
         """Files the editor or the viewer has open: no export may write to them.
@@ -851,6 +859,7 @@ class SimpleMaskWindow(QMainWindow):
                 result["frame_count"],
                 input_paths=result["input_paths"],
                 inputs_complete=result["inputs_complete"],
+                input_ids=result["input_ids"],
             )
             if result["metadata_is_placeholder"]:
                 self.status_bar.showMessage(
@@ -894,10 +903,12 @@ class SimpleMaskWindow(QMainWindow):
         frame_count: int | None,
         input_paths: tuple[str, ...] = (),
         inputs_complete: bool = True,
+        input_ids: tuple[tuple[int, int], ...] = (),
     ) -> None:
         self._invalidate_raw_preview()
         self._raw_source_path = path
         self._raw_input_paths = tuple(input_paths)
+        self._raw_input_ids = tuple(input_ids)
         self._raw_inputs_complete = inputs_complete
         self._raw_source_frame_count = frame_count
         with (

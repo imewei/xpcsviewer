@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 
-from .io_utils import with_real_paths
+from .io_utils import file_ids, with_real_paths
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +121,23 @@ class FileReader(abc.ABC):
             *([meta_fname] if isinstance(meta_fname, str) else []),
         ]
         return with_real_paths(found)
+
+    @property
+    def input_ids(self) -> tuple[tuple[int, int], ...]:
+        """``(st_dev, st_ino)`` of the data file and the metadata files read.
+
+        Taken with :attr:`input_paths`, so a file renamed later is still the
+        input. Files reached only through links, virtual datasets or external
+        storage are protected by path alone.
+        """
+        meta_fname = (self.metadata or {}).get("meta_fname")
+        return file_ids(
+            [
+                self.fname,
+                *self._metadata_inputs,
+                *([meta_fname] if isinstance(meta_fname, str) else []),
+            ]
+        )
 
     def prepare_data(
         self, *args: Any, metadata_fname: str | None = None, **kwargs: Any

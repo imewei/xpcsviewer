@@ -632,6 +632,7 @@ class SimpleMaskKernel:
         *,
         replace: bool = False,
         confirmed_identity: FileIdentity | None = None,
+        input_identities: Iterable[tuple[int, int]] = (),
     ) -> None:
         """Save the partition as a standalone HDF5 file, atomically.
 
@@ -642,6 +643,8 @@ class SimpleMaskKernel:
             replace: Replace an existing destination (see ``publish_file``)
             confirmed_identity: Identity of the destination the user confirmed
                 replacing; a destination that changed since is not overwritten
+            input_identities: Device and inode of further inputs the caller read
+                (the raw loader's files), protected whatever they were renamed to
 
         The partition itself is left unchanged.
 
@@ -683,12 +686,13 @@ class SimpleMaskKernel:
                 )
             replace = False
         inputs = (*input_paths, *self.source_inputs(), *self.mask_inputs)
-        self._claim_output(save_fname, "partition", inputs, self.input_identities())
+        ids = (*self.input_identities(), *input_identities)
+        self._claim_output(save_fname, "partition", inputs, ids)
         write_partition_file(
             self.build_partition_record(),
             save_fname,
             input_paths=inputs,
-            input_identities=self.input_identities(),
+            input_identities=ids,
             replace=replace,
             confirmed_identity=confirmed_identity,
         )

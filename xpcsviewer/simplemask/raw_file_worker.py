@@ -35,6 +35,8 @@ class RawLoad(TypedDict):
     # "" when ``frame_range`` is accurate or the source is a single image.
     frame_note: str
     input_paths: tuple[str, ...]
+    # (st_dev, st_ino) of the data file and metadata files, taken at read time.
+    input_ids: tuple[tuple[int, int], ...]
     # False when ``input_paths`` may miss files read (virtual dataset sources).
     inputs_complete: bool
     qmap_result: tuple[dict[str, np.ndarray], dict[str, str]]
@@ -151,6 +153,7 @@ def load_raw_average(
         elif frame_count is not None and not frame_note:
             frame_note = "averaged frame range unverified"
         input_paths = reader.input_paths
+        input_ids = reader.input_ids
         inputs_complete = reader.inputs_complete
     except InterruptedError:
         raise
@@ -166,6 +169,7 @@ def load_raw_average(
         "frame_range": frame_range,
         "frame_note": frame_note,
         "input_paths": input_paths,
+        "input_ids": input_ids,
         "inputs_complete": inputs_complete,
         "qmap_result": qmap_result,
     }

@@ -213,8 +213,16 @@ class MaskFile(MaskBase):
                 self.input_files = with_real_paths([fname])
                 self.input_ids = file_ids(self.input_files)
                 files, self.inputs_complete = hdf5_inputs(f, key)
-                self.input_files = with_real_paths([fname, *files])
-                self.input_ids = file_ids(self.input_files)
+                # Merged into the first snapshot: a later lookup (the file moved
+                # meanwhile) must not discard what was already identified.
+                self.input_files = tuple(
+                    dict.fromkeys(
+                        [*self.input_files, *with_real_paths([fname, *files])]
+                    )
+                )
+                self.input_ids = tuple(
+                    dict.fromkeys([*self.input_ids, *file_ids(self.input_files)])
+                )
                 mask = np.asarray(f[key][()])
         except Exception as exc:
             logger.error(f"Cannot read HDF file: {fname}, key: {key}: {exc!r}")

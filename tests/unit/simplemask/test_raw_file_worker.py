@@ -28,6 +28,7 @@ class _FakeReader:
     def __init__(self, fname):
         self.fname = fname
         self.input_paths = (os.path.abspath(fname),)
+        self.input_ids = ()
         self.stype = "Transmission"
         self.metadata_is_placeholder = False
         self.scat = None
@@ -422,3 +423,15 @@ def test_virtual_dataset_marks_the_inputs_incomplete(tmp_path):
         layout[...] = h5py.VirtualSource("pieces.h5", "/image", shape=(8, 8))
         f.create_virtual_dataset("/entry/data/data", layout)
     assert load_raw_average(raw, "APS_8IDI")["inputs_complete"] is False
+
+
+def test_the_raw_loader_hands_over_the_inodes_of_the_image_and_its_sidecar(tmp_path):
+    raw = tmp_path / "scan.h5"
+    with h5py.File(raw, "w") as f:
+        f["/entry/data/data"] = np.full((8, 8), 10.0)
+    sidecar = Path(
+        _write_raw_scan(tmp_path / "scan_metadata.hdf", np.full((8, 8), 10.0))
+    )
+    result = raw_file_worker.load_raw_average(str(raw), "APS_8IDI")
+    expected = {(os.stat(p).st_dev, os.stat(p).st_ino) for p in (raw, sidecar)}
+    assert expected <= set(result["input_ids"])
