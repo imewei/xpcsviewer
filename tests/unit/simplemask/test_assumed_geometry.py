@@ -138,3 +138,51 @@ def test_resending_the_same_nan_object_keeps_file():
     k.read_data(IMG, {**FULL, "energy": n})
     k.update_parameters({"energy": n})
     assert k.geometry_source()["energy"] == "file"
+
+
+INVALID = [
+    ("energy", -1.0),
+    ("energy", 0.0),
+    ("energy", float("nan")),
+    ("det_dist", float("inf")),
+    ("det_dist", 0.0),
+    ("pix_dim", -0.075),
+    ("bcx", float("nan")),
+    ("bcy", float("-inf")),
+    ("swing_angle_horizontal", float("nan")),
+]
+
+
+@pytest.mark.parametrize(("key", "value"), INVALID)
+def test_invalid_geometry_is_refused_before_anything_changes(partitioned, key, value):
+    partition, qmap = partitioned.new_partition, partitioned.qmap
+    before = (
+        dict(partitioned.metadata),
+        partitioned.geometry_source(),
+        partitioned._geometry_pending,
+    )
+    for call in (partitioned.update_parameters, partitioned.confirm_geometry):
+        with pytest.raises(ValueError, match=key):
+            call({key: value})
+    assert partitioned.new_partition is partition and partitioned.qmap is qmap
+    assert (
+        dict(partitioned.metadata),
+        partitioned.geometry_source(),
+        partitioned._geometry_pending,
+    ) == before
+
+
+def test_invalid_confirmation_keeps_an_assumed_key_assumed():
+    k = SimpleMaskKernel()
+    k.read_data(IMG, {"bcx": 4.0, "bcy": 4.0})
+    with pytest.raises(ValueError, match="energy"):
+        k.confirm_geometry({"energy": float("nan")})
+    assert "energy" in k.assumed_geometry()
+
+
+@pytest.mark.parametrize("key", ["bcx", "bcy", "energy", "det_dist", "pix_dim"])
+def test_a_non_numeric_value_is_refused(kernel, key):
+    with pytest.raises(ValueError, match=key):
+        kernel.update_parameters({key: "ten"})
+    with pytest.raises(ValueError, match=key):
+        kernel.update_parameters({key: None})

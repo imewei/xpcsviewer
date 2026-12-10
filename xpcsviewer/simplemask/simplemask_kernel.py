@@ -34,7 +34,7 @@ from xpcsviewer.simplemask.partition_file import (
     write_partition_file,
 )
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI, LineROI
-from xpcsviewer.simplemask.qmap import compute_qmap
+from xpcsviewer.simplemask.qmap import compute_qmap, validate_geometry_values
 from xpcsviewer.simplemask.roi_geometry import (
     pixel_centre,
     pixel_index_at,
@@ -987,11 +987,19 @@ class SimpleMaskKernel:
             source: Provenance recorded for each geometry key that changed
                 or was still assumed
         """
-        metadata = self.metadata | new_metadata
-        # A refusal raises here, before anything (partition, provenance,
-        # pending flag, Q-map) has changed.
-        qmap, units = self._stage_geometry(metadata)
         old = self.metadata
+        metadata = old | new_metadata
+        # A refusal raises here, before anything (partition, provenance,
+        # pending flag, Q-map) has changed. Only a changed value is checked:
+        # resending the committed one (a file's own odd value) is not a request.
+        validate_geometry_values(
+            {
+                k: v
+                for k, v in new_metadata.items()
+                if not (v is old.get(k) or v == old.get(k))
+            }
+        )
+        qmap, units = self._stage_geometry(metadata)
         if metadata != old:
             self.invalidate_partition()
         self._commit_geometry(metadata, qmap, units)

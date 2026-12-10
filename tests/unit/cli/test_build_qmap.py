@@ -661,3 +661,19 @@ def test_interrupt_exits_130():
     )
     assert r.returncode == 130, r.stderr[-500:]
     assert "build-qmap: interrupted" in r.stderr
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--energy-kev", "-1"],
+        ["--energy-kev", "nan"],
+        ["--det-dist-mm", "0"],
+        ["--pix-dim-mm", "inf"],
+        ["--bcx", "nan"],
+    ],
+)
+def test_invalid_geometry_flags_fail_and_write_nothing(tmp_path, raw, flags, capsys):
+    assert run([str(raw), "-o", str(tmp_path / "q.h5"), *GEOMETRY, *BINS, *flags]) == 1
+    assert not (tmp_path / "q.h5").exists()
+    assert flags[0].lstrip("-").split("-")[0] in capsys.readouterr().err
