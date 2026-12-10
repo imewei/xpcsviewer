@@ -717,12 +717,26 @@ def parse_partition_group(
 def read_partition_file(
     path: str | os.PathLike[str], *, length_unit: Literal["m", "mm"] | None = None
 ) -> PartitionFile:
-    """Read and validate the ``/qmap`` group of the partition file at ``path``."""
-    with h5py.File(path, "r") as f:
-        try:
-            qmap = f["/qmap"]
-        except KeyError:
-            raise _fail(
-                f"/qmap: group not found in {os.fspath(path)} (or its link is dangling)"
-            ) from None
-        return parse_partition_group(qmap, length_unit=length_unit)
+    """Read and validate the ``/qmap`` group of the partition file at ``path``.
+
+    Every failure names ``path``.
+    """
+    name = os.fspath(path)
+    try:
+        with h5py.File(path, "r") as f:
+            try:
+                qmap = f["/qmap"]
+            except KeyError:
+                raise _fail(
+                    f"/qmap: group not found in {name} (or its link is dangling)"
+                ) from None
+            return parse_partition_group(qmap, length_unit=length_unit)
+    except PartitionValidationError as exc:
+        if name in str(exc):
+            raise
+        raise _fail(f"{name}: {exc}") from exc
+    except OSError as exc:
+        # HDF5's own text (a truncated file, say) often omits the file.
+        if type(exc) is OSError and name not in str(exc):
+            raise OSError(f"{name}: {exc}") from exc
+        raise

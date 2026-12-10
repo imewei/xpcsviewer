@@ -547,8 +547,11 @@ class SimpleMaskWindow(QMainWindow):
                 replace=identity is not None,
                 confirmed_identity=identity,
             )
-        except (PartitionValidationError, PartitionUnavailableError) as exc:
+        except PartitionUnavailableError as exc:
             QMessageBox.warning(self, "Partition Not Saved", str(exc))
+            return
+        except PartitionValidationError as exc:
+            QMessageBox.warning(self, "Partition Not Saved", f"{path}: {exc}")
             return
         except (OSError, ExportCollisionError) as exc:
             self._report_failed_save("partition", path, exc)

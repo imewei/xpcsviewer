@@ -677,3 +677,93 @@ def test_invalid_geometry_flags_fail_and_write_nothing(tmp_path, raw, flags, cap
     assert run([str(raw), "-o", str(tmp_path / "q.h5"), *GEOMETRY, *BINS, *flags]) == 1
     assert not (tmp_path / "q.h5").exists()
     assert flags[0].lstrip("-").split("-")[0] in capsys.readouterr().err
+
+
+def _stderr_line(text):
+    """The ``build-qmap:`` failure as printed: from its prefix to the line end."""
+    assert text.count("build-qmap:") == 1, text
+    return text[text.index("build-qmap:") :].split("\n")[0]
+
+
+def test_failure_is_one_stderr_line_even_when_the_path_has_line_breaks(
+    tmp_path, capsys
+):
+    name = str(tmp_path / "one\ntwo\rthree.h5")  # a name that does not exist
+    assert run([name, "-o", str(tmp_path / "q.h5"), *BINS]) == 1
+    line = _stderr_line(capsys.readouterr().err)
+    assert "one\\ntwo\\rthree.h5" in line and "\r" not in line
+
+
+def test_an_aliased_input_with_a_newline_in_its_name_is_one_line(tmp_path, capsys):
+    scan = tmp_path / "scan.h5"
+    _write_raw_scan(scan, np.full((8, 8), 10.0))
+    odd = tmp_path / "one\ntwo.h5"
+    try:
+        os.link(scan, odd)
+    except OSError:
+        pytest.skip("hard links or such names are not available here")
+    assert run([str(odd), "-o", str(scan), "--overwrite", *BINS]) == 1
+    line = _stderr_line(capsys.readouterr().err)
+    assert "input file" in line and "one\\ntwo.h5" in line
+
+
+def test_dispatcher_prints_the_failure_as_one_line(tmp_path):
+    scan = tmp_path / "scan.h5"
+    _write_raw_scan(scan, np.full((8, 8), 10.0))
+    odd = tmp_path / "one\ntwo.h5"
+    try:
+        os.link(scan, odd)
+    except OSError:
+        pytest.skip("hard links or such names are not available here")
+    code = (
+        "import sys\n"
+        f"sys.argv = ['xpcsviewer', 'build-qmap', {str(odd)!r}, '-o', {str(scan)!r},"
+        " '--overwrite', '--bcx', '4', '--bcy', '4']\n"
+        "from xpcsviewer import cli_main\n"
+        "cli_main.main()\n"
+    )
+    r = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120
+    )
+    assert r.returncode == 1, r.stderr[-500:]
+    assert "one\\ntwo.h5" in _stderr_line(r.stderr)
+
+
+def test_diagnostics_name_the_raw_file(tmp_path, raw, capsys):
+    bins = ["--dq-num", "3", "--sq-num", "5", "--dp-num", "1", "--sp-num", "1"]
+    assert (
+        run([str(raw), "-o", str(tmp_path / "q.h5"), "--bcx", "4", "--bcy", "4", *bins])
+        == 1
+    )
+    line = _stderr_line(capsys.readouterr().err)
+    assert str(raw) in line and "static bin" in line
+
+
+def test_assumed_geometry_diagnostic_names_the_raw_file(tmp_path, capsys):
+    bare = tmp_path / "bare.h5"
+    with h5py.File(bare, "w") as f:
+        f["/entry/data/data"] = np.full((8, 8), 10.0)
+    assert run([str(bare), "-o", str(tmp_path / "q.h5")]) == 1
+    line = _stderr_line(capsys.readouterr().err)
+    assert str(bare) in line and "assumed geometry" in line
+
+
+def test_invalid_geometry_diagnostic_names_the_raw_file(tmp_path, raw, capsys):
+    assert run([str(raw), "-o", str(tmp_path / "q.h5"), "--energy-kev", "-1"]) == 1
+    assert str(raw) in _stderr_line(capsys.readouterr().err)
+
+
+def test_a_validation_failure_at_the_save_names_the_output(
+    tmp_path, raw, capsys, monkeypatch
+):
+    from xpcsviewer.simplemask import partition_file
+    from xpcsviewer.simplemask.utils import PartitionValidationError
+
+    def refuse(record):
+        raise PartitionValidationError("energy_kev: must be finite and positive")
+
+    monkeypatch.setattr(partition_file, "validate_partition", refuse)
+    out = tmp_path / "q.h5"
+    assert run([str(raw), "-o", str(out), *GEOMETRY, *BINS]) == 1
+    line = _stderr_line(capsys.readouterr().err)
+    assert str(out) in line and "energy_kev" in line

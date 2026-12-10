@@ -1352,6 +1352,7 @@ def test_assumed_geometry_shows_warning(qtbot, tmp_path, monkeypatch):
     no_question(monkeypatch)
     w.btn_save_partition.click()
     assert len(shown) == 1 and "energy" in shown[0]
+    assert str(tmp_path / "q.h5") in shown[0]  # names the file that was not saved
     assert not (tmp_path / "q.h5").exists()
 
 

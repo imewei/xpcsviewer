@@ -1441,3 +1441,33 @@ def test_versionless_read_keeps_a_relative_source_file(partitioned, tmp_path):
     with h5py.File(path, "r+") as f:
         _replace_dataset(f["/qmap"], "source_file", "relative.h5")
     assert read_partition_file(path, length_unit="m").source_file == "relative.h5"
+
+
+def test_validation_failures_on_read_name_the_file(partitioned, tmp_path):
+    path = tmp_path / "p.h5"
+    partitioned.save_partition(str(path))
+    with h5py.File(path, "r+") as f:
+        del f["/qmap/static_roi_map"]
+    with pytest.raises(PartitionValidationError, match="static_roi_map") as caught:
+        read_partition_file(path)
+    assert str(path) in str(caught.value)
+    assert str(caught.value).count(str(path)) == 1
+
+
+def test_a_truncated_file_names_the_file_and_keeps_its_type(partitioned, tmp_path):
+    path = tmp_path / "p.h5"
+    partitioned.save_partition(str(path))
+    path.write_bytes(path.read_bytes()[:300])
+    with pytest.raises(OSError) as caught:
+        read_partition_file(path)
+    assert str(path) in str(caught.value)
+    assert not isinstance(caught.value, PartitionValidationError)
+
+
+def test_a_missing_group_names_the_file_once(tmp_path):
+    path = tmp_path / "other.h5"
+    with h5py.File(path, "w") as f:
+        f["x"] = 1
+    with pytest.raises(PartitionValidationError) as caught:
+        read_partition_file(path)
+    assert str(caught.value).count(str(path)) == 1
