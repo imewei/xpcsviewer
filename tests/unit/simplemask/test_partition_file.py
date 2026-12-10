@@ -1160,3 +1160,18 @@ def test_record_source_file_keeps_absolute_spelling_and_absolutizes_relative(
     assert partitioned.build_partition_record().source_file == os.path.abspath(
         "rel/raw.h5"
     )
+
+
+def test_record_source_file_uses_fspath_not_str(partitioned, tmp_path):
+    class Labelled:
+        def __fspath__(self):
+            return str(tmp_path / "real.h5")
+
+        def __str__(self):
+            return "display label"
+
+    partitioned.metadata["source_file"] = Labelled()
+    partitioned.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    out = tmp_path / "q.h5"
+    partitioned.save_partition(str(out))
+    assert read_partition_file(out).source_file == str(tmp_path / "real.h5")

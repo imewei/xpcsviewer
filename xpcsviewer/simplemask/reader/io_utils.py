@@ -89,26 +89,74 @@ def resolve_frame_range(
     return num_frames
 
 
+_VDS_DEPTH_CAP = 8
+
+
+def _vds_candidates(name: str, home: str) -> list[str]:
+    """Every file HDF5 may open for the virtual source ``name`` of a dataset in ``home``.
+
+    A superset of HDF5's lookup (``HDF5_VDS_PREFIX``, the name as given, the
+    holding file's directory, and the name's basename there, for a relocated
+    source); a candidate that does not exist is harmless to a destination guard.
+    Spelled without collapsing ``..``.
+    """
+    origin = os.path.dirname(home)
+    found: list[str] = []
+    env = os.environ.get("HDF5_VDS_PREFIX", "")
+    for prefix in dict.fromkeys([env, *env.split(os.pathsep)]):
+        if prefix:
+            prefix = prefix.replace("${ORIGIN}", origin)
+            found += [os.path.join(prefix, name), prefix + os.sep + name.lstrip(os.sep)]
+    found += [
+        os.path.join(os.getcwd(), name),
+        os.path.join(origin, name),
+        os.path.join(origin, os.path.basename(name)),
+    ]
+    return found
+
+
+def _collect_files(
+    dataset: h5py.Dataset, depth: int, seen: set[tuple[str, str]], out: list[str]
+) -> None:
+    home = dataset.file.filename
+    out.append(home)
+    if not dataset.is_virtual:
+        return
+    if depth >= _VDS_DEPTH_CAP:
+        logger.warning("virtual dataset nesting deeper than %d: not followed", depth)
+        return
+    for mapping in dataset.virtual_sources():
+        if mapping.file_name == ".":
+            continue
+        for candidate in _vds_candidates(mapping.file_name, home):
+            out.append(candidate)
+            key = (os.path.abspath(candidate), mapping.dset_name)
+            if key in seen or not os.path.isfile(candidate):
+                continue
+            seen.add(key)
+            try:
+                with h5py.File(candidate, "r") as f:
+                    if mapping.dset_name in f:
+                        _collect_files(f[mapping.dset_name], depth + 1, seen, out)
+            except Exception:
+                logger.warning("could not inspect %s", candidate, exc_info=True)
+
+
 def dataset_files(dataset: h5py.Dataset) -> tuple[str, ...]:
     """Files this open dataset is read from: its own and a virtual dataset's sources.
 
-    Spelled as HDF5 resolves them (a relative source is relative to the file
-    holding the dataset), without collapsing ``..``. Sources that cannot be
-    listed are skipped: this only widens what a caller protects.
+    Virtual sources are listed as a conservative superset of where HDF5 may look
+    (see :func:`_vds_candidates`) and followed through nested virtual datasets.
+    Anything that cannot be listed is logged and skipped: this only widens what a
+    caller protects.
     """
-    home = dataset.file.filename
-    files = [home]
+    out: list[str] = []
     try:
-        if dataset.is_virtual:
-            base = os.path.dirname(home)
-            files += [
-                os.path.join(base, m.file_name)
-                for m in dataset.virtual_sources()
-                if m.file_name != "."
-            ]
+        _collect_files(dataset, 0, set(), out)
     except Exception:
         logger.warning("could not list the sources of %s", dataset.name, exc_info=True)
-    return tuple(files)
+        out.append(dataset.file.filename)
+    return tuple(dict.fromkeys(out))
 
 
 def average_frames_parallel(

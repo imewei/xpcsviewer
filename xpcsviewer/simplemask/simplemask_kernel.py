@@ -427,12 +427,12 @@ class SimpleMaskKernel:
         return True
 
     @staticmethod
-    def _recorded_source_file(source: object) -> str:
+    def _recorded_source_file(source: str | os.PathLike[str] | None) -> str:
         """Absolute spelling of the source: a given absolute path is kept as is
         (``abspath`` would collapse ``..`` behind a symlink to another file)."""
         if not source:
             return ""
-        text = str(source)
+        text = os.fspath(source)
         return text if os.path.isabs(text) else os.path.abspath(text)
 
     def build_partition_record(self) -> PartitionFile:

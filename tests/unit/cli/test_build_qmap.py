@@ -392,3 +392,66 @@ def test_parser_choices_follow_the_live_registry(monkeypatch):
         p.parse_args(["build-qmap", "x", "-o", "y", "--beamline", "FAKE"]).beamline
         == "FAKE"
     )
+
+
+def _vds_scan(path, mapped_name, shape=(8, 8)):
+    """A raw scan whose data is a virtual dataset mapping ``mapped_name``."""
+    scan = Path(_write_raw_scan(path, np.zeros(shape)))
+    with h5py.File(scan, "a") as f:
+        del f["/entry/data/data"]
+        layout = h5py.VirtualLayout(shape=shape, dtype="f8")
+        layout[...] = h5py.VirtualSource(mapped_name, "/image", shape=shape)
+        f.create_virtual_dataset("/entry/data/data", layout)
+    return scan
+
+
+def _image_file(path, value=10.0):
+    with h5py.File(path, "w") as f:
+        f["image"] = np.full((8, 8), value)
+    return path
+
+
+def _assert_source_is_protected(tmp_path, scan, source):
+    # HDF5 really reads the source (an unrelated destination succeeds) ...
+    assert run([str(scan), "-o", str(tmp_path / "ok.h5"), *BINS]) == 0
+    # ... so it must not be replaceable.
+    before = source.read_bytes()
+    assert run([str(scan), "-o", str(source), "--overwrite", *BINS]) == 1
+    assert source.read_bytes() == before
+
+
+def test_vds_prefix_environment_source_is_protected(tmp_path, monkeypatch):
+    prefix = tmp_path / "prefix"
+    prefix.mkdir()
+    source = _image_file(prefix / "pieces.h5")
+    monkeypatch.setenv("HDF5_VDS_PREFIX", str(prefix))
+    _assert_source_is_protected(
+        tmp_path, _vds_scan(tmp_path / "vds.h5", "pieces.h5"), source
+    )
+
+
+def test_vds_cwd_fallback_source_is_protected(tmp_path, monkeypatch):
+    elsewhere = tmp_path / "cwd"
+    elsewhere.mkdir()
+    source = _image_file(elsewhere / "pieces.h5")
+    monkeypatch.chdir(elsewhere)
+    _assert_source_is_protected(
+        tmp_path, _vds_scan(tmp_path / "vds.h5", "pieces.h5"), source
+    )
+
+
+def test_vds_missing_absolute_source_relocated_beside_the_file_is_protected(tmp_path):
+    source = _image_file(tmp_path / "pieces.h5")
+    scan = _vds_scan(tmp_path / "vds.h5", "/no/such/dir/pieces.h5")
+    _assert_source_is_protected(tmp_path, scan, source)
+
+
+def test_nested_vds_source_is_protected(tmp_path):
+    leaf = _image_file(tmp_path / "leaf.h5")
+    with h5py.File(tmp_path / "mid.h5", "w") as f:
+        layout = h5py.VirtualLayout(shape=(8, 8), dtype="f8")
+        layout[...] = h5py.VirtualSource("leaf.h5", "/image", shape=(8, 8))
+        f.create_virtual_dataset("/image", layout)
+    _assert_source_is_protected(
+        tmp_path, _vds_scan(tmp_path / "vds.h5", "mid.h5"), leaf
+    )
