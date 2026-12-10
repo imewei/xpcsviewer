@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import abc
 import logging
+import os
 from typing import Any
 
 import numpy as np
@@ -78,6 +79,20 @@ class FileReader(abc.ABC):
     def frame_count(self) -> int | None:
         """Return the size of the frame stack when the format supplies one."""
         return None
+
+    @property
+    def frame_note(self) -> str:
+        """Why the averaged frame range is not recorded; ``""`` when it is known."""
+        return ""
+
+    @property
+    def input_paths(self) -> tuple[str, ...]:
+        """Absolute paths of every file read (valid after :meth:`prepare_data`)."""
+        paths = [os.path.abspath(self.fname)]
+        meta_fname = (self.metadata or {}).get("meta_fname")
+        if isinstance(meta_fname, str) and os.path.abspath(meta_fname) not in paths:
+            paths.append(os.path.abspath(meta_fname))
+        return tuple(paths)
 
     def prepare_data(
         self, *args: Any, metadata_fname: str | None = None, **kwargs: Any

@@ -9,15 +9,17 @@ from .base_reader import FileReader
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["FileReader", "get_reader"]
+SUPPORTED_BEAMLINES: tuple[str, ...] = ("APS_8IDI",)
+
+__all__ = ["SUPPORTED_BEAMLINES", "FileReader", "get_reader"]
 
 
 def get_reader(beamline: str, fname: str, **kwargs: Any) -> FileReader:
     """Construct the reader for a beamline.
 
     Args:
-        beamline: Beamline identifier. Only ``"APS_8IDI"`` is supported in
-            this PR; ``"APS_9IDD"`` and ``"NativeFiles"`` land in PR2/PR3.
+        beamline: Beamline identifier; one of :data:`SUPPORTED_BEAMLINES`
+            (``"APS_9IDD"`` and ``"NativeFiles"`` land in PR2/PR3).
         fname: Path to the data file.
         **kwargs: Additional arguments forwarded to the reader constructor
             (e.g., custom data_path for the format loader).

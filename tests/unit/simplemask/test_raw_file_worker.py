@@ -1,5 +1,6 @@
 """Unit tests for raw_file_worker.py -- run do_work() directly, no QThreadPool."""
 
+import os
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -13,14 +14,18 @@ from xpcsviewer.simplemask.reader import io_utils
 from xpcsviewer.simplemask.reader.exceptions import RawDataReadError
 from xpcsviewer.simplemask.reader.formats import hdf
 
+from .conftest import _write_raw_scan
+
 
 class _FakeReader:
     """Stand-in for a FileReader subclass, avoiding real file IO in this test."""
 
     frame_count = 3
+    frame_note = ""
 
     def __init__(self, fname):
         self.fname = fname
+        self.input_paths = (os.path.abspath(fname),)
         self.stype = "Transmission"
         self.metadata_is_placeholder = False
         self.scat = None
@@ -290,3 +295,58 @@ def test_raw_worker_rejects_geometry_shape_mismatch_before_qmap():
         pytest.raises(RawDataReadError, match="geometry shape.*scattering image shape"),
     ):
         RawFileLoadWorker("bad.h5", "APS_8IDI").do_work()
+
+
+def test_load_reports_sidecar_and_frame_range(tmp_path):
+    from xpcsviewer.simplemask.raw_file_worker import load_raw_average
+
+    raw = _write_raw_scan(tmp_path / "s.h5", np.ones((1200, 8, 8), np.uint16))
+    full = load_raw_average(raw, "APS_8IDI", num_frames=0)
+    assert full["frame_range"] == (0, 1200) and full["input_paths"] == (
+        str(tmp_path / "s.h5"),
+    )
+    subset = load_raw_average(
+        raw, "APS_8IDI"
+    )  # worker default -1: the first max(1000, 1200 // 5) frames
+    assert subset["frame_range"] == (0, 1000)
+    assert full["frame_note"] == subset["frame_note"] == ""
+    assert "request_id" not in full
+
+
+def test_single_image_has_no_range_and_no_note(tmp_path):
+    from xpcsviewer.simplemask.raw_file_worker import load_raw_average
+
+    load = load_raw_average(
+        _write_raw_scan(tmp_path / "s.h5", np.full((8, 8), 10.0)), "APS_8IDI"
+    )
+    assert load["frame_range"] is None and load["frame_note"] == ""
+
+
+def test_reader_note_marks_an_unknown_range(tmp_path, monkeypatch):
+    from xpcsviewer.simplemask.raw_file_worker import load_raw_average
+    from xpcsviewer.simplemask.reader.base_reader import FileReader
+
+    monkeypatch.setattr(
+        FileReader, "frame_note", property(lambda self: "averaged frame range unknown")
+    )
+    load = load_raw_average(
+        _write_raw_scan(tmp_path / "s.h5", np.ones((1200, 8, 8), np.uint16)),
+        "APS_8IDI",
+        num_frames=0,
+    )
+    assert (
+        load["frame_range"] is None
+        and load["frame_note"] == "averaged frame range unknown"
+    )
+    assert load["frame_count"] == 1200
+
+
+def test_worker_adds_request_id(tmp_path):
+    raw = _write_raw_scan(tmp_path / "s.h5", np.full((8, 8), 10.0))
+    result = RawFileLoadWorker(raw, "APS_8IDI", "rid").do_work()
+    assert result["request_id"] == "rid"
+
+
+def test_worker_result_carries_frame_range(tmp_path):
+    raw = _write_raw_scan(tmp_path / "s.h5", np.full((8, 8), 10.0))
+    assert RawFileLoadWorker(raw, "APS_8IDI", "rid").do_work()["frame_range"] is None

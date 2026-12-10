@@ -1,0 +1,122 @@
+"""``xpcsviewer build-qmap``: headless raw file -> standalone Q-map partition file."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from typing import Any
+
+from xpcsviewer.simplemask.raw_file_worker import load_raw_average
+from xpcsviewer.simplemask.reader import SUPPORTED_BEAMLINES
+from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
+
+
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1, got {value}")
+    return value
+
+
+def add_build_qmap_parser(
+    subparsers: argparse._SubParsersAction,
+) -> argparse.ArgumentParser:
+    """Register ``build-qmap`` on ``subparsers`` and return its parser."""
+    p = subparsers.add_parser(
+        "build-qmap", help="Build a Q-map partition file from a raw detector file"
+    )
+    p.add_argument("raw", help="raw detector file (HDF5 image or frame stack)")
+    p.add_argument("-o", "--output", required=True, help="partition file to write")
+    p.add_argument("--beamline", choices=SUPPORTED_BEAMLINES, default="APS_8IDI")
+    p.add_argument("--begin-idx", type=int, default=0, help="first frame to average")
+    p.add_argument(
+        "--num-frames",
+        type=_positive_int,
+        default=None,
+        help="frames to average (default: all from --begin-idx)",
+    )
+    p.add_argument("--mask", help="HDF5 mask file")
+    p.add_argument("--mask-key", default="mask", help="mask dataset key")
+    p.add_argument("--bcx", type=float, help="beam center x (column), pixels")
+    p.add_argument("--bcy", type=float, help="beam center y (row), pixels")
+    p.add_argument("--det-dist-mm", type=float, help="detector distance, mm")
+    p.add_argument("--pix-dim-mm", type=float, help="pixel size, mm")
+    p.add_argument("--energy-kev", type=float, help="X-ray energy, keV")
+    p.add_argument("--dq-num", type=int, default=10, help="dynamic q bins")
+    p.add_argument("--sq-num", type=int, default=100, help="static q bins")
+    p.add_argument("--dp-num", type=int, default=36, help="dynamic phi bins")
+    p.add_argument("--sp-num", type=int, default=360, help="static phi bins")
+    p.add_argument(
+        "--overwrite", action="store_true", help="replace an existing output file"
+    )
+    return p
+
+
+def _fail(message: str) -> int:
+    print(f"build-qmap: {message}", file=sys.stderr)
+    return 1
+
+
+def run_build_qmap(args: argparse.Namespace) -> int:
+    """Run ``build-qmap``: 0 on success, 1 on any load, validation or write failure."""
+    try:
+        load = load_raw_average(
+            args.raw,
+            args.beamline,
+            begin_idx=args.begin_idx,
+            num_frames=args.num_frames or 0,
+        )
+        metadata: dict[str, Any] = {
+            **load["metadata"],
+            "geometry_is_placeholder": load["metadata_is_placeholder"],
+        }
+        if load["frame_range"] is not None:
+            begin, end = load["frame_range"]
+            metadata["source_frames"] = {
+                "begin": begin,
+                "end": end,
+                "total": load["frame_count"],
+            }
+        if load["frame_note"]:
+            metadata["source_frame_note"] = load["frame_note"]
+
+        kernel = SimpleMaskKernel()
+        kernel.read_data(load["scattering"], metadata, qmap_result=load["qmap_result"])
+        given = {
+            key: value
+            for key, value in (
+                ("bcx", args.bcx),
+                ("bcy", args.bcy),
+                ("det_dist", args.det_dist_mm),
+                ("pix_dim", args.pix_dim_mm),
+                ("energy", args.energy_kev),
+            )
+            if value is not None
+        }
+        if given:
+            kernel.confirm_geometry(given)
+        assumed = kernel.assumed_geometry()
+        if assumed:
+            return _fail(
+                f"assumed geometry: {', '.join(sorted(assumed))}; pass "
+                "--bcx/--bcy/--det-dist-mm/--pix-dim-mm/--energy-kev"
+            )
+        if args.mask and not kernel.load_mask(args.mask, key=args.mask_key):
+            return _fail(
+                f"could not load a mask of the detector shape from {args.mask}"
+            )
+        kernel.compute_partition(
+            mode="q-phi",
+            dq_num=args.dq_num,
+            sq_num=args.sq_num,
+            dp_num=args.dp_num,
+            sp_num=args.sp_num,
+        )
+        kernel.save_partition(
+            args.output,
+            input_paths=[*load["input_paths"], *([args.mask] if args.mask else [])],
+            replace=args.overwrite,
+        )
+    except Exception as exc:
+        return _fail(str(exc))
+    return 0

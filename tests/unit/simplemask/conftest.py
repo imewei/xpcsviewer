@@ -2,6 +2,7 @@ import h5py
 import numpy as np
 import pytest
 
+from xpcsviewer.simplemask.reader.beamlines.aps_8idi import METADATA_KEYMAPS
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 
 FULL = {"bcx": 4.0, "bcy": 4.0, "det_dist": 5000.0, "pix_dim": 0.075, "energy": 10.0}
@@ -29,3 +30,22 @@ def synthetic_g2_source(tmp_path):
         f["/xpcs/multitau/delay_list"].attrs["units"] = "frames"
         f["/entry/instrument/detector_1/frame_time"] = 0.25
     return path
+
+
+def _write_raw_scan(path, image, distance=5.0):
+    with h5py.File(path, "w") as file:
+        file["/entry/data/data"] = image
+        for field, value in {
+            "energy": 10.0,
+            "detector_distance": distance,
+            "x_pixel_size": 75e-6,
+            "y_pixel_size": 75e-6,
+            "ccdx": 0.0,
+            "ccdy": 0.0,
+            "ccdx0": 0.0,
+            "ccdy0": 0.0,
+            "bcx0": 1.5,
+            "bcy0": 1.5,
+        }.items():
+            file[METADATA_KEYMAPS[field]] = value
+    return str(path)

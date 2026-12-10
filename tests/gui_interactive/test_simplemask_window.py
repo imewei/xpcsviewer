@@ -15,12 +15,12 @@ import pytest
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+from tests.unit.simplemask.conftest import _write_raw_scan
 from xpcsviewer.simplemask import SimpleMaskWindow, simplemask_kernel
 from xpcsviewer.simplemask.partition_file import (
     PartitionUnavailableError,
     read_partition_file,
 )
-from xpcsviewer.simplemask.reader.beamlines.aps_8idi import METADATA_KEYMAPS
 from xpcsviewer.utils.atomic_publish import file_identity
 
 
@@ -86,25 +86,6 @@ def test_window_reports_validation_failure(grid_window, monkeypatch):
     assert "static bin 2 spans dynamic bins 1 and 2" in shown[0]
     assert grid_window.kernel.new_partition is None
     assert not grid_window.btn_export_partition.isEnabled()
-
-
-def _write_raw_scan(path, image, distance=5.0):
-    with h5py.File(path, "w") as file:
-        file["/entry/data/data"] = image
-        for field, value in {
-            "energy": 10.0,
-            "detector_distance": distance,
-            "x_pixel_size": 75e-6,
-            "y_pixel_size": 75e-6,
-            "ccdx": 0.0,
-            "ccdy": 0.0,
-            "ccdx0": 0.0,
-            "ccdy0": 0.0,
-            "bcx0": 1.5,
-            "bcy0": 1.5,
-        }.items():
-            file[METADATA_KEYMAPS[field]] = value
-    return str(path)
 
 
 @pytest.fixture
@@ -1398,3 +1379,27 @@ def test_unreadable_destination_is_reported_not_raised(
     partition_window.btn_save_partition.click()
     assert calls == [] and str(loop) in partition_window.status_bar.currentMessage()
     assert [p.name for p in tmp_path.iterdir()] == ["loop.h5"]
+
+
+def test_raw_sidecar_is_protected(qtbot, tmp_path):
+    w = SimpleMaskWindow()
+    qtbot.addWidget(w)
+    w._set_raw_source(
+        str(tmp_path / "s.h5"),
+        None,
+        input_paths=(str(tmp_path / "s.h5"), str(tmp_path / "s_metadata.hdf")),
+    )
+    assert str(tmp_path / "s_metadata.hdf") in w._protected_paths()
+    w._set_raw_source(None, None)
+    assert w._protected_paths() == []
+
+
+def test_raw_open_records_the_averaged_range_and_inputs(raw_editor):
+    window, _, source = raw_editor
+    assert window.kernel.metadata["source_frames"] == {
+        "begin": 0,
+        "end": 2,
+        "total": 2,
+    }
+    assert "source_frame_note" not in window.kernel.metadata
+    assert window._raw_input_paths == (source,)

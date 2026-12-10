@@ -354,6 +354,10 @@ def main():
         help="Image format (default: png)",
     )
 
+    from xpcsviewer.cli.build_qmap import add_build_qmap_parser
+
+    add_build_qmap_parser(subparsers)
+
     # Global arguments
     argparser.add_argument(
         "--log-level",
@@ -411,6 +415,17 @@ def main():
             logger.error(f"Twotime processing failed: {xpcs_error}", exc_info=True)
             safe_shutdown()
             sys.exit(1)
+    elif args.command == "build-qmap":
+        from xpcsviewer.cli.build_qmap import run_build_qmap
+
+        try:
+            exit_code = run_build_qmap(args)
+            safe_shutdown()
+            sys.exit(exit_code)
+        except KeyboardInterrupt:
+            logger.info("Interrupted by user")
+            safe_shutdown()
+            sys.exit(0)
     else:
         logger.error(f"Unknown command: {args.command}")
         sys.exit(1)

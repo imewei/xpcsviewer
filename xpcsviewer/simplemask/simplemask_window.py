@@ -176,6 +176,7 @@ class SimpleMaskWindow(QMainWindow):
         self._close_after_raw_open = False
         self._raw_source_path: str | None = None
         self._raw_source_frame_count: int | None = None
+        self._raw_input_paths: tuple[str, ...] = ()
         self._raw_preview_worker: RawFramePreviewWorker | None = None
         self._raw_preview_pending: tuple[str, int, int, int] | None = None
         self._raw_preview_request_id = 0
@@ -540,6 +541,7 @@ class SimpleMaskWindow(QMainWindow):
         not the viewer still holds that file; only loading other data clears it.
         """
         paths = [self._raw_source_path] if self._raw_source_path else []
+        paths += self._raw_input_paths
         source = self.kernel.metadata.get("source_file") if self.kernel else None
         if isinstance(source, str) and source:
             paths.append(source)
@@ -761,20 +763,34 @@ class SimpleMaskWindow(QMainWindow):
             return
         self._raw_open_committing = True
         try:
+            metadata = {
+                **result["metadata"],
+                "geometry_is_placeholder": result["metadata_is_placeholder"],
+            }
+            if result["frame_range"] is not None:
+                begin, end = result["frame_range"]
+                metadata["source_frames"] = {
+                    "begin": begin,
+                    "end": end,
+                    "total": result["frame_count"],
+                }
+            if result["frame_note"]:
+                metadata["source_frame_note"] = result["frame_note"]
             try:
                 self._install_detector_image(
                     result["scattering"],
-                    {
-                        **result["metadata"],
-                        "geometry_is_placeholder": result["metadata_is_placeholder"],
-                    },
+                    metadata,
                     qmap_result=result["qmap_result"],
                 )
             finally:
                 released = self._release_raw_open(request_id)
             if not released or self._pending_viewer_load is not None:
                 return
-            self._set_raw_source(result["source_path"], result["frame_count"])
+            self._set_raw_source(
+                result["source_path"],
+                result["frame_count"],
+                input_paths=result["input_paths"],
+            )
             if result["metadata_is_placeholder"]:
                 self.status_bar.showMessage(
                     "Loaded with placeholder geometry — the file's metadata "
@@ -811,9 +827,15 @@ class SimpleMaskWindow(QMainWindow):
             self.status_bar.showMessage(f"Raw file load cancelled: {message}", 3000)
             self._release_raw_open(worker_id)
 
-    def _set_raw_source(self, path: str | None, frame_count: int | None) -> None:
+    def _set_raw_source(
+        self,
+        path: str | None,
+        frame_count: int | None,
+        input_paths: tuple[str, ...] = (),
+    ) -> None:
         self._invalidate_raw_preview()
         self._raw_source_path = path
+        self._raw_input_paths = tuple(input_paths)
         self._raw_source_frame_count = frame_count
         with (
             QtCore.QSignalBlocker(self.raw_frame_display),
