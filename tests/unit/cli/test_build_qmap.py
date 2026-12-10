@@ -260,6 +260,10 @@ def test_help_smoke():
     assert r.returncode == 0, r.stderr
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows resolves '..' lexically, before a symlink is followed",
+)
 def test_symlink_dotdot_alias_of_the_raw_file_is_protected(tmp_path):
     (tmp_path / "a" / "sub").mkdir(parents=True)
     raw = Path(_write_raw_scan(tmp_path / "a" / "raw.h5", np.full((8, 8), 10.0)))
@@ -374,6 +378,10 @@ def test_virtual_dataset_sources_are_protected(tmp_path, shape):
     assert source.read_bytes() == before
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows resolves '..' lexically, before a symlink is followed",
+)
 def test_raw_backed_save_keeps_an_absolute_alias_spelling(tmp_path):
     (tmp_path / "a" / "sub").mkdir(parents=True)
     _write_raw_scan(tmp_path / "a" / "raw.h5", np.full((8, 8), 10.0))
@@ -482,6 +490,8 @@ def _vds_shape_chain_past_the_cap(tmp_path, monkeypatch):
 
 
 def _vds_shape_symlink_dotdot(tmp_path, monkeypatch):
+    if sys.platform == "win32":
+        pytest.skip("Windows resolves '..' lexically, before a symlink is followed")
     (tmp_path / "sub").mkdir()
     symlink_or_skip((tmp_path / "alias"), tmp_path / "sub")
     source = _image_file(tmp_path / "pieces.h5")
