@@ -65,13 +65,15 @@ def _validate_geometry_metadata(metadata: dict, required_keys: tuple[str, ...]) 
 
 _FINITE_GEOMETRY = ("bcx", "bcy", "swing_angle_horizontal", "swing_angle_vertical")
 _POSITIVE_GEOMETRY = ("energy", "pix_dim", "det_dist")
+_OPTIONAL_GEOMETRY = ("swing_angle_horizontal", "swing_angle_vertical")
 
 
 def validate_geometry_values(values: dict) -> None:
     """Refuse a beam centre or swing that is not finite, or an energy or length
     (``energy``, ``pix_dim``, ``det_dist``) that is not finite and positive.
 
-    Only the keys present in ``values`` are checked.
+    Only the keys present in ``values`` are checked; booleans and strings are
+    not numbers, and ``None`` is accepted only for the optional swing angles.
 
     Raises:
         ValueError: naming the first invalid key.
@@ -80,10 +82,13 @@ def validate_geometry_values(values: dict) -> None:
         if key not in values:
             continue
         value = values[key]
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            raise ValueError(f"{key} must be a number, got {value!r}") from None
+        if value is None and key in _OPTIONAL_GEOMETRY:
+            continue  # an unset swing has always meant zero
+        if isinstance(value, (bool, np.bool_)) or not isinstance(
+            value, (int, float, np.integer, np.floating)
+        ):
+            raise ValueError(f"{key} must be a number, got {value!r}")
+        number = float(value)
         if not np.isfinite(number) or (key in _POSITIVE_GEOMETRY and number <= 0):
             need = "finite and positive" if key in _POSITIVE_GEOMETRY else "finite"
             raise ValueError(f"{key} must be {need}, got {value!r}")

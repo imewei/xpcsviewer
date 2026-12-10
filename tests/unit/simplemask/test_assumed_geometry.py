@@ -186,3 +186,40 @@ def test_a_non_numeric_value_is_refused(kernel, key):
         kernel.update_parameters({key: "ten"})
     with pytest.raises(ValueError, match=key):
         kernel.update_parameters({key: None})
+
+
+@pytest.mark.parametrize("key", ["bcx", "bcy", "energy", "det_dist", "pix_dim"])
+@pytest.mark.parametrize("value", [True, False, np.True_])
+def test_booleans_are_not_calibration_values(partitioned, key, value):
+    partition, before = partitioned.new_partition, dict(partitioned.metadata)
+    with pytest.raises(ValueError, match=key):
+        partitioned.update_parameters({key: value})
+    assert partitioned.new_partition is partition and partitioned.metadata == before
+
+
+def test_numeric_strings_are_not_calibration_values(kernel):
+    with pytest.raises(ValueError, match="energy"):
+        kernel.update_parameters({"energy": "12"})
+
+
+@pytest.mark.parametrize("key", ["swing_angle_horizontal", "swing_angle_vertical"])
+def test_an_optional_swing_can_still_be_cleared_with_none(kernel, key):
+    kernel.update_parameters({key: 2.0})
+    swung = kernel.qmap["q"].copy()
+    kernel.update_parameters({key: None})  # None has always meant zero swing
+    assert kernel.metadata[key] is None
+    cleared = kernel.qmap["q"].copy()
+    kernel.update_parameters({key: 0.0})
+    np.testing.assert_array_equal(kernel.qmap["q"], cleared)
+    assert not np.array_equal(swung, cleared)
+
+
+@pytest.mark.parametrize("key", ["bcx", "energy"])
+def test_none_is_still_refused_for_required_values(kernel, key):
+    with pytest.raises(ValueError, match=key):
+        kernel.update_parameters({key: None})
+
+
+def test_numpy_scalars_are_calibration_values(kernel):
+    kernel.update_parameters({"energy": np.float32(12.0), "bcx": np.int64(3)})
+    assert kernel.geometry_source()["energy"] == "user"
