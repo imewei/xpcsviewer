@@ -541,6 +541,10 @@ class SimpleMaskWindow(QMainWindow):
         except (OSError, ExportCollisionError) as exc:
             self._report_failed_save("partition", path, exc)
             return
+        except (RuntimeError, TypeError, ValueError) as exc:
+            # h5py reports some write failures this way (see SimpleMaskKernel.save_mask).
+            self._report_failed_save("partition", path, exc)
+            return
         self.status_bar.showMessage(f"Partition saved to {Path(path).name}")
         logger.info(f"Saved partition to {path}")
 

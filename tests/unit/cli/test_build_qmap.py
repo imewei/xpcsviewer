@@ -9,7 +9,12 @@ import h5py
 import numpy as np
 import pytest
 
-from tests.unit.simplemask.conftest import _image_file, _vds_scan, _write_raw_scan
+from tests.unit.simplemask.conftest import (
+    _image_file,
+    _vds_scan,
+    _write_raw_scan,
+    symlink_or_skip,
+)
 from xpcsviewer.cli.build_qmap import add_build_qmap_parser, run_build_qmap
 from xpcsviewer.simplemask.partition_file import read_partition_file
 from xpcsviewer.simplemask.reader import SUPPORTED_BEAMLINES
@@ -258,7 +263,7 @@ def test_help_smoke():
 def test_symlink_dotdot_alias_of_the_raw_file_is_protected(tmp_path):
     (tmp_path / "a" / "sub").mkdir(parents=True)
     raw = Path(_write_raw_scan(tmp_path / "a" / "raw.h5", np.full((8, 8), 10.0)))
-    (tmp_path / "alias").symlink_to(tmp_path / "a" / "sub")
+    symlink_or_skip((tmp_path / "alias"), tmp_path / "a" / "sub")
     via_alias = os.path.join(tmp_path, "alias", "..", "raw.h5")  # the OS opens a/raw.h5
     before = raw.read_bytes()
     # h5py.is_hdf5 rejects this spelling, so the geometry is a placeholder: confirm it.
@@ -372,7 +377,7 @@ def test_virtual_dataset_sources_are_protected(tmp_path, shape):
 def test_raw_backed_save_keeps_an_absolute_alias_spelling(tmp_path):
     (tmp_path / "a" / "sub").mkdir(parents=True)
     _write_raw_scan(tmp_path / "a" / "raw.h5", np.full((8, 8), 10.0))
-    (tmp_path / "alias").symlink_to(tmp_path / "a" / "sub")
+    symlink_or_skip((tmp_path / "alias"), tmp_path / "a" / "sub")
     via_alias = os.path.join(tmp_path, "alias", "..", "raw.h5")
     out = tmp_path / "q.h5"
     assert run([via_alias, "-o", str(out), *GEOMETRY, *BINS]) == 0
@@ -478,7 +483,7 @@ def _vds_shape_chain_past_the_cap(tmp_path, monkeypatch):
 
 def _vds_shape_symlink_dotdot(tmp_path, monkeypatch):
     (tmp_path / "sub").mkdir()
-    (tmp_path / "alias").symlink_to(tmp_path / "sub")
+    symlink_or_skip((tmp_path / "alias"), tmp_path / "sub")
     source = _image_file(tmp_path / "pieces.h5")
     return _vds_scan(tmp_path / "vds.h5", "alias/../pieces.h5"), source
 
@@ -540,16 +545,51 @@ def test_symlink_retargeted_after_the_read_still_protects_the_original(
     first = Path(_write_raw_scan(tmp_path / "A.h5", np.full((8, 8), 10.0)))
     second = Path(_write_raw_scan(tmp_path / "B.h5", np.full((8, 8), 20.0)))
     link = tmp_path / "link.h5"
-    link.symlink_to(first)
+    symlink_or_skip(link, first)
     real_load = raw_file_worker.load_raw_average
 
     def load_then_retarget(*args, **kwargs):
         load = real_load(*args, **kwargs)
         link.unlink()
-        link.symlink_to(second)  # the link no longer leads to A
+        symlink_or_skip(link, second)  # the link no longer leads to A
         return load
 
     monkeypatch.setattr(raw_file_worker, "load_raw_average", load_then_retarget)
     before = first.read_bytes()
     assert run([str(link), "-o", str(first), "--overwrite", *BINS]) == 1
     assert first.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "error,shown",
+    [(AssertionError(), "AssertionError"), (KeyError("x"), "KeyError: 'x'")],
+)
+def test_unexpected_error_names_its_type(
+    tmp_path, raw, monkeypatch, capsys, error, shown
+):
+    from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
+
+    def fail(self, *args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(SimpleMaskKernel, "compute_partition", fail)
+    assert run([str(raw), "-o", str(tmp_path / "q.h5"), *BINS]) == 1
+    assert f"build-qmap: {shown}" in capsys.readouterr().err
+
+
+def test_interrupt_exits_130():
+    code = (
+        "import sys\n"
+        "import xpcsviewer.cli.build_qmap as m\n"
+        "def interrupted(args):\n"
+        "    raise KeyboardInterrupt\n"
+        "m.run_build_qmap = interrupted\n"
+        "sys.argv = ['xpcsviewer', 'build-qmap', 'x.h5', '-o', 'y.h5']\n"
+        "from xpcsviewer import cli_main\n"
+        "cli_main.main()\n"
+    )
+    r = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120
+    )
+    assert r.returncode == 130, r.stderr[-500:]
+    assert "build-qmap: interrupted" in r.stderr

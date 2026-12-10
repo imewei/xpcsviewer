@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import h5py
@@ -68,3 +69,11 @@ def _image_file(path, value=10.0):
     with h5py.File(path, "w") as f:
         f["image"] = np.full((8, 8), value)
     return path
+
+
+def symlink_or_skip(link, target):
+    """Create ``link`` -> ``target``; skip where symlinks need a privilege."""
+    try:
+        os.symlink(target, link, target_is_directory=os.path.isdir(target))
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")

@@ -57,11 +57,23 @@ def _fail(message: str) -> int:
 
 def run_build_qmap(args: argparse.Namespace) -> int:
     """Run ``build-qmap``: 0 on success, 1 on any load, validation or write failure."""
+    clean: tuple[type[BaseException], ...] = (OSError,)  # messages that stand alone
     try:
         # Imported here so that ``--help`` and the other commands need no Qt.
+        from xpcsviewer.simplemask.partition_file import PartitionUnavailableError
         from xpcsviewer.simplemask.raw_file_worker import load_raw_average
+        from xpcsviewer.simplemask.reader.exceptions import RawDataReadError
         from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
+        from xpcsviewer.simplemask.utils import PartitionValidationError
+        from xpcsviewer.utils.export_guard import ExportCollisionError
 
+        clean = (
+            OSError,
+            ExportCollisionError,
+            PartitionUnavailableError,
+            PartitionValidationError,
+            RawDataReadError,
+        )
         load = load_raw_average(
             args.raw,
             args.beamline,
@@ -126,5 +138,8 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             replace=args.overwrite,
         )
     except Exception as exc:
-        return _fail(str(exc))
+        # An unexpected error may have an empty or key-only message: name its type.
+        return _fail(
+            str(exc) if isinstance(exc, clean) else f"{type(exc).__name__}: {exc}"
+        )
     return 0

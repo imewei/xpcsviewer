@@ -8,6 +8,7 @@ import h5py
 import numpy as np
 import pytest
 
+from tests.unit.simplemask.conftest import symlink_or_skip
 from xpcsviewer.fileIO.g2_regroup import read_g2_regroup
 from xpcsviewer.simplemask.partition_file import (
     PartitionUnavailableError,
@@ -140,7 +141,7 @@ def test_existing_destination_without_replace(partitioned, tmp_path):
 def test_symlink_to_input_is_refused(partitioned, tmp_path, inputs):
     src = tmp_path / "raw.h5"
     src.write_bytes(b"raw")
-    (tmp_path / "p.h5").symlink_to(src)
+    symlink_or_skip((tmp_path / "p.h5"), src)
     with pytest.raises(ExportCollisionError):
         partitioned.save_partition(
             str(tmp_path / "p.h5"), input_paths=inputs([str(src)]), replace=True

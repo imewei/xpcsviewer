@@ -260,7 +260,7 @@ never overwritten. When the raw data is an HDF5 virtual dataset its source files
 cannot all be determined, so ``--overwrite`` is refused (write to a new file
 instead); without ``--overwrite`` an existing output is never replaced. Exit status: 0 on
 success, 1 on a load, validation or write failure (one line on stderr), 2 on
-bad arguments.
+bad arguments, 130 if interrupted.
 
 Python API
 ==========

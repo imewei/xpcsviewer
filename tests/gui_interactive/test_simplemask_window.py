@@ -15,7 +15,12 @@ import pytest
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from tests.unit.simplemask.conftest import _image_file, _vds_scan, _write_raw_scan
+from tests.unit.simplemask.conftest import (
+    _image_file,
+    _vds_scan,
+    _write_raw_scan,
+    symlink_or_skip,
+)
 from xpcsviewer.simplemask import SimpleMaskWindow, simplemask_kernel
 from xpcsviewer.simplemask.partition_file import (
     PartitionUnavailableError,
@@ -1372,7 +1377,7 @@ def test_unreadable_destination_is_reported_not_raised(
     partition_window, tmp_path, monkeypatch
 ):
     loop = tmp_path / "loop.h5"
-    os.symlink(loop, loop)
+    symlink_or_skip(loop, loop)
     chooser(monkeypatch, loop)
     no_question(monkeypatch)
     calls = spy_save(monkeypatch, partition_window)
@@ -1486,10 +1491,27 @@ def test_symlink_retargeted_after_a_raw_open_still_protects_the_original(
     second = tmp_path / "B.h5"
     _write_raw_scan(second, np.full((8, 8), 20.0))
     link = tmp_path / "link.h5"
-    link.symlink_to(first)
+    symlink_or_skip(link, first)
     window = _open_raw_with_partition(qtbot, link)
     link.unlink()
-    link.symlink_to(second)
+    symlink_or_skip(link, second)
     before = first.read_bytes()
     _save_both(window, monkeypatch, first, QMessageBox.StandardButton.Yes)
     assert first.read_bytes() == before
+
+
+@pytest.mark.parametrize("error", [TypeError("bad dtype"), RuntimeError("h5 failure")])
+def test_unexpected_write_error_is_reported_not_raised(
+    partition_window, tmp_path, monkeypatch, error
+):
+    destination = tmp_path / "out.h5"
+    chooser(monkeypatch, destination)
+    no_question(monkeypatch)
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(partition_window.kernel, "save_partition", fail)
+    partition_window.btn_save_partition.click()
+    message = partition_window.status_bar.currentMessage()
+    assert str(destination) in message and str(error) in message

@@ -425,7 +425,8 @@ def main():
         except KeyboardInterrupt:
             logger.info("Interrupted by user")
             safe_shutdown()
-            sys.exit(0)
+            sys.stderr.write("build-qmap: interrupted\n")
+            sys.exit(130)
     else:
         logger.error(f"Unknown command: {args.command}")
         sys.exit(1)

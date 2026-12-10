@@ -1,11 +1,13 @@
 import errno
 import os
 import stat
+import sys
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
+from tests.unit.simplemask.conftest import symlink_or_skip
 from xpcsviewer.module.average_checks import fresh_file_mode
 from xpcsviewer.utils import atomic_publish
 from xpcsviewer.utils.atomic_publish import file_identity, publish_file
@@ -42,6 +44,7 @@ def test_no_clobber_when_file_appears_during_write(tmp_path):
     assert dst.read_bytes() == b"theirs" and list(tmp_path.iterdir()) == [dst]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits")
 def test_replace_confirmed_destination_keeps_its_mode(tmp_path):
     dst = tmp_path / "a"
     dst.write_bytes(b"old")
@@ -102,13 +105,13 @@ def test_confirmed_symlink_retargeted_during_write_is_refused(tmp_path):
     old, other, link = tmp_path / "old.h5", tmp_path / "other.h5", tmp_path / "link.h5"
     old.write_bytes(b"old")
     other.write_bytes(b"other")
-    link.symlink_to(old)
+    symlink_or_skip(link, old)
     seen = file_identity(link)  # identity of old.h5, the file the user confirmed
 
     def write(p):
         Path(p).write_bytes(b"ours")
         link.unlink()
-        link.symlink_to(other)
+        symlink_or_skip(link, other)
 
     with pytest.raises(FileExistsError, match="changed after you confirmed"):
         publish_file(str(link), write, replace=True, confirmed_identity=seen)
@@ -128,10 +131,10 @@ def test_confirmed_symlink_retargeted_before_call_is_refused(tmp_path):
     old, other, link = tmp_path / "old.h5", tmp_path / "other.h5", tmp_path / "link.h5"
     old.write_bytes(b"old")
     other.write_bytes(b"other")
-    link.symlink_to(old)
+    symlink_or_skip(link, old)
     seen = file_identity(link)
     link.unlink()
-    link.symlink_to(other)
+    symlink_or_skip(link, other)
     with pytest.raises(FileExistsError, match="changed after you confirmed"):
         publish_file(str(link), put(b"ours"), replace=True, confirmed_identity=seen)
     assert other.read_bytes() == b"other"
@@ -205,7 +208,7 @@ def test_input_alias_refused(tmp_path, inputs):
     src = tmp_path / "in.h5"
     src.write_bytes(b"in")
     dst = tmp_path / "link.h5"
-    dst.symlink_to(src)
+    symlink_or_skip(dst, src)
     with pytest.raises(ExportCollisionError):
         publish_file(str(dst), put(b"x"), replace=True, input_paths=inputs([str(src)]))
     assert src.read_bytes() == b"in"
@@ -215,7 +218,7 @@ def test_symlink_destination_is_followed(tmp_path):
     target = tmp_path / "real.h5"
     target.write_bytes(b"old")
     link = tmp_path / "link.h5"
-    link.symlink_to(target)
+    symlink_or_skip(link, target)
     publish_file(
         str(link), put(b"new"), replace=True, confirmed_identity=file_identity(link)
     )  # identity of the target
@@ -304,6 +307,7 @@ def test_file_identity_under_a_regular_file_is_none(tmp_path):
     assert file_identity(tmp_path / "f" / "child") is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX umask and mode bits")
 def test_restrictive_umask_does_not_lock_the_writer_out(tmp_path):
     old = os.umask(0o200)
     try:
