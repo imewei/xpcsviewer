@@ -37,7 +37,7 @@ from xpcsviewer.simplemask.partition_file import (
 )
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI, LineROI
 from xpcsviewer.simplemask.qmap import compute_qmap, validate_geometry_values
-from xpcsviewer.simplemask.reader.io_utils import with_real_paths
+from xpcsviewer.simplemask.reader.io_utils import file_ids, with_real_paths
 from xpcsviewer.simplemask.roi_geometry import (
     pixel_centre,
     pixel_index_at,
@@ -136,19 +136,14 @@ def _unchanged(new: Any, committed: Any) -> bool:
 def _snapshot_source(
     bound: Any,
 ) -> tuple[tuple[str, ...], tuple[tuple[int, int], ...]]:
-    """The source file's real path and ``(st_dev, st_ino)``, from one ``stat``.
+    """The source file's real path and its device and inode identity.
 
     A file that is gone gives nothing (its path still protects it); inode 0
     (some Windows file systems) identifies nothing. Never raises.
     """
-    if not isinstance(bound, str) or not bound:
+    if not isinstance(bound, str) or not bound or not os.path.exists(bound):
         return (), ()
-    try:
-        st = os.stat(bound)
-        real = os.path.realpath(bound)
-    except (OSError, ValueError):
-        return (), ()
-    return (real,), (((st.st_dev, st.st_ino),) if st.st_ino else ())
+    return (os.path.realpath(bound),), file_ids([bound])
 
 
 def _is_rooted(text: str, path: Any = os.path) -> bool:
@@ -671,18 +666,14 @@ class SimpleMaskKernel:
             # replacing, even if another writer creates it while staging. A
             # confirmed replacement is never downgraded (that would recreate a
             # destination that vanished since).
-            exists = os.path.lexists(save_fname)
+            if replace and os.path.lexists(save_fname):
+                raise FileExistsError(
+                    f"{save_fname}: not replaced, because the files the loaded mask "
+                    "was read from cannot all be determined; choose a new file name"
+                )
             if confirmed_identity is not None:
                 raise FileExistsError(
-                    f"{save_fname}: not replaced, because the files the loaded mask "
-                    "was read from cannot all be determined; choose a new file name"
-                    if exists
-                    else f"{save_fname} changed after you confirmed replacing it"
-                )
-            if replace and exists:
-                raise FileExistsError(
-                    f"{save_fname}: not replaced, because the files the loaded mask "
-                    "was read from cannot all be determined; choose a new file name"
+                    f"{save_fname} changed after you confirmed replacing it"
                 )
             replace = False
         inputs = (*input_paths, *self.source_inputs(), *self.mask_inputs)

@@ -367,10 +367,9 @@ def _stat_offenders(sources: dict[str, str]) -> set[tuple[str, str, str]]:
     # The renamed-input guard: the inode of an input, read by these functions only
     inode_reads = ("stat", "st_dev", "st_ino")
     scoped: dict[tuple[str, str], set[str]] = {
-        ("simplemask/simplemask_kernel.py", "stat"): {"save_mask", "_snapshot_source"},
+        ("simplemask/simplemask_kernel.py", "stat"): {"save_mask"},
     }
     for rel, functions in (
-        ("simplemask/simplemask_kernel.py", {"_snapshot_source"}),
         ("simplemask/reader/io_utils.py", {"file_ids"}),
         ("utils/export_guard.py", {"_same_file", "claim"}),
     ):

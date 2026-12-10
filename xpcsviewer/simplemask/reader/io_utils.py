@@ -349,7 +349,7 @@ def file_ids(paths: Iterable[str]) -> tuple[tuple[int, int], ...]:
     for path in paths:
         try:
             st = os.stat(path)
-        except OSError:
+        except (OSError, ValueError):  # gone, or a name that is not a path
             continue
         if st.st_ino:
             found[st.st_dev, st.st_ino] = None

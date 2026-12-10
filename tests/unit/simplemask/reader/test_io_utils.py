@@ -520,3 +520,23 @@ def test_a_group_literally_named_dotdot_is_not_collapsed(tmp_path):
         files, complete = link_files(f, "/e/d/data")
     assert complete
     assert _same(files, tmp_path / "mid.h5", tmp_path / "end.h5")
+
+
+class TestFileIds:
+    def test_an_existing_file_is_identified_and_a_missing_one_is_left_out(
+        self, tmp_path
+    ):
+        from xpcsviewer.simplemask.reader.io_utils import file_ids
+
+        present = tmp_path / "present.h5"
+        present.write_bytes(b"x")
+        st = present.stat()
+
+        ids = file_ids([str(present), str(tmp_path / "gone.h5")])
+
+        assert ids == (((st.st_dev, st.st_ino),) if st.st_ino else ())
+
+    def test_a_name_that_is_not_a_path_is_left_out_not_raised(self):
+        from xpcsviewer.simplemask.reader.io_utils import file_ids
+
+        assert file_ids(["bad\x00name.h5"]) == ()

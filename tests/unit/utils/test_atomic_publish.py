@@ -161,6 +161,22 @@ def test_file_appearing_for_a_name_seen_as_new_survives(tmp_path):
     assert dst.read_bytes() == b"theirs" and list(tmp_path.iterdir()) == [dst]
 
 
+def test_a_confirmation_without_replace_is_refused_before_anything_is_written(
+    tmp_path,
+):
+    dst = tmp_path / "a"
+    dst.write_bytes(b"old")
+    write = Mock()
+
+    with pytest.raises(ValueError, match="requires replace=True"):
+        publish_file(
+            str(dst), write, replace=False, confirmed_identity=file_identity(dst)
+        )
+
+    write.assert_not_called()
+    assert dst.read_bytes() == b"old" and list(tmp_path.iterdir()) == [dst]
+
+
 def test_blanket_overwrite_replaces_whatever_is_there(tmp_path):
     dst = tmp_path / "a"
     dst.write_bytes(b"old")

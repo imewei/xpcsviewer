@@ -77,7 +77,8 @@ class FileReader(abc.ABC):
         self.scat: np.ndarray | None = None
         # Metadata files inspected (beyond ``fname``), even those that failed.
         self._metadata_inputs: list[str] = []
-        # Metadata fields whose source files cannot all be listed (virtual).
+        # Metadata fields whose source files cannot all be listed (virtual or
+        # unresolved).
         self._metadata_unverified: list[str] = []
 
     @property
@@ -102,7 +103,10 @@ class FileReader(abc.ABC):
 
     @property
     def inputs_complete(self) -> bool:
-        """Whether :attr:`input_paths` lists every file read (False: virtual datasets)."""
+        """Whether :attr:`input_paths` lists every file read.
+
+        False for virtual datasets and unresolved links.
+        """
         return not self._metadata_unverified
 
     @property
@@ -113,14 +117,15 @@ class FileReader(abc.ABC):
         symlinks the way the reader did, followed by the resolved real path of
         each existing file as of this call.
         """
+        return with_real_paths([self.fname, *self._data_inputs, *self._sidecar_files()])
+
+    def _sidecar_files(self) -> list[str]:
+        """Metadata files read, listed once for :attr:`input_paths` and ids."""
         meta_fname = (self.metadata or {}).get("meta_fname")
-        found = [
-            self.fname,
-            *self._data_inputs,
+        return [
             *self._metadata_inputs,
             *([meta_fname] if isinstance(meta_fname, str) else []),
         ]
-        return with_real_paths(found)
 
     @property
     def input_ids(self) -> tuple[tuple[int, int], ...]:
@@ -130,14 +135,7 @@ class FileReader(abc.ABC):
         input. Files reached only through links, virtual datasets or external
         storage are protected by path alone.
         """
-        meta_fname = (self.metadata or {}).get("meta_fname")
-        return file_ids(
-            [
-                self.fname,
-                *self._metadata_inputs,
-                *([meta_fname] if isinstance(meta_fname, str) else []),
-            ]
-        )
+        return file_ids([self.fname, *self._sidecar_files()])
 
     def prepare_data(
         self, *args: Any, metadata_fname: str | None = None, **kwargs: Any
