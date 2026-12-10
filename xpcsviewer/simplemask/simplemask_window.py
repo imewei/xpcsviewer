@@ -177,6 +177,8 @@ class SimpleMaskWindow(QMainWindow):
         self._raw_source_path: str | None = None
         self._raw_source_frame_count: int | None = None
         self._raw_input_paths: tuple[str, ...] = ()
+        # False: the raw data comes from files that cannot all be listed (VDS).
+        self._raw_inputs_complete = True
         self._raw_preview_worker: RawFramePreviewWorker | None = None
         self._raw_preview_pending: tuple[str, int, int, int] | None = None
         self._raw_preview_request_id = 0
@@ -444,6 +446,11 @@ class SimpleMaskWindow(QMainWindow):
             self._report_failed_save("mask", file_path, exc)
             return
 
+        if Path(file_path).exists() and self._refuse_replacing_with_unlisted_inputs(
+            "mask", file_path
+        ):
+            return
+
         if file_path != confirmed and Path(file_path).exists():
             # The file dialog only asked about the name without the extension.
             reply = QMessageBox.question(
@@ -497,6 +504,10 @@ class SimpleMaskWindow(QMainWindow):
             )
             return None
 
+        if identity is not None and self._refuse_replacing_with_unlisted_inputs(
+            title.removeprefix("Save ").lower(), file_path
+        ):
+            return None
         if identity is not None:
             reply = QMessageBox.question(
                 self,
@@ -532,6 +543,21 @@ class SimpleMaskWindow(QMainWindow):
             return
         self.status_bar.showMessage(f"Partition saved to {Path(path).name}")
         logger.info(f"Saved partition to {path}")
+
+    def _refuse_replacing_with_unlisted_inputs(self, what: str, path: str) -> bool:
+        """Refuse replacing an existing file when the raw input's files are unknown."""
+        if self._raw_inputs_complete:
+            return False
+        self._report_failed_save(
+            what,
+            path,
+            RuntimeError(
+                "The raw input uses virtual datasets whose source files cannot all "
+                "be determined; choose a new file name instead of replacing an "
+                "existing file."
+            ),
+        )
+        return True
 
     def _protected_paths(self) -> list[str]:
         """Files the editor or the viewer has open: no export may write to them.
@@ -791,6 +817,7 @@ class SimpleMaskWindow(QMainWindow):
                 result["source_path"],
                 result["frame_count"],
                 input_paths=result["input_paths"],
+                inputs_complete=result["inputs_complete"],
             )
             if result["metadata_is_placeholder"]:
                 self.status_bar.showMessage(
@@ -833,10 +860,12 @@ class SimpleMaskWindow(QMainWindow):
         path: str | None,
         frame_count: int | None,
         input_paths: tuple[str, ...] = (),
+        inputs_complete: bool = True,
     ) -> None:
         self._invalidate_raw_preview()
         self._raw_source_path = path
         self._raw_input_paths = tuple(input_paths)
+        self._raw_inputs_complete = inputs_complete
         self._raw_source_frame_count = frame_count
         with (
             QtCore.QSignalBlocker(self.raw_frame_display),

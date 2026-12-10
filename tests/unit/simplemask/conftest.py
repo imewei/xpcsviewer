@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import h5py
 import numpy as np
 import pytest
@@ -49,3 +51,20 @@ def _write_raw_scan(path, image, distance=5.0):
         }.items():
             file[METADATA_KEYMAPS[field]] = value
     return str(path)
+
+
+def _vds_scan(path, mapped_name, shape=(8, 8)):
+    """A raw scan whose data is a virtual dataset mapping ``mapped_name``."""
+    scan = Path(_write_raw_scan(path, np.zeros(shape)))
+    with h5py.File(scan, "a") as f:
+        del f["/entry/data/data"]
+        layout = h5py.VirtualLayout(shape=shape, dtype="f8")
+        layout[...] = h5py.VirtualSource(mapped_name, "/image", shape=shape)
+        f.create_virtual_dataset("/entry/data/data", layout)
+    return scan
+
+
+def _image_file(path, value=10.0):
+    with h5py.File(path, "w") as f:
+        f["image"] = np.full((8, 8), value)
+    return path

@@ -9,7 +9,7 @@ import h5py
 import numpy as np
 import pytest
 
-from tests.unit.simplemask.conftest import _write_raw_scan
+from tests.unit.simplemask.conftest import _image_file, _vds_scan, _write_raw_scan
 from xpcsviewer.cli.build_qmap import add_build_qmap_parser, run_build_qmap
 from xpcsviewer.simplemask.partition_file import read_partition_file
 from xpcsviewer.simplemask.reader import SUPPORTED_BEAMLINES
@@ -394,23 +394,6 @@ def test_parser_choices_follow_the_live_registry(monkeypatch):
     )
 
 
-def _vds_scan(path, mapped_name, shape=(8, 8)):
-    """A raw scan whose data is a virtual dataset mapping ``mapped_name``."""
-    scan = Path(_write_raw_scan(path, np.zeros(shape)))
-    with h5py.File(scan, "a") as f:
-        del f["/entry/data/data"]
-        layout = h5py.VirtualLayout(shape=shape, dtype="f8")
-        layout[...] = h5py.VirtualSource(mapped_name, "/image", shape=shape)
-        f.create_virtual_dataset("/entry/data/data", layout)
-    return scan
-
-
-def _image_file(path, value=10.0):
-    with h5py.File(path, "w") as f:
-        f["image"] = np.full((8, 8), value)
-    return path
-
-
 def _assert_source_is_protected(tmp_path, scan, source):
     # HDF5 really reads the source (an unrelated destination succeeds) ...
     assert run([str(scan), "-o", str(tmp_path / "ok.h5"), *BINS]) == 0
@@ -547,3 +530,26 @@ def test_absent_fallback_candidate_does_not_block_a_new_output(tmp_path, monkeyp
     calling.mkdir()
     monkeypatch.chdir(calling)
     assert run([str(scan), "-o", str(calling / "leaf.h5"), *BINS]) == 0
+
+
+def test_symlink_retargeted_after_the_read_still_protects_the_original(
+    tmp_path, monkeypatch
+):
+    from xpcsviewer.simplemask import raw_file_worker
+
+    first = Path(_write_raw_scan(tmp_path / "A.h5", np.full((8, 8), 10.0)))
+    second = Path(_write_raw_scan(tmp_path / "B.h5", np.full((8, 8), 20.0)))
+    link = tmp_path / "link.h5"
+    link.symlink_to(first)
+    real_load = raw_file_worker.load_raw_average
+
+    def load_then_retarget(*args, **kwargs):
+        load = real_load(*args, **kwargs)
+        link.unlink()
+        link.symlink_to(second)  # the link no longer leads to A
+        return load
+
+    monkeypatch.setattr(raw_file_worker, "load_raw_average", load_then_retarget)
+    before = first.read_bytes()
+    assert run([str(link), "-o", str(first), "--overwrite", *BINS]) == 1
+    assert first.read_bytes() == before

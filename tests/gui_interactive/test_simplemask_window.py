@@ -15,7 +15,7 @@ import pytest
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from tests.unit.simplemask.conftest import _write_raw_scan
+from tests.unit.simplemask.conftest import _image_file, _vds_scan, _write_raw_scan
 from xpcsviewer.simplemask import SimpleMaskWindow, simplemask_kernel
 from xpcsviewer.simplemask.partition_file import (
     PartitionUnavailableError,
@@ -1412,3 +1412,84 @@ def test_raw_open_records_the_source_file_but_not_for_the_viewer(raw_editor):
     window.mask_applied.connect(lambda mask, seed, src: sent.append(src))
     window.export_mask_to_viewer()
     assert sent == [None]  # a raw file is not a viewer target
+
+
+def _open_raw_with_partition(qtbot, path):
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    workers = []
+    window.thread_pool = SimpleNamespace(start=workers.append)
+    window.load_from_raw_file(str(path), "APS_8IDI")
+    workers.pop().run()
+    window.kernel.confirm_geometry({"bcx": 4.0, "bcy": 4.0})
+    window.kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    assert window.kernel.new_partition is not None
+    window._refresh_partition_controls()
+    return window
+
+
+def _save_both(window, monkeypatch, destination, answer):
+    """Click Save Partition and run Save Mask against ``destination``."""
+    chooser(monkeypatch, destination)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: answer)
+    window.btn_save_partition.click()
+    partition_status = window.status_bar.currentMessage()
+    window._on_save_mask()
+    return partition_status, window.status_bar.currentMessage()
+
+
+def test_virtual_raw_open_never_replaces_an_existing_file(qtbot, tmp_path, monkeypatch):
+    _image_file(tmp_path / "pieces.h5")
+    scan = _vds_scan(tmp_path / "vds.h5", "pieces.h5")
+    window = _open_raw_with_partition(qtbot, scan)
+    assert window._raw_inputs_complete is False
+    existing = tmp_path / "existing.h5"
+    existing.write_bytes(b"original")
+    no_question(monkeypatch)
+    statuses = _save_both(window, monkeypatch, existing, QMessageBox.StandardButton.Yes)
+    assert existing.read_bytes() == b"original"
+    assert all("virtual datasets" in text for text in statuses)
+
+
+def test_virtual_raw_open_still_saves_to_a_new_name(qtbot, tmp_path, monkeypatch):
+    _image_file(tmp_path / "pieces.h5")
+    window = _open_raw_with_partition(
+        qtbot, _vds_scan(tmp_path / "vds.h5", "pieces.h5")
+    )
+    chooser(monkeypatch, tmp_path / "new_qmap.h5")
+    window.btn_save_partition.click()
+    assert read_partition_file(tmp_path / "new_qmap.h5").static_num_pts == (4, 1)
+    chooser(monkeypatch, tmp_path / "new_mask.h5")
+    window._on_save_mask()
+    assert (tmp_path / "new_mask.h5").exists()
+
+
+def test_plain_raw_open_still_confirms_a_replacement(qtbot, tmp_path, monkeypatch):
+    raw = _write_raw_scan(tmp_path / "raw.h5", np.full((8, 8), 10.0))
+    window = _open_raw_with_partition(qtbot, raw)
+    assert window._raw_inputs_complete is True
+    existing = tmp_path / "existing.h5"
+    existing.write_bytes(b"original")
+    chooser(monkeypatch, existing)
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes
+    )
+    window.btn_save_partition.click()
+    assert read_partition_file(existing).static_num_pts == (4, 1)
+
+
+def test_symlink_retargeted_after_a_raw_open_still_protects_the_original(
+    qtbot, tmp_path, monkeypatch
+):
+    first = tmp_path / "A.h5"
+    _write_raw_scan(first, np.full((8, 8), 10.0))
+    second = tmp_path / "B.h5"
+    _write_raw_scan(second, np.full((8, 8), 20.0))
+    link = tmp_path / "link.h5"
+    link.symlink_to(first)
+    window = _open_raw_with_partition(qtbot, link)
+    link.unlink()
+    link.symlink_to(second)
+    before = first.read_bytes()
+    _save_both(window, monkeypatch, first, QMessageBox.StandardButton.Yes)
+    assert first.read_bytes() == before

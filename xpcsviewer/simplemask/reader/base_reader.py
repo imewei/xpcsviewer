@@ -107,7 +107,8 @@ class FileReader(abc.ABC):
         """Absolute paths of every file read or inspected (after :meth:`prepare_data`).
 
         Spelled as opened (``..`` is not collapsed), so a path guard resolves
-        symlinks the way the reader did.
+        symlinks the way the reader did, followed by the resolved real path of
+        each existing file as of this call.
         """
         meta_fname = (self.metadata or {}).get("meta_fname")
         found = [
@@ -117,7 +118,10 @@ class FileReader(abc.ABC):
             *([meta_fname] if isinstance(meta_fname, str) else []),
         ]
         paths = [p if os.path.isabs(p) else os.path.join(os.getcwd(), p) for p in found]
-        return tuple(dict.fromkeys(paths))
+        # Also the real files behind the spellings now: a link retargeted later
+        # must not unprotect what was read.
+        real = [os.path.realpath(p) for p in paths if os.path.exists(p)]
+        return tuple(dict.fromkeys([*paths, *real]))
 
     def prepare_data(
         self, *args: Any, metadata_fname: str | None = None, **kwargs: Any
