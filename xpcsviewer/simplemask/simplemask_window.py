@@ -483,10 +483,22 @@ class SimpleMaskWindow(QMainWindow):
         Returns the final path and the identity of the existing file the user
         agreed to replace (``None`` for a new name).
         """
+        # A partition is built from the loaded masks too: none may be replaced.
+        inputs = [
+            *self._protected_paths(),
+            *(self.kernel.mask_inputs if self.kernel else ()),
+        ]
+        start = str(Path.home() / default_name)
+        if self._last_save_path:
+            try:  # never start the dialog on a file this save would refuse
+                ExportGuard(inputs).claim(self._last_save_path)
+                start = self._last_save_path
+            except (OSError, ExportCollisionError):
+                pass
         file_path, _ = QFileDialog.getSaveFileName(
             self,
             title,
-            self._last_save_path or str(Path.home() / default_name),
+            start,
             "HDF5 Files (*.h5 *.hdf5);;All Files (*)",
             options=QFileDialog.Option.DontConfirmOverwrite,
         )
@@ -496,7 +508,7 @@ class SimpleMaskWindow(QMainWindow):
             file_path += ".h5"
 
         try:
-            ExportGuard(self._protected_paths()).claim(file_path)
+            ExportGuard(inputs).claim(file_path)
             identity = file_identity(file_path)
         except (OSError, ExportCollisionError) as exc:
             self._report_failed_save(
@@ -549,16 +561,22 @@ class SimpleMaskWindow(QMainWindow):
         logger.info(f"Saved partition to {path}")
 
     def _refuse_replacing_with_unlisted_inputs(self, what: str, path: str) -> bool:
-        """Refuse replacing an existing file when the raw input's files are unknown."""
-        if self._raw_inputs_complete:
+        """Refuse replacing an existing file when an input's files are unknown."""
+        unlisted = []
+        if not self._raw_inputs_complete:
+            unlisted.append("raw input")
+        if what == "partition" and self.kernel and not self.kernel.mask_inputs_complete:
+            unlisted.append("loaded mask")
+        if not unlisted:
             return False
         self._report_failed_save(
             what,
             path,
             RuntimeError(
-                "The raw input uses virtual datasets whose source files cannot all "
-                "be determined; choose a new file name instead of replacing an "
-                "existing file."
+                f"The {' and the '.join(unlisted)} "
+                f"{'uses' if len(unlisted) == 1 else 'use'} virtual datasets whose "
+                "source files cannot all be determined; choose a new file name "
+                "instead of replacing an existing file."
             ),
         )
         return True
