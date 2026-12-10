@@ -4,6 +4,8 @@ Tests the SimpleMask window launch, data loading, and basic interactions
 from the XPCS Viewer.
 """
 
+import os
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -1365,3 +1367,34 @@ def test_assumed_geometry_shows_warning(qtbot, tmp_path, monkeypatch):
     w.btn_save_partition.click()
     assert len(shown) == 1 and "energy" in shown[0]
     assert not (tmp_path / "q.h5").exists()
+
+
+def test_save_partition_does_not_move_the_save_mask_default(
+    partition_window, tmp_path, monkeypatch
+):
+    chooser(monkeypatch, tmp_path / "q.h5")
+    no_question(monkeypatch)
+    partition_window.btn_save_partition.click()
+    assert (tmp_path / "q.h5").exists()
+    starts = []
+
+    def cancel(*a, **k):
+        starts.append(a[2])
+        return ("", "")
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", cancel)
+    partition_window._on_save_mask()
+    assert starts == [str(Path.home() / "mask.h5")]
+
+
+def test_unreadable_destination_is_reported_not_raised(
+    partition_window, tmp_path, monkeypatch
+):
+    loop = tmp_path / "loop.h5"
+    os.symlink(loop, loop)
+    chooser(monkeypatch, loop)
+    no_question(monkeypatch)
+    calls = spy_save(monkeypatch, partition_window)
+    partition_window.btn_save_partition.click()
+    assert calls == [] and str(loop) in partition_window.status_bar.currentMessage()
+    assert [p.name for p in tmp_path.iterdir()] == ["loop.h5"]

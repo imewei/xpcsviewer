@@ -489,13 +489,13 @@ class SimpleMaskWindow(QMainWindow):
 
         try:
             ExportGuard(self._protected_paths()).claim(file_path)
-        except ExportCollisionError as exc:
+            identity = file_identity(file_path)
+        except (OSError, ExportCollisionError) as exc:
             self._report_failed_save(
                 title.removeprefix("Save ").lower(), file_path, exc
             )
             return None
 
-        identity = file_identity(file_path)
         if identity is not None:
             reply = QMessageBox.question(
                 self,
@@ -529,7 +529,6 @@ class SimpleMaskWindow(QMainWindow):
         except (OSError, ExportCollisionError) as exc:
             self._report_failed_save("partition", path, exc)
             return
-        self._last_save_path = path
         self.status_bar.showMessage(f"Partition saved to {Path(path).name}")
         logger.info(f"Saved partition to {path}")
 
