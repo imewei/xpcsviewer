@@ -1619,3 +1619,36 @@ def test_unexpected_write_error_is_reported_not_raised(
     partition_window.btn_save_partition.click()
     message = partition_window.status_bar.currentMessage()
     assert str(destination) in message and str(error) in message
+
+
+def test_a_retargeted_viewer_source_still_protects_the_original(
+    qtbot, tmp_path, monkeypatch
+):
+    real, other, alias = (
+        tmp_path / "real.h5",
+        tmp_path / "other.h5",
+        tmp_path / "alias.h5",
+    )
+    real.write_bytes(b"original")
+    other.write_bytes(b"other")
+    symlink_or_skip(alias, real)
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    window.load_from_viewer(
+        np.full((4, 4), 10.0),
+        {
+            "bcx": 1.501,
+            "bcy": 1.5,
+            "det_dist": 5000.0,
+            "pix_dim": 0.075,
+            "energy": 10.0,
+            "source_file": str(alias),
+        },
+    )
+    window.btn_compute_partition.click()
+    alias.unlink()
+    alias.symlink_to(other)
+    no_question(monkeypatch)
+    statuses = _save_both(window, monkeypatch, real, QMessageBox.StandardButton.Yes)
+    assert real.read_bytes() == b"original"
+    assert all("refusing to write" in text for text in statuses), statuses

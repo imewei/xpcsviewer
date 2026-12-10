@@ -10,6 +10,7 @@ import contextlib
 import errno
 import json
 import logging
+import ntpath
 import numbers
 import os
 import stat
@@ -35,6 +36,7 @@ from xpcsviewer.simplemask.partition_file import (
 )
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI, LineROI
 from xpcsviewer.simplemask.qmap import compute_qmap, validate_geometry_values
+from xpcsviewer.simplemask.reader.io_utils import with_real_paths
 from xpcsviewer.simplemask.roi_geometry import (
     pixel_centre,
     pixel_index_at,
@@ -105,18 +107,37 @@ def _options_json(options: Mapping[str, Any] | None) -> str:
         return "{}"
 
 
+def _plain(value: Any) -> Any:
+    """A NumPy scalar as the Python scalar it holds (anything else unchanged)."""
+    return value.item() if isinstance(value, np.generic) else value
+
+
 def _unchanged(new: Any, committed: Any) -> bool:
     """``new`` resends the committed value: the same object or an equal one.
 
-    A boolean never equals a committed number (``True == 1.0`` must not let a
-    flag replace a calibration value).
+    Both are plain Python values (see :func:`_plain`). A boolean never equals a
+    committed number (``True == 1.0`` must not let a flag replace a calibration
+    value) and an array is never a resend (it gets a named refusal instead of an
+    ambiguous truth value).
     """
     if new is committed:
         return True
-    flag = (bool, np.bool_)
-    return isinstance(new, flag) == isinstance(committed, flag) and bool(
+    if isinstance(new, np.ndarray) or isinstance(committed, np.ndarray):
+        return False
+    return isinstance(new, bool) == isinstance(committed, bool) and bool(
         new == committed
     )
+
+
+def _is_rooted(text: str, path: Any = os.path) -> bool:
+    """``text`` names its root completely: a drive and root (or UNC share) on
+    Windows, a leading separator elsewhere. ``D:raw.h5`` and ``\\raw.h5`` are not."""
+    if path is ntpath:
+        drive, rest = ntpath.splitdrive(text)
+        return bool(drive) and (
+            drive.startswith(("\\\\", "//")) or rest[:1] in ("\\", "/")
+        )
+    return path.isabs(text)
 
 
 class SimpleMaskKernel:
@@ -162,6 +183,7 @@ class SimpleMaskKernel:
         # Files the loaded masks were read from; a partition save must not replace them.
         self.mask_inputs: tuple[str, ...] = ()
         self.mask_inputs_complete = True
+        self._source_real: tuple[str, ...] = ()
 
         self.hdl = pg_hdl
         self.infobar = infobar
@@ -198,6 +220,7 @@ class SimpleMaskKernel:
         self.metadata = {}
         self._geometry_source = {}
         self.mask_inputs, self.mask_inputs_complete = (), True
+        self._source_real = ()
 
     def read_data(
         self,
@@ -277,6 +300,14 @@ class SimpleMaskKernel:
             for k in GEOMETRY_KEYS
         }
         self.detector_image, self.shape, self.metadata = image, shape, metadata
+        # The physical file now, beside the spelling: a link retargeted later
+        # must not unprotect what was installed.
+        bound = metadata["source_file"]
+        self._source_real = (
+            (os.path.realpath(bound),)
+            if isinstance(bound, str) and bound and os.path.exists(bound)
+            else ()
+        )
         self.mask = mask
         self.seed_mask = None if base_mask is None else base_mask.copy()
         if qmap_result is None:
@@ -368,15 +399,15 @@ class SimpleMaskKernel:
         Raises:
             ExportCollisionError: ``path`` resolves to one of those files.
         """
-        return ExportGuard([*input_paths, *self._source_inputs()]).claim(path, what)
+        return ExportGuard([*input_paths, *self.source_inputs()]).claim(path, what)
 
-    def _source_inputs(self) -> list[str]:
-        """The detector's source file as the record spells it (str or PathLike)."""
+    def source_inputs(self) -> list[str]:
+        """The analysis file the image came from, as bound at install (and as the
+        record spells it) and as it resolved then: both must be protected."""
         source = self.metadata.get("source_file")
-        if not isinstance(source, (str, os.PathLike)):
-            return []
         text = self._recorded_source_file(source)
-        return [text] if text else []
+        spelled = [text] if text else []
+        return list(dict.fromkeys([*with_real_paths(spelled), *self._source_real]))
 
     def save_mask(self, save_name: str, input_paths: Iterable[str] = ()) -> None:
         """Save mask to HDF5 file.
@@ -467,7 +498,15 @@ class SimpleMaskKernel:
         if not isinstance(source, (str, os.PathLike)) or not os.fspath(source):
             return ""
         text = os.fspath(source)
-        return text if os.path.isabs(text) else os.path.join(os.getcwd(), text)
+        if _is_rooted(text):
+            return text
+        # Windows: the native call binds 'D:raw.h5' and '\\raw.h5' to their drive's
+        # directory. POSIX: join, since abspath would collapse '..' behind a symlink.
+        return (
+            os.path.abspath(text)
+            if os.name == "nt"
+            else os.path.join(os.getcwd(), text)
+        )
 
     def build_partition_record(self) -> PartitionFile:
         """Build the standalone-file record of the current partition.
@@ -585,20 +624,24 @@ class SimpleMaskKernel:
         if not self.mask_inputs_complete:
             # The loaded mask's files cannot all be listed: an existing destination
             # might be one. A new name is safe only if it is published without
-            # replacing, even if another writer creates it while staging.
-            if confirmed_identity is not None and not os.path.lexists(save_fname):
+            # replacing, even if another writer creates it while staging. A
+            # confirmed replacement is never downgraded (that would recreate a
+            # destination that vanished since).
+            exists = os.path.lexists(save_fname)
+            if confirmed_identity is not None:
                 raise FileExistsError(
-                    f"{save_fname} changed after you confirmed replacing it"
+                    f"{save_fname}: not replaced, because the files the loaded mask "
+                    "was read from cannot all be determined; choose a new file name"
+                    if exists
+                    else f"{save_fname} changed after you confirmed replacing it"
                 )
-            if (replace or confirmed_identity is not None) and os.path.lexists(
-                save_fname
-            ):
+            if replace and exists:
                 raise FileExistsError(
                     f"{save_fname}: not replaced, because the files the loaded mask "
                     "was read from cannot all be determined; choose a new file name"
                 )
-            replace, confirmed_identity = False, None
-        inputs = (*input_paths, *self._source_inputs(), *self.mask_inputs)
+            replace = False
+        inputs = (*input_paths, *self.source_inputs(), *self.mask_inputs)
         self._claim_output(save_fname, "partition", inputs)
         write_partition_file(
             self.build_partition_record(),
@@ -1019,24 +1062,27 @@ class SimpleMaskKernel:
                 or was still assumed
         """
         old = self.metadata
-        metadata = old | new_metadata
+        new_metadata = {k: _plain(v) for k, v in new_metadata.items()}
+        # One decision per key, for the refusal, the invalidation and the
+        # provenance below. Resending the committed value (a file's own odd
+        # value) is not a request; it keeps the committed object.
+        changed = {
+            k
+            for k, v in new_metadata.items()
+            if k not in old or not _unchanged(v, old[k])
+        }
+        metadata = old | {k: new_metadata[k] for k in changed}
         # A refusal raises here, before anything (partition, provenance,
-        # pending flag, Q-map) has changed. Only a changed value is checked:
-        # resending the committed one (a file's own odd value) is not a request.
-        validate_geometry_values(
-            {k: v for k, v in new_metadata.items() if not _unchanged(v, old.get(k))}
-        )
+        # pending flag, Q-map) has changed.
+        validate_geometry_values({k: new_metadata[k] for k in changed})
         qmap, units = self._stage_geometry(metadata)
-        if metadata != old:
+        if changed:
             self.invalidate_partition()
         self._commit_geometry(metadata, qmap, units)
         for key in GEOMETRY_KEYS:
-            if key not in new_metadata:
-                continue
-            new, prev = new_metadata[key], old.get(key)
-            # Identity first, like the dict comparison above: the same NaN object is unchanged.
-            changed = not _unchanged(new, prev)
-            if changed or self._geometry_source.get(key) == "assumed":
+            if key in new_metadata and (
+                key in changed or self._geometry_source.get(key) == "assumed"
+            ):
                 self._geometry_source[key] = source
         self.set_geometry_pending(False)
 

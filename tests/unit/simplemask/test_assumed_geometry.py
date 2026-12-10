@@ -252,3 +252,32 @@ def test_resending_the_committed_number_is_still_accepted(kernel, same):
     kernel.update_parameters({"energy": 1.0})
     kernel.update_parameters({"energy": same})
     assert kernel.geometry_source()["energy"] == "user"
+
+
+def test_a_numpy_scalar_that_rounds_to_the_committed_value_is_a_change(kernel):
+    kernel.update_parameters({"energy": 10.003})
+    kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    kernel.update_parameters({"energy": np.float16(10.0)})
+    assert kernel.metadata["energy"] == 10.0  # a plain float, not the float16
+    assert type(kernel.metadata["energy"]) is float
+    assert kernel.new_partition is None  # the old partition is not current
+    assert kernel.geometry_source()["energy"] == "user"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [np.array([1.0, 2.0]), np.array(5.0), np.array([5.0]), [5.0], "5"],
+)
+def test_a_non_scalar_calibration_value_is_a_named_error(kernel, value):
+    before = dict(kernel.metadata)
+    with pytest.raises(ValueError, match="bcx"):
+        kernel.update_parameters({"bcx": value})
+    assert kernel.metadata == before
+
+
+@pytest.mark.parametrize("key", ["bcx", "energy"])
+def test_resending_a_numpy_scalar_of_the_committed_value_is_not_a_change(kernel, key):
+    kernel.update_parameters({key: 8.0})
+    kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    kernel.update_parameters({key: np.float64(8.0)})
+    assert kernel.new_partition is not None

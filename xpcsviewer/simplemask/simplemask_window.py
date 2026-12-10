@@ -593,9 +593,8 @@ class SimpleMaskWindow(QMainWindow):
         """
         paths = [self._raw_source_path] if self._raw_source_path else []
         paths += self._raw_input_paths
-        source = self.kernel.metadata.get("source_file") if self.kernel else None
-        if isinstance(source, str) and source:
-            paths.append(source)
+        if self.kernel:
+            paths += self.kernel.source_inputs()
         vk = getattr(self.parent_viewer, "vk", None)
         if vk is not None:
             paths += [os.path.join(vk.path, name) for name in vk.target.copy()]

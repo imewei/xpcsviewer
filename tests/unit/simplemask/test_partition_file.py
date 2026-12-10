@@ -1923,6 +1923,7 @@ def _kernel_with_source(source):
     return kernel
 
 
+@pytest.mark.skipif(os.name == "nt", reason="'..' after a symlink is POSIX traversal")
 def test_a_relative_source_behind_a_symlink_keeps_dotdot_for_the_filesystem(
     tmp_path, monkeypatch
 ):
@@ -1955,3 +1956,44 @@ def test_a_relative_source_is_bound_when_the_image_is_installed(tmp_path, monkey
         kernel.save_partition(str(raw), replace=True)
     assert raw.read_bytes() == b"original"
     assert kernel.build_partition_record().source_file == str(raw)
+
+
+def test_a_retargeted_source_symlink_still_protects_the_original(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    real, other, alias = (
+        tmp_path / "real.h5",
+        tmp_path / "other.h5",
+        tmp_path / "alias.h5",
+    )
+    real.write_bytes(b"original")
+    other.write_bytes(b"other")
+    symlink_or_skip(alias, real)
+    kernel = _kernel_with_source(str(alias))
+    alias.unlink()
+    alias.symlink_to(other)  # the editor's source is retargeted after the install
+    with pytest.raises(ExportCollisionError):
+        kernel.save_partition(str(real), replace=True)
+    with pytest.raises(ExportCollisionError):
+        kernel.save_mask(str(real))
+    assert real.read_bytes() == b"original"
+    assert kernel.build_partition_record().source_file == str(alias)
+
+
+@pytest.mark.parametrize(
+    ("text", "rooted"),
+    [
+        ("C:\\raw.h5", True),
+        ("c:/raw.h5", True),
+        ("\\\\host\\share\\raw.h5", True),
+        ("D:raw.h5", False),
+        ("\\raw.h5", False),
+        ("/raw.h5", False),
+        ("raw.h5", False),
+    ],
+)
+def test_only_a_fully_rooted_windows_source_is_kept_as_given(text, rooted):
+    import ntpath
+
+    from xpcsviewer.simplemask.simplemask_kernel import _is_rooted
+
+    assert _is_rooted(text, ntpath) is rooted

@@ -460,3 +460,38 @@ class TestMaskInputs:
                 str(confirmed), replace=True, confirmed_identity=identity
             )
         assert not confirmed.exists()
+
+    def test_a_confirmed_destination_removed_between_checks_is_never_recreated(
+        self, loaded_kernel, tmp_path, monkeypatch
+    ):
+        from xpcsviewer.utils.atomic_publish import file_identity
+
+        with h5py.File(tmp_path / "pieces.h5", "w") as f:
+            f["image"] = np.ones((8, 8), np.uint8)
+        with h5py.File(tmp_path / "mask.h5", "w") as f:
+            layout = h5py.VirtualLayout(shape=(8, 8), dtype="u1")
+            layout[...] = h5py.VirtualSource("pieces.h5", "/image", shape=(8, 8))
+            f.create_virtual_dataset("/mask", layout)
+        assert loaded_kernel.load_mask(str(tmp_path / "mask.h5"))
+        loaded_kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+        target = tmp_path / "confirmed.h5"
+        target.write_bytes(b"old")
+        identity = file_identity(str(target))
+        real_lexists = os.path.lexists
+        calls = []
+
+        def lexists_then_remove(path):
+            seen = real_lexists(path)
+            if os.fspath(path) == str(target):
+                calls.append(seen)
+                if len(calls) == 1 and seen:
+                    target.unlink()  # gone right after the first observation
+            return seen
+
+        monkeypatch.setattr(os.path, "lexists", lexists_then_remove)
+        with pytest.raises(FileExistsError):
+            loaded_kernel.save_partition(
+                str(target), replace=True, confirmed_identity=identity
+            )
+        monkeypatch.undo()
+        assert not target.exists()
