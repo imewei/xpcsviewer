@@ -10,7 +10,10 @@ SHA-256 of the record (independent of on-disk integer widths and byte order).
 from __future__ import annotations
 
 import hashlib
+import json
+import ntpath
 import os
+import posixpath
 import struct
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -144,6 +147,43 @@ def validate_partition(record: PartitionFile) -> None:
     _validate(record)
 
 
+def _check_source_frames(value: Any) -> None:
+    """``{"begin", "end", "total"}`` as JSON: integers, ``0 <= begin < end <= total``."""
+    text = _decode(value)
+    try:
+        frames = json.loads(text) if isinstance(text, str) else None
+    except ValueError:
+        frames = None
+    if (
+        not isinstance(frames, dict)
+        or set(frames) != {"begin", "end", "total"}
+        or not all(_is_int(v) for v in frames.values())
+    ):
+        raise _fail(
+            "source_frames: must be a JSON object of the integers begin, end and "
+            f"total, got {text!r}"
+        )
+    begin, end, total = frames["begin"], frames["end"], frames["total"]
+    if not 0 <= begin < end <= total:
+        raise _fail(
+            f"source_frames: need 0 <= begin < end <= total, got {begin}, {end}, {total}"
+        )
+
+
+def _is_absolute(path: str) -> bool:
+    """Absolute on the platform that wrote it (a file may travel between them)."""
+    return posixpath.isabs(path) or ntpath.isabs(path)
+
+
+def _check_source_file(record: PartitionFile) -> None:
+    if not isinstance(record.source_file, str) or (
+        record.source_file and not _is_absolute(record.source_file)
+    ):
+        raise _fail(
+            f"source_file: must be an absolute path or empty, got {record.source_file!r}"
+        )
+
+
 def _validate(
     record: PartitionFile, after_v_lists: Callable[[], None] | None = None
 ) -> None:
@@ -255,6 +295,8 @@ def _validate(
         raise _fail(
             f"source_frame_note: must be valid UTF-8 text, got {record.frame_note!r}"
         )
+    if "source_frames" in record.attrs:
+        _check_source_frames(record.attrs["source_frames"])
     if "source_frames" in record.attrs and record.frame_note:
         raise _fail(
             "source_frames and source_frame_note are mutually exclusive: a known "
@@ -429,12 +471,7 @@ def write_partition_file(
     """
     validate_partition(record)
     _require_provenance(record)
-    if not isinstance(record.source_file, str) or (
-        record.source_file and not os.path.isabs(record.source_file)
-    ):
-        raise _fail(
-            f"source_file: must be an absolute path or empty, got {record.source_file!r}"
-        )
+    _check_source_file(record)
     publish_file(
         path,
         lambda tmp: _write(record, tmp),
@@ -668,6 +705,7 @@ def parse_partition_group(
     )
     _validate(record, lambda: _check_v_list_attrs(group, record))
     if versioned:
+        _check_source_file(record)
         stored = _decode(attrs.get("content_sha256"))
         if stored is None:
             raise _fail("content_sha256: attribute is missing from a versioned file")

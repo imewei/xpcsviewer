@@ -1363,3 +1363,81 @@ def test_unreadable_options_are_still_read(partitioned, tmp_path):
     with h5py.File(path, "r+") as f:
         f["/qmap"].attrs["partition_options"] = "{not json"
     assert read_partition_file(path).attrs["partition_options"] == "{not json"
+
+
+BAD_FRAMES = [
+    {"begin": -5, "end": 40, "total": 1},
+    {"begin": 3, "end": 3, "total": 5},
+    {"begin": 4, "end": 2, "total": 5},
+    {"begin": 0, "end": 6, "total": 5},
+    {"begin": 0.5, "end": 2, "total": 5},
+    {"begin": True, "end": 2, "total": 5},
+    {"begin": "0", "end": 2, "total": 5},
+    {"begin": 0, "end": 2},
+    {"begin": 0, "end": 2, "total": 5, "stride": 2},
+    [0, 2, 5],
+    7,
+]
+
+
+@pytest.mark.parametrize("frames", BAD_FRAMES, ids=repr)
+def test_invalid_source_frames_are_refused_when_writing(partitioned, tmp_path, frames):
+    record = partitioned.build_partition_record()
+    record = dataclasses.replace(
+        record, attrs={**record.attrs, "source_frames": json.dumps(frames)}
+    )
+    with pytest.raises(PartitionValidationError, match="source_frames"):
+        write_partition_file(record, tmp_path / "p.h5")
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("frames", BAD_FRAMES, ids=repr)
+def test_invalid_source_frames_are_refused_when_reading(partitioned, tmp_path, frames):
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        f["/qmap"].attrs["source_frames"] = json.dumps(frames)  # outside the digest
+    with pytest.raises(PartitionValidationError, match="source_frames"):
+        read_partition_file(tmp_path / "p.h5")
+
+
+def test_source_frames_that_is_not_json_is_refused(partitioned, tmp_path):
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        f["/qmap"].attrs["source_frames"] = "{begin: 0"
+    with pytest.raises(PartitionValidationError, match="source_frames"):
+        read_partition_file(tmp_path / "p.h5")
+
+
+def test_a_valid_range_is_written_and_read_unchanged(partitioned, tmp_path):
+    text = json.dumps({"begin": 2, "end": 4, "total": 10})
+    record = partitioned.build_partition_record()
+    write_partition_file(
+        dataclasses.replace(record, attrs={**record.attrs, "source_frames": text}),
+        tmp_path / "p.h5",
+    )
+    assert read_partition_file(tmp_path / "p.h5").attrs["source_frames"] == text
+
+
+def test_versioned_read_refuses_a_relative_source_file(partitioned, tmp_path):
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        _replace_dataset(f["/qmap"], "source_file", "relative.h5")
+    with pytest.raises(PartitionValidationError, match="source_file"):
+        read_partition_file(tmp_path / "p.h5")
+
+
+@pytest.mark.parametrize("spelling", ["/data/scan.h5", "C:\\data\\scan.h5", ""])
+def test_versioned_read_accepts_either_platforms_absolute_path(
+    partitioned, tmp_path, spelling
+):
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        _replace_dataset(f["/qmap"], "source_file", spelling)
+    assert read_partition_file(tmp_path / "p.h5").source_file == spelling
+
+
+def test_versionless_read_keeps_a_relative_source_file(partitioned, tmp_path):
+    path = write_versionless(partitioned, tmp_path, "m")
+    with h5py.File(path, "r+") as f:
+        _replace_dataset(f["/qmap"], "source_file", "relative.h5")
+    assert read_partition_file(path, length_unit="m").source_file == "relative.h5"
