@@ -550,13 +550,22 @@ class SimpleMaskKernel:
             PartitionUnavailableError: no fresh partition exists.
             ExportCollisionError: ``save_fname`` is one of the input files.
             PartitionValidationError: the geometry is assumed or the record invalid.
-            FileExistsError: the destination exists (or changed since confirmed).
+            FileExistsError: the destination exists (or changed since confirmed),
+                or ``replace`` is set over an existing file while the loaded mask's
+                files cannot all be listed.
         """
         if root != "/qmap":
             raise ValueError(f'root must be "/qmap", got {root!r}')
         if self.new_partition is None:
             raise PartitionUnavailableError(
                 "No fresh partition to save: compute the partition first"
+            )
+        if replace and not self.mask_inputs_complete and os.path.lexists(save_fname):
+            # The loaded mask's files cannot all be listed: the destination might
+            # be one. A new name is safe (it is published without replacing).
+            raise FileExistsError(
+                f"{save_fname}: not replaced, because the files the loaded mask was "
+                "read from cannot all be determined; choose a new file name"
             )
         source = self.metadata.get("source_file")
         inputs = (

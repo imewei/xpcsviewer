@@ -388,3 +388,25 @@ class TestMaskInputs:
             loaded_kernel.save_partition(str(tmp_path / "mask.h5"), replace=True)
         assert (tmp_path / "mask.h5").read_bytes() == before
         loaded_kernel.save_mask(str(tmp_path / "mask.h5"))  # load, edit, save back
+
+    def test_save_partition_never_replaces_a_file_when_mask_inputs_are_incomplete(
+        self, loaded_kernel, tmp_path
+    ):
+        with h5py.File(tmp_path / "pieces.h5", "w") as f:
+            f["image"] = np.ones((8, 8), np.uint8)
+        with h5py.File(tmp_path / "hop.h5", "w") as f:
+            f["image"] = h5py.ExternalLink("pieces.h5", "/image")
+        with h5py.File(tmp_path / "mask.h5", "w") as f:
+            layout = h5py.VirtualLayout(shape=(8, 8), dtype="u1")
+            layout[...] = h5py.VirtualSource("hop.h5", "/image", shape=(8, 8))
+            f.create_virtual_dataset("/mask", layout)
+        assert loaded_kernel.load_mask(str(tmp_path / "mask.h5"))
+        assert not loaded_kernel.mask_inputs_complete
+        loaded_kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+        before = (tmp_path / "hop.h5").read_bytes()
+        with pytest.raises(FileExistsError, match="mask"):
+            loaded_kernel.save_partition(str(tmp_path / "hop.h5"), replace=True)
+        assert (tmp_path / "hop.h5").read_bytes() == before
+        # a new file still publishes
+        loaded_kernel.save_partition(str(tmp_path / "new.h5"))
+        assert (tmp_path / "new.h5").exists()
