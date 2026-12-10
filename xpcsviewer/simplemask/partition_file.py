@@ -160,26 +160,32 @@ def validate_partition(record: PartitionFile) -> None:
     _validate(record)
 
 
-def _check_source_frames(value: Any) -> None:
-    """``{"begin", "end", "total"}`` as JSON: integers, ``0 <= begin < end <= total``."""
-    text = _decode(value)
+def _loads_unique(text: Any, field: str) -> Any:
+    """``json.loads`` of ``text`` for ``field``: a repeated member name is refused.
+
+    Returns None for text that is not JSON.
+    """
 
     def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         keys = [k for k, _ in pairs]
         if len(set(keys)) != len(keys):
-            raise _fail(f"source_frames: duplicate key in {text!r}")
+            raise _fail(f"{field}: duplicate key in {text!r}")
         return dict(pairs)
 
+    if not isinstance(text, str):
+        return None
     try:
-        frames = (
-            json.loads(text, object_pairs_hook=no_duplicates)
-            if isinstance(text, str)
-            else None
-        )
+        return json.loads(text, object_pairs_hook=no_duplicates)
     except PartitionValidationError:
         raise
     except ValueError:
-        frames = None
+        return None
+
+
+def _check_source_frames(value: Any) -> None:
+    """``{"begin", "end", "total"}`` as JSON: integers, ``0 <= begin < end <= total``."""
+    text = _decode(value)
+    frames = _loads_unique(text, "source_frames")
     if (
         not isinstance(frames, dict)
         or set(frames) != {"begin", "end", "total"}
@@ -476,14 +482,13 @@ def _require_provenance(record: PartitionFile) -> None:
     for key in _REQUIRED_ATTRS:
         if not isinstance(record.attrs.get(key), str):
             raise _fail(f"{key}: required group attribute (a JSON string) is missing")
-    try:
-        source = json.loads(record.attrs["geometry_source"])
-    except ValueError:
-        source = None
+    source = _loads_unique(record.attrs["geometry_source"], "geometry_source")
     if (
         not isinstance(source, dict)
         or set(source) != _GEOMETRY_SOURCE_KEYS
-        or not all(v in _GEOMETRY_SOURCES for v in source.values())
+        or not all(
+            isinstance(v, str) and v in _GEOMETRY_SOURCES for v in source.values()
+        )
     ):
         raise _fail(
             "geometry_source: must be a JSON object with the keys "

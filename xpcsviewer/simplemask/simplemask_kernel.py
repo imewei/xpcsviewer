@@ -105,6 +105,20 @@ def _options_json(options: Mapping[str, Any] | None) -> str:
         return "{}"
 
 
+def _unchanged(new: Any, committed: Any) -> bool:
+    """``new`` resends the committed value: the same object or an equal one.
+
+    A boolean never equals a committed number (``True == 1.0`` must not let a
+    flag replace a calibration value).
+    """
+    if new is committed:
+        return True
+    flag = (bool, np.bool_)
+    return isinstance(new, flag) == isinstance(committed, flag) and bool(
+        new == committed
+    )
+
+
 class SimpleMaskKernel:
     """Core kernel for SimpleMask operations.
 
@@ -350,12 +364,15 @@ class SimpleMaskKernel:
         Raises:
             ExportCollisionError: ``path`` resolves to one of those files.
         """
+        return ExportGuard([*input_paths, *self._source_inputs()]).claim(path, what)
+
+    def _source_inputs(self) -> list[str]:
+        """The detector's source file as the record spells it (str or PathLike)."""
         source = self.metadata.get("source_file")
-        inputs = [
-            *input_paths,
-            *([source] if isinstance(source, str) and source else []),
-        ]
-        return ExportGuard(inputs).claim(path, what)
+        if not isinstance(source, (str, os.PathLike)):
+            return []
+        text = self._recorded_source_file(source)
+        return [text] if text else []
 
     def save_mask(self, save_name: str, input_paths: Iterable[str] = ()) -> None:
         """Save mask to HDF5 file.
@@ -560,19 +577,19 @@ class SimpleMaskKernel:
             raise PartitionUnavailableError(
                 "No fresh partition to save: compute the partition first"
             )
-        if replace and not self.mask_inputs_complete and os.path.lexists(save_fname):
-            # The loaded mask's files cannot all be listed: the destination might
-            # be one. A new name is safe (it is published without replacing).
-            raise FileExistsError(
-                f"{save_fname}: not replaced, because the files the loaded mask was "
-                "read from cannot all be determined; choose a new file name"
-            )
-        source = self.metadata.get("source_file")
-        inputs = (
-            *input_paths,
-            *([source] if isinstance(source, str) and source else []),
-            *self.mask_inputs,
-        )
+        if not self.mask_inputs_complete:
+            # The loaded mask's files cannot all be listed: an existing destination
+            # might be one. A new name is safe only if it is published without
+            # replacing, even if another writer creates it while staging.
+            if (replace or confirmed_identity is not None) and os.path.lexists(
+                save_fname
+            ):
+                raise FileExistsError(
+                    f"{save_fname}: not replaced, because the files the loaded mask "
+                    "was read from cannot all be determined; choose a new file name"
+                )
+            replace = False
+        inputs = (*input_paths, *self._source_inputs(), *self.mask_inputs)
         self._claim_output(save_fname, "partition", inputs)
         write_partition_file(
             self.build_partition_record(),
@@ -998,11 +1015,7 @@ class SimpleMaskKernel:
         # pending flag, Q-map) has changed. Only a changed value is checked:
         # resending the committed one (a file's own odd value) is not a request.
         validate_geometry_values(
-            {
-                k: v
-                for k, v in new_metadata.items()
-                if not (v is old.get(k) or v == old.get(k))
-            }
+            {k: v for k, v in new_metadata.items() if not _unchanged(v, old.get(k))}
         )
         qmap, units = self._stage_geometry(metadata)
         if metadata != old:
@@ -1013,7 +1026,7 @@ class SimpleMaskKernel:
                 continue
             new, prev = new_metadata[key], old.get(key)
             # Identity first, like the dict comparison above: the same NaN object is unchanged.
-            changed = not (new is prev or new == prev)
+            changed = not _unchanged(new, prev)
             if changed or self._geometry_source.get(key) == "assumed":
                 self._geometry_source[key] = source
         self.set_geometry_pending(False)

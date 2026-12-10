@@ -1873,3 +1873,42 @@ def test_valid_frame_text_is_stored_unchanged(partitioned, tmp_path):
         tmp_path / "p.h5",
     )
     assert read_partition_file(tmp_path / "p.h5").attrs["source_frames"] == text
+
+
+def test_a_pathlike_source_file_is_never_replaced(kernel, tmp_path):
+    raw = tmp_path / "raw.h5"
+    raw.write_bytes(b"original")
+    kernel.metadata["source_file"] = raw  # os.PathLike, as the record accepts
+    kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    with pytest.raises(ExportCollisionError):
+        kernel.save_partition(str(raw), replace=True)
+    with pytest.raises(ExportCollisionError):
+        kernel.save_mask(str(raw))
+    assert raw.read_bytes() == b"original"
+    assert kernel.build_partition_record().source_file == str(raw)
+
+
+def test_a_duplicate_geometry_source_member_is_refused(partitioned, tmp_path):
+    members = ",".join(f'"{k}":"file"' for k in ("bcx", "bcy", "det_dist", "pix_dim"))
+    text = f'{{"energy":"assumed",{members},"energy":"file"}}'
+    record = partitioned.build_partition_record()
+    record = dataclasses.replace(
+        record, attrs={**record.attrs, "geometry_source": text}
+    )
+    with pytest.raises(PartitionValidationError, match="geometry_source.*duplicate"):
+        write_partition_file(record, tmp_path / "p.h5")
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("value", ["[]", "{}", "1", "null", '["file"]'])
+def test_a_container_geometry_source_value_is_a_validation_error(
+    partitioned, tmp_path, value
+):
+    members = ",".join(f'"{k}":"file"' for k in ("bcx", "bcy", "det_dist", "pix_dim"))
+    record = partitioned.build_partition_record()
+    attrs = {**record.attrs, "geometry_source": f'{{{members},"energy":{value}}}'}
+    with pytest.raises(PartitionValidationError, match="geometry_source"):
+        write_partition_file(
+            dataclasses.replace(record, attrs=attrs), tmp_path / "p.h5"
+        )
+    assert not list(tmp_path.iterdir())

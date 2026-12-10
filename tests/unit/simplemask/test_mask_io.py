@@ -410,3 +410,29 @@ class TestMaskInputs:
         # a new file still publishes
         loaded_kernel.save_partition(str(tmp_path / "new.h5"))
         assert (tmp_path / "new.h5").exists()
+
+    def test_a_new_name_is_published_without_replacing_when_inputs_are_incomplete(
+        self, loaded_kernel, tmp_path, monkeypatch
+    ):
+        from xpcsviewer.simplemask import partition_file
+
+        with h5py.File(tmp_path / "pieces.h5", "w") as f:
+            f["image"] = np.ones((8, 8), np.uint8)
+        with h5py.File(tmp_path / "mask.h5", "w") as f:
+            layout = h5py.VirtualLayout(shape=(8, 8), dtype="u1")
+            layout[...] = h5py.VirtualSource("pieces.h5", "/image", shape=(8, 8))
+            f.create_virtual_dataset("/mask", layout)
+        assert loaded_kernel.load_mask(str(tmp_path / "mask.h5"))
+        assert not loaded_kernel.mask_inputs_complete
+        loaded_kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+        new = tmp_path / "new.h5"
+        real_write = partition_file._write
+
+        def write_then_a_rival_publishes(record, tmp):
+            real_write(record, tmp)
+            new.write_bytes(b"another writer")
+
+        monkeypatch.setattr(partition_file, "_write", write_then_a_rival_publishes)
+        with pytest.raises(FileExistsError):
+            loaded_kernel.save_partition(str(new), replace=True)
+        assert new.read_bytes() == b"another writer"

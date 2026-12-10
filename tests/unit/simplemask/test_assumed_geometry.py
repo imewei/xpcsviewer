@@ -223,3 +223,32 @@ def test_none_is_still_refused_for_required_values(kernel, key):
 def test_numpy_scalars_are_calibration_values(kernel):
     kernel.update_parameters({"energy": np.float32(12.0), "bcx": np.int64(3)})
     assert kernel.geometry_source()["energy"] == "user"
+
+
+@pytest.mark.parametrize(
+    ("key", "committed", "flag"),
+    [
+        ("energy", 1.0, True),
+        ("energy", 1.0, np.True_),
+        ("bcx", 0.0, False),
+        ("bcx", 0.0, np.False_),
+        ("bcx", 1, True),
+    ],
+)
+def test_a_boolean_equal_to_the_committed_number_is_still_refused(
+    kernel, key, committed, flag
+):
+    kernel.update_parameters({key: committed})
+    before, partition = dict(kernel.metadata), kernel.new_partition
+    with pytest.raises(ValueError, match=key):
+        kernel.update_parameters({key: flag})
+    assert kernel.metadata == before
+    assert type(kernel.metadata[key]) is type(before[key])
+    assert kernel.new_partition is partition
+
+
+@pytest.mark.parametrize("same", [1.0, 1, np.float32(1.0), np.int64(1)])
+def test_resending_the_committed_number_is_still_accepted(kernel, same):
+    kernel.update_parameters({"energy": 1.0})
+    kernel.update_parameters({"energy": same})
+    assert kernel.geometry_source()["energy"] == "user"
