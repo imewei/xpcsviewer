@@ -1478,6 +1478,11 @@ def test_a_missing_group_names_the_file_once(tmp_path):
 # ----------------------------------------------------------------------------
 
 
+GOOD_SOURCE = json.dumps(
+    {k: "file" for k in ("bcx", "bcy", "det_dist", "pix_dim", "energy")}
+)
+
+
 def _independent_record(*, reflection: bool = False, scattering: bool = True):
     """A 3x4 detector with an uneven partition, built without the kernel."""
     from xpcsviewer.simplemask.partition_file import PartitionFile
@@ -1513,7 +1518,7 @@ def _independent_record(*, reflection: bool = False, scattering: bool = True):
         scattering=(np.arange(12, dtype=np.float32).reshape(3, 4) - 1)
         if scattering
         else None,
-        attrs={"partition_options": "{}", "geometry_source": "{}"},
+        attrs={"partition_options": "{}", "geometry_source": GOOD_SOURCE},
         length_unit_source="file",
     )
 
@@ -1718,7 +1723,7 @@ def test_label_map_width_thresholds(tmp_path, labels, dtype):
         geometry=_independent_record().geometry,
         source_file="",
         scattering=None,
-        attrs={"partition_options": "{}", "geometry_source": "{}"},
+        attrs={"partition_options": "{}", "geometry_source": GOOD_SOURCE},
         length_unit_source="file",
     )
     write_partition_file(record, tmp_path / "p.h5")
@@ -1727,3 +1732,124 @@ def test_label_map_width_thresholds(tmp_path, labels, dtype):
         assert f["qmap/static_roi_map"].dtype.str == dtype
     back = read_partition_file(tmp_path / "p.h5")
     np.testing.assert_array_equal(back.dynamic_roi_map, ids)
+
+
+BAD_GEOMETRY_SOURCES = {
+    "not_json": "not JSON",
+    "assumed": json.dumps(
+        {k: "assumed" for k in ("bcx", "bcy", "det_dist", "pix_dim", "energy")}
+    ),
+    "one_assumed": json.dumps(
+        {
+            "bcx": "file",
+            "bcy": "file",
+            "det_dist": "file",
+            "pix_dim": "file",
+            "energy": "assumed",
+        }
+    ),
+    "missing_key": json.dumps({"bcx": "file", "bcy": "file"}),
+    "extra_key": json.dumps(
+        {k: "user" for k in ("bcx", "bcy", "det_dist", "pix_dim", "energy", "stype")}
+    ),
+    "not_an_object": json.dumps(["file"] * 5),
+    "non_text_value": json.dumps(
+        {k: 1 for k in ("bcx", "bcy", "det_dist", "pix_dim", "energy")}
+    ),
+    "empty": "{}",
+}
+
+
+@pytest.mark.parametrize("case", sorted(BAD_GEOMETRY_SOURCES))
+def test_the_writer_refuses_an_invalid_geometry_source(partitioned, tmp_path, case):
+    record = partitioned.build_partition_record()
+    attrs = {**record.attrs, "geometry_source": BAD_GEOMETRY_SOURCES[case]}
+    with pytest.raises(PartitionValidationError, match="geometry_source"):
+        write_partition_file(
+            dataclasses.replace(record, attrs=attrs), tmp_path / "p.h5"
+        )
+    assert not list(tmp_path.iterdir())
+
+
+def test_every_provenance_spelling_the_kernel_produces_is_accepted(
+    partitioned, tmp_path
+):
+    partitioned.update_parameters({"det_dist": 4000.0})  # user
+    partitioned._geometry_source["bcx"] = "fit"
+    partitioned.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    assert (
+        json.loads(read_partition_file(tmp_path / "p.h5").attrs["geometry_source"])[
+            "bcx"
+        ]
+        == "fit"
+    )
+
+
+def test_an_old_files_odd_geometry_source_is_still_read(partitioned, tmp_path):
+    path = write_versionless(partitioned, tmp_path, "m")
+    with h5py.File(path, "r+") as f:
+        f["/qmap"].attrs["geometry_source"] = "whatever"
+    assert read_partition_file(path, length_unit="m").attrs["geometry_source"] == (
+        "whatever"
+    )
+
+
+@pytest.mark.parametrize("name", ["version", "mask_source"])
+def test_writer_owned_attrs_are_never_serialized_from_the_record(
+    partitioned, tmp_path, name
+):
+    import xpcsviewer
+
+    record = partitioned.build_partition_record()
+    record = dataclasses.replace(record, attrs={**record.attrs, name: object()})
+    write_partition_file(record, tmp_path / "p.h5")
+    with h5py.File(tmp_path / "p.h5", "r") as f:
+        want = xpcsviewer.__version__ if name == "version" else "applied"
+        assert f["/qmap"].attrs[name] == want
+
+
+def test_every_writer_owned_name_ignores_caller_attrs(partitioned, tmp_path):
+    record = partitioned.build_partition_record()
+    junk = {
+        k: object()
+        for k in (
+            "version",
+            "mask_source",
+            "content_sha256",
+            "layout_version",
+            "xpcsviewer_artifact",
+        )
+    }
+    write_partition_file(
+        dataclasses.replace(record, attrs={**record.attrs, **junk}), tmp_path / "p.h5"
+    )
+    back = read_partition_file(tmp_path / "p.h5")
+    assert back.attrs["layout_version"] == 1
+
+
+def test_duplicate_frame_keys_are_refused_when_writing(partitioned, tmp_path):
+    text = '{"begin":-5,"begin":0,"end":5,"total":5}'
+    record = partitioned.build_partition_record()
+    record = dataclasses.replace(record, attrs={**record.attrs, "source_frames": text})
+    with pytest.raises(PartitionValidationError, match="source_frames.*duplicate"):
+        write_partition_file(record, tmp_path / "p.h5")
+    assert not list(tmp_path.iterdir())
+
+
+def test_duplicate_frame_keys_are_refused_when_reading(partitioned, tmp_path):
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        f["/qmap"].attrs["source_frames"] = '{"begin":-5,"begin":0,"end":5,"total":5}'
+    with pytest.raises(PartitionValidationError, match="source_frames.*duplicate"):
+        read_partition_file(tmp_path / "p.h5")
+
+
+def test_valid_frame_text_is_stored_unchanged(partitioned, tmp_path):
+    text = '{ "begin" : 0,\n "end": 5, "total": 5 }'  # spacing is the caller's
+    record = partitioned.build_partition_record()
+    write_partition_file(
+        dataclasses.replace(record, attrs={**record.attrs, "source_frames": text}),
+        tmp_path / "p.h5",
+    )
+    assert read_partition_file(tmp_path / "p.h5").attrs["source_frames"] == text

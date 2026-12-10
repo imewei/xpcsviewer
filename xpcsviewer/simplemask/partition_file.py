@@ -49,6 +49,19 @@ _SCALAR_UNITS = {
 _GEOMETRY_ATTRS = ("stype", "swing_angle_horizontal", "swing_angle_vertical")
 # Group attributes that become record fields instead of ``PartitionFile.attrs``.
 _CONSUMED_ATTRS = frozenset((*_GEOMETRY_ATTRS, "source_frame_note"))
+# Group attributes the writer sets itself; the record's values are never used.
+_WRITER_OWNED_ATTRS = frozenset(
+    (
+        "version",
+        "mask_source",
+        "content_sha256",
+        "layout_version",
+        "xpcsviewer_artifact",
+    )
+)
+# geometry_source: per kernel geometry key, where the value came from.
+_GEOMETRY_SOURCE_KEYS = frozenset(("bcx", "bcy", "det_dist", "pix_dim", "energy"))
+_GEOMETRY_SOURCES = frozenset(("file", "user", "fit"))
 # What a new file must carry besides the writer-owned constants.
 _REQUIRED_ATTRS = ("partition_options", "geometry_source")
 _REQUIRED_GEOMETRY = _GEOMETRY_ATTRS
@@ -150,8 +163,21 @@ def validate_partition(record: PartitionFile) -> None:
 def _check_source_frames(value: Any) -> None:
     """``{"begin", "end", "total"}`` as JSON: integers, ``0 <= begin < end <= total``."""
     text = _decode(value)
+
+    def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        keys = [k for k, _ in pairs]
+        if len(set(keys)) != len(keys):
+            raise _fail(f"source_frames: duplicate key in {text!r}")
+        return dict(pairs)
+
     try:
-        frames = json.loads(text) if isinstance(text, str) else None
+        frames = (
+            json.loads(text, object_pairs_hook=no_duplicates)
+            if isinstance(text, str)
+            else None
+        )
+    except PartitionValidationError:
+        raise
     except ValueError:
         frames = None
     if (
@@ -384,7 +410,7 @@ def _write(record: PartitionFile, tmp: str) -> None:
         q = f.create_group("qmap")
         # Extension attrs first; the writer-owned ones below always win.
         for key, value in record.attrs.items():
-            if key not in _CONSUMED_ATTRS:
+            if key not in _CONSUMED_ATTRS and key not in _WRITER_OWNED_ATTRS:
                 q.attrs[key] = value
         for key in _GEOMETRY_ATTRS:
             if key in record.geometry:
@@ -450,6 +476,20 @@ def _require_provenance(record: PartitionFile) -> None:
     for key in _REQUIRED_ATTRS:
         if not isinstance(record.attrs.get(key), str):
             raise _fail(f"{key}: required group attribute (a JSON string) is missing")
+    try:
+        source = json.loads(record.attrs["geometry_source"])
+    except ValueError:
+        source = None
+    if (
+        not isinstance(source, dict)
+        or set(source) != _GEOMETRY_SOURCE_KEYS
+        or not all(v in _GEOMETRY_SOURCES for v in source.values())
+    ):
+        raise _fail(
+            "geometry_source: must be a JSON object with the keys "
+            f"{sorted(_GEOMETRY_SOURCE_KEYS)}, each one of {sorted(_GEOMETRY_SOURCES)} "
+            f"(an assumed value is never saved), got {record.attrs['geometry_source']!r}"
+        )
     for key in _REQUIRED_GEOMETRY:
         if key not in record.geometry:
             raise _fail(f"{key}: required geometry field is missing")
