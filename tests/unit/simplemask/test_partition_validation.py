@@ -53,6 +53,32 @@ def test_non_integer_map_is_rejected():
         validate_partition_maps(MASK, D.astype(float), S)
 
 
+def test_negative_label_at_an_excluded_pixel_is_rejected():
+    mask = np.array([[1, 0]])
+    ok = np.array([[1, 0]])
+    bad = np.array([[1, -7]])
+    with pytest.raises(PartitionValidationError, match="negative"):
+        validate_partition_maps(mask, bad, ok)
+    with pytest.raises(PartitionValidationError, match="static map.*negative"):
+        validate_partition_maps(mask, ok, bad)
+
+
+@pytest.mark.parametrize(
+    "dtype", ["m8[ns]", "M8[s]", bool, complex, object, "S1"], ids=str
+)
+def test_only_integer_kinds_are_label_dtypes(dtype):
+    one = np.ones((1, 1), dtype=dtype)
+    with pytest.raises(PartitionValidationError, match="integer dtype"):
+        validate_partition_maps(np.ones((1, 1), np.uint8), one, np.ones((1, 1), int))
+    with pytest.raises(PartitionValidationError, match="integer dtype"):
+        validate_partition_maps(np.ones((1, 1), np.uint8), np.ones((1, 1), int), one)
+
+
+@pytest.mark.parametrize("dtype", [np.int8, np.int64, np.uint8, np.uint64])
+def test_every_integer_width_is_accepted(dtype):
+    validate_partition_maps(MASK, D.astype(dtype), S.astype(dtype))
+
+
 def test_large_map_validates():
     d = np.repeat(np.arange(1, 11), 400_000).reshape(2000, 2000)
     validate_partition_maps(np.ones_like(d, bool), d, d)

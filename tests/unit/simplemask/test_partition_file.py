@@ -1202,3 +1202,33 @@ def test_bin_centre_that_overflows_float64_is_refused_before_publishing(
     )
     write_partition_file(ordinary, out)
     assert read_partition_file(out).static_num_pts == record.static_num_pts
+
+
+def _replace_dataset(group, name, data):
+    del group[name]
+    group.create_dataset(name, data=data)
+
+
+def test_negative_label_in_a_hand_edited_group_is_refused(partitioned, tmp_path):
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        q = f["/qmap"]
+        mask = q["mask"][()]
+        mask[0, 0] = 0
+        _replace_dataset(q, "mask", mask)
+        for name in ("dynamic_roi_map", "static_roi_map"):
+            labels = q[name][()].astype(np.int16)
+            labels[0, 0] = -7  # excluded pixel: not caught by the 0/1 coincidence
+            _replace_dataset(q, name, labels)
+    with pytest.raises(PartitionValidationError, match="negative"):
+        read_partition_file(tmp_path / "p.h5")
+
+
+def test_timedelta_labels_are_refused_when_writing(partitioned, tmp_path):
+    rec = partitioned.build_partition_record()
+    labels = np.ones(rec.mask.shape, "m8[ns]")
+    with pytest.raises(PartitionValidationError, match="integer dtype"):
+        write_partition_file(
+            dataclasses.replace(rec, static_roi_map=labels), tmp_path / "t.h5"
+        )
+    assert not (tmp_path / "t.h5").exists()
