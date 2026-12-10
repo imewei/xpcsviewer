@@ -129,7 +129,8 @@ class APS8IDIReader(FileReader):
 
     @property
     def inputs_complete(self) -> bool:
-        """False when the data or metadata come from virtual datasets (best effort)."""
+        """False when data or metadata come from virtual datasets or unresolved
+        links (best effort)."""
         return self.loader.inputs_complete and super().inputs_complete
 
     @property

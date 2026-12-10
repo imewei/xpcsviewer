@@ -37,7 +37,8 @@ class RawLoad(TypedDict):
     input_paths: tuple[str, ...]
     # (st_dev, st_ino) of the data file and metadata files, taken at read time.
     input_ids: tuple[tuple[int, int], ...]
-    # False when ``input_paths`` may miss files read (virtual dataset sources).
+    # False when ``input_paths`` may miss files read (virtual dataset sources,
+    # unresolved links).
     inputs_complete: bool
     qmap_result: tuple[dict[str, np.ndarray], dict[str, str]]
 

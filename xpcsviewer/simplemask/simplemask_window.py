@@ -178,7 +178,8 @@ class SimpleMaskWindow(QMainWindow):
         self._raw_source_frame_count: int | None = None
         self._raw_input_paths: tuple[str, ...] = ()
         self._raw_input_ids: tuple[tuple[int, int], ...] = ()
-        # False: the raw data comes from files that cannot all be listed (VDS).
+        # False: the raw data comes from files that cannot all be listed (VDS,
+        # unresolved links or external storage).
         self._raw_inputs_complete = True
         self._raw_preview_worker: RawFramePreviewWorker | None = None
         self._raw_preview_pending: tuple[str, int, int, int] | None = None

@@ -174,7 +174,8 @@ class MaskFile(MaskBase):
         super().__init__(shape=shape)
         self.mtype = "file"
         # Files the last read came from (spelling and real paths), and whether
-        # that list is complete (False: a virtual dataset).
+        # that list is complete (False: a virtual dataset, or an unresolved link
+        # or external-storage file).
         self.input_files: tuple[str, ...] = ()
         self.input_ids: tuple[tuple[int, int], ...] = ()
         self.inputs_complete = True

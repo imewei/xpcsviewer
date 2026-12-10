@@ -260,7 +260,8 @@ otherwise the command fails and names the assumed values. The raw file, its
 metadata sidecar, the files behind an HDF5 external link or external storage
 (for the data, a metadata field or the mask) and the mask file are never
 overwritten. When the raw data, a metadata field or the mask is an HDF5
-virtual dataset its source files cannot all be determined, so ``--overwrite``
+virtual dataset, or reaches data through links or external storage that cannot
+be resolved, its source files cannot all be determined, so ``--overwrite``
 is refused (write to a new file instead); without ``--overwrite`` an existing
 output is never replaced. Exit status: 0 on success, 1 on a load, validation
 or write failure (exactly one line on stderr, naming the file; line breaks in

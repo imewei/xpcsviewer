@@ -216,9 +216,10 @@ whether to replace it; a file that appears or changes after the question is
 never overwritten. A name that is an input is refused and the dialog does not
 start on one: the raw file and its metadata sidecar, files they link to
 (external links, external storage), every mask loaded with **Load Mask**,
-and the files open in the Viewer. When the raw data or a loaded mask is an HDF5
-virtual dataset, whose sources cannot all be listed, an existing file is never
-replaced. Geometry still at an assumed default is refused with a message naming
+and the files open in the Viewer. When the raw data, a metadata field or a loaded mask
+is an HDF5 virtual dataset, or reaches data through links or external storage
+that cannot be resolved, so that its source files cannot all be listed, an
+existing file is never replaced. Geometry still at an assumed default is refused with a message naming
 the destination.
 
 The same is available from Python: a fresh partition is written to a standalone
