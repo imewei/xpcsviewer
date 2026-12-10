@@ -74,8 +74,7 @@ class FileReader(abc.ABC):
         self.metadata_is_placeholder: bool = False
         self.shape: tuple[int, int] | None = None
         self.scat: np.ndarray | None = None
-        # Files beyond ``fname`` that were read (data) or inspected (metadata).
-        self._data_inputs: list[str] = []
+        # Metadata files inspected (beyond ``fname``), even those that failed.
         self._metadata_inputs: list[str] = []
 
     @property
@@ -92,6 +91,11 @@ class FileReader(abc.ABC):
     def averaged_frames(self) -> tuple[int, int, int] | None:
         """``(begin, end, total)`` of the read that made :attr:`scat`, if verified."""
         return None
+
+    @property
+    def _data_inputs(self) -> tuple[str, ...]:
+        """Files other than ``fname`` the image data was read from."""
+        return ()
 
     @property
     def input_paths(self) -> tuple[str, ...]:

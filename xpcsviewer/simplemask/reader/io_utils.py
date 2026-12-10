@@ -11,6 +11,7 @@ process-pool path below is a real bottleneck.
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable
 from typing import cast
 
@@ -88,6 +89,28 @@ def resolve_frame_range(
     return num_frames
 
 
+def dataset_files(dataset: h5py.Dataset) -> tuple[str, ...]:
+    """Files this open dataset is read from: its own and a virtual dataset's sources.
+
+    Spelled as HDF5 resolves them (a relative source is relative to the file
+    holding the dataset), without collapsing ``..``. Sources that cannot be
+    listed are skipped: this only widens what a caller protects.
+    """
+    home = dataset.file.filename
+    files = [home]
+    try:
+        if dataset.is_virtual:
+            base = os.path.dirname(home)
+            files += [
+                os.path.join(base, m.file_name)
+                for m in dataset.virtual_sources()
+                if m.file_name != "."
+            ]
+    except Exception:
+        logger.warning("could not list the sources of %s", dataset.name, exc_info=True)
+    return tuple(files)
+
+
 def average_frames_parallel(
     file_path: str,
     dataset_name: str = "/entry/data/data",
@@ -98,13 +121,15 @@ def average_frames_parallel(
     *,
     check_cancelled: Callable[[], None] | None = None,
     on_range: Callable[[int, int, int], None] | None = None,
+    on_files: Callable[[tuple[str, ...]], None] | None = None,
 ) -> np.ndarray:
     """Return the per-pixel mean image over a range of frames in a 3-D HDF5 stack.
 
     See :func:`resolve_frame_range` for ``num_frames`` semantics. If provided,
     ``check_cancelled`` runs before each single-process chunk read, and
     ``on_range(begin, end, total)`` receives the range this call averages
-    (``total`` is the stack length it saw, not an earlier inspection's).
+    (``total`` is the stack length it saw, not an earlier inspection's), and
+    ``on_files`` the files the dataset it reads is stored in.
 
     Returns:
         np.ndarray: 2-D ``float32`` mean image.
@@ -117,6 +142,8 @@ def average_frames_parallel(
         if dataset.ndim != 3:
             raise ValueError("expected a 3-D (frame, y, x) dataset")
 
+        if on_files is not None:
+            on_files(dataset_files(dataset))
         total_frames = dataset.shape[0]
         logger.info("Total frames in dataset: %d", total_frames)
         num_frames = resolve_frame_range(total_frames, start_frame, num_frames)

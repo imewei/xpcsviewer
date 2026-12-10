@@ -1146,3 +1146,17 @@ def test_the_serialization_guard_cannot_itself_raise(partitioned, tmp_path):
     partitioned._partition_options["phi_offset"] = _HostileDict(a=1)
     partitioned.save_partition(str(tmp_path / "p.h5"))
     assert read_partition_file(tmp_path / "p.h5").attrs["partition_options"] == "{}"
+
+
+def test_record_source_file_keeps_absolute_spelling_and_absolutizes_relative(
+    partitioned, tmp_path
+):
+    spelled = os.path.join(tmp_path, "alias", "..", "raw.h5")
+    partitioned.metadata["source_file"] = spelled
+    partitioned.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    assert partitioned.build_partition_record().source_file == spelled
+    partitioned.metadata["source_file"] = "rel/raw.h5"
+    partitioned.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    assert partitioned.build_partition_record().source_file == os.path.abspath(
+        "rel/raw.h5"
+    )

@@ -330,3 +330,65 @@ def test_registry_drives_get_reader_and_choices(tmp_path, raw, monkeypatch):
     monkeypatch.delitem(reader_pkg.READERS, "APS_8IDI")
     with pytest.raises(ValueError, match="unsupported beamline"):
         reader_pkg.get_reader("APS_8IDI", str(raw))
+
+
+def test_retargeted_external_link_is_protected(tmp_path, monkeypatch):
+    from xpcsviewer.simplemask.reader.formats.hdf import HdfDataset
+
+    linking, _ = _link_to_detector(tmp_path)
+    retargeted = tmp_path / "retargeted.h5"
+    with h5py.File(retargeted, "w") as f:
+        f["image"] = np.full((8, 8), 30.0)
+    original_init = HdfDataset.__init__
+
+    def init_then_retarget(self, fname, *args, **kwargs):
+        original_init(self, fname, *args, **kwargs)  # the inspection sees detector.h5
+        with h5py.File(fname, "a") as f:
+            del f["/entry/data/data"]
+            f["/entry/data/data"] = h5py.ExternalLink("retargeted.h5", "/image")
+
+    monkeypatch.setattr(HdfDataset, "__init__", init_then_retarget)
+    before = retargeted.read_bytes()
+    assert run([str(linking), "-o", str(retargeted), "--overwrite", *BINS]) == 1
+    assert retargeted.read_bytes() == before
+
+
+@pytest.mark.parametrize("shape", [(8, 8), (2, 8, 8)])
+def test_virtual_dataset_sources_are_protected(tmp_path, shape):
+    source = tmp_path / "pieces.h5"
+    with h5py.File(source, "w") as f:
+        f["image"] = np.full(shape, 10.0)
+    vds = Path(_write_raw_scan(tmp_path / "vds.h5", np.zeros((8, 8))))
+    with h5py.File(vds, "a") as f:
+        del f["/entry/data/data"]
+        layout = h5py.VirtualLayout(shape=shape, dtype="f8")
+        layout[...] = h5py.VirtualSource("pieces.h5", "/image", shape=shape)
+        f.create_virtual_dataset("/entry/data/data", layout)
+    before = source.read_bytes()
+    assert run([str(vds), "-o", str(source), "--overwrite", *BINS]) == 1
+    assert source.read_bytes() == before
+
+
+def test_raw_backed_save_keeps_an_absolute_alias_spelling(tmp_path):
+    (tmp_path / "a" / "sub").mkdir(parents=True)
+    _write_raw_scan(tmp_path / "a" / "raw.h5", np.full((8, 8), 10.0))
+    (tmp_path / "alias").symlink_to(tmp_path / "a" / "sub")
+    via_alias = os.path.join(tmp_path, "alias", "..", "raw.h5")
+    out = tmp_path / "q.h5"
+    assert run([via_alias, "-o", str(out), *GEOMETRY, *BINS]) == 0
+    assert read_partition_file(out).source_file == via_alias
+
+
+def test_parser_choices_follow_the_live_registry(monkeypatch):
+    from xpcsviewer.constants import beamlines
+
+    monkeypatch.setitem(beamlines.READERS, "FAKE", beamlines.READERS["APS_8IDI"])
+    monkeypatch.delitem(beamlines.READERS, "APS_8IDI")
+    p = argparse.ArgumentParser()
+    add_build_qmap_parser(p.add_subparsers(dest="cmd"))
+    with pytest.raises(SystemExit):
+        p.parse_args(["build-qmap", "x", "-o", "y", "--beamline", "APS_8IDI"])
+    assert (
+        p.parse_args(["build-qmap", "x", "-o", "y", "--beamline", "FAKE"]).beamline
+        == "FAKE"
+    )

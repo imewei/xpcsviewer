@@ -426,6 +426,15 @@ class SimpleMaskKernel:
         self.mask_apply("mask_file")
         return True
 
+    @staticmethod
+    def _recorded_source_file(source: object) -> str:
+        """Absolute spelling of the source: a given absolute path is kept as is
+        (``abspath`` would collapse ``..`` behind a symlink to another file)."""
+        if not source:
+            return ""
+        text = str(source)
+        return text if os.path.isabs(text) else os.path.abspath(text)
+
     def build_partition_record(self) -> PartitionFile:
         """Build the standalone-file record of the current partition.
 
@@ -500,9 +509,7 @@ class SimpleMaskKernel:
             map_names=(partition["map_names"][0], partition["map_names"][1]),
             map_units=(partition["map_units"][0], partition["map_units"][1]),
             geometry=geometry,
-            source_file=os.path.abspath(partition["source_file"])
-            if partition.get("source_file")
-            else "",
+            source_file=self._recorded_source_file(partition.get("source_file")),
             scattering=self.detector_image.astype(np.float32),
             attrs=attrs,
             length_unit_source="file",

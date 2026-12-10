@@ -111,12 +111,16 @@ class APS8IDIReader(FileReader):
         # once get_scattering() runs, so this value only matters if
         # something reads .shape before prepare_data() is called.
         self.shape = tuple(self.loader.det_size)  # type: ignore[assignment]
-        self._data_inputs.extend(self.loader.backing_files)
 
     @property
     def frame_count(self) -> int | None:
         """Return the number of frames in an HDF5 stack."""
         return self.loader.frame_count if isinstance(self.loader, HdfDataset) else None
+
+    @property
+    def _data_inputs(self) -> tuple[str, ...]:
+        """External-link targets and virtual-dataset sources, as last read."""
+        return self.loader.backing_files
 
     @property
     def averaged_frames(self) -> tuple[int, int, int] | None:
