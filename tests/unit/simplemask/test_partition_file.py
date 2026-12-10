@@ -1175,3 +1175,29 @@ def test_record_source_file_uses_fspath_not_str(partitioned, tmp_path):
     out = tmp_path / "q.h5"
     partitioned.save_partition(str(out))
     assert read_partition_file(out).source_file == str(tmp_path / "real.h5")
+
+
+@pytest.mark.skipif(
+    np.finfo(np.longdouble).max < np.longdouble("1e400"),
+    reason="longdouble is no wider than float64 here",
+)
+def test_bin_centre_that_overflows_float64_is_refused_before_publishing(
+    partitioned, tmp_path
+):
+    record = partitioned.build_partition_record()
+    wide = record.dynamic_v_list[0].astype(np.longdouble)
+    wide[0] = np.longdouble("1e4000")  # finite as longdouble, infinite once stored
+    bad = dataclasses.replace(record, dynamic_v_list=(wide, record.dynamic_v_list[1]))
+    out = tmp_path / "bad.h5"
+    with pytest.raises(PartitionValidationError, match="dynamic_v_list_dim0"):
+        write_partition_file(bad, out)
+    assert not out.exists() and list(tmp_path.iterdir()) == []
+    ordinary = dataclasses.replace(
+        record,
+        dynamic_v_list=(
+            record.dynamic_v_list[0].astype(np.longdouble),
+            record.dynamic_v_list[1],
+        ),
+    )
+    write_partition_file(ordinary, out)
+    assert read_partition_file(out).static_num_pts == record.static_num_pts

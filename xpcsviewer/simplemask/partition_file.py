@@ -168,7 +168,10 @@ def _validate(
                 or v_list.dtype.kind != "f"
             ):
                 raise _fail(f"{name}: must be a 1-D floating array")
-            if not np.isfinite(v_list).all():
+            # As stored (float64): a finite longdouble can overflow on writing.
+            with np.errstate(over="ignore"):
+                stored = v_list.astype(np.float64)
+            if not np.isfinite(stored).all():
                 raise _fail(f"{name}: bin centres must be finite")
             if v_list.size != num_pts[i]:
                 raise _fail(
