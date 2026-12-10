@@ -1676,3 +1676,20 @@ def test_a_renamed_viewer_source_still_protects_the_file(qtbot, tmp_path, monkey
     statuses = _save_both(window, monkeypatch, renamed, QMessageBox.StandardButton.Yes)
     assert renamed.read_bytes() == b"original"
     assert all("refusing to write" in text for text in statuses), statuses
+
+
+def test_a_renamed_loaded_mask_is_still_protected_by_save_partition(
+    partition_window, tmp_path, monkeypatch
+):
+    mask = tmp_path / "loaded-mask.h5"
+    with h5py.File(mask, "w") as f:
+        f["mask"] = np.ones((4, 4), np.uint8)
+    _load_mask_file(partition_window, monkeypatch, mask)
+    renamed = tmp_path / "renamed-mask.h5"
+    mask.rename(renamed)
+    before = renamed.read_bytes()
+    chooser(monkeypatch, renamed)
+    no_question(monkeypatch)  # refused by the dialog's own check, before asking
+    partition_window.btn_save_partition.click()
+    assert renamed.read_bytes() == before
+    assert "refusing to write" in partition_window.status_bar.currentMessage()

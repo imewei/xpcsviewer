@@ -338,6 +338,24 @@ def with_real_paths(paths: Iterable[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys([*spelled, *real]))
 
 
+def file_ids(paths: Iterable[str]) -> tuple[tuple[int, int], ...]:
+    """``(st_dev, st_ino)`` of each existing file in ``paths``, links followed.
+
+    Identifies an input by itself, so a rename cannot unprotect it. A file
+    that is gone, or whose file system has no inode numbers (inode 0), is left
+    out: the paths protect it.
+    """
+    found: dict[tuple[int, int], None] = {}
+    for path in paths:
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if st.st_ino:
+            found[st.st_dev, st.st_ino] = None
+    return tuple(found)
+
+
 def average_frames_parallel(
     file_path: str,
     dataset_name: str = "/entry/data/data",

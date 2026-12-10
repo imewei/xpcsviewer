@@ -491,7 +491,7 @@ class SimpleMaskWindow(QMainWindow):
         start = str(Path.home() / default_name)
         if self._last_save_path:
             try:  # never start the dialog on a file this save would refuse
-                self._export_guard(inputs).claim(self._last_save_path)
+                self._export_guard(inputs, masks=True).claim(self._last_save_path)
                 start = self._last_save_path
             except (OSError, ExportCollisionError):
                 pass
@@ -508,7 +508,7 @@ class SimpleMaskWindow(QMainWindow):
             file_path += ".h5"
 
         try:
-            self._export_guard(inputs).claim(file_path)
+            self._export_guard(inputs, masks=True).claim(file_path)
             identity = file_identity(file_path)
         except (OSError, ExportCollisionError) as exc:
             self._report_failed_save(
@@ -584,11 +584,14 @@ class SimpleMaskWindow(QMainWindow):
         )
         return True
 
-    def _export_guard(self, inputs: list[str]) -> ExportGuard:
-        """A guard over ``inputs`` and the installed source's inode (a rename)."""
-        return ExportGuard(
-            inputs, self.kernel.source_identities() if self.kernel else ()
-        )
+    def _export_guard(self, inputs: list[str], *, masks: bool = False) -> ExportGuard:
+        """A guard over ``inputs`` and the installed source's inode (a rename);
+        ``masks`` adds the loaded mask files' inodes (a partition is built from them)."""
+        if not self.kernel:
+            return ExportGuard(inputs)
+        if masks:
+            return ExportGuard(inputs, self.kernel.input_identities())
+        return ExportGuard(inputs, self.kernel.source_identities())
 
     def _protected_paths(self) -> list[str]:
         """Files the editor or the viewer has open: no export may write to them.

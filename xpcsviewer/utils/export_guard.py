@@ -24,11 +24,19 @@ def _real(path: str | os.PathLike[str]) -> str:
 
 
 def _same_file(a: str, b: str) -> bool:
-    """True for one file reached by two names (also catches hard links)."""
+    """True for one file reached by two names (also catches hard links).
+
+    Compared by device and inode only when both inodes are known: a file system
+    without inode numbers (0) must not make every file the same file.
+    """
     try:
-        return os.path.samefile(a, b)
+        sa, sb = os.stat(a), os.stat(b)
     except OSError:  # one of them does not exist yet
         return False
+    return bool(sa.st_ino and sb.st_ino) and (sa.st_dev, sa.st_ino) == (
+        sb.st_dev,
+        sb.st_ino,
+    )
 
 
 class ExportGuard:

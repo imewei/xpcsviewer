@@ -133,6 +133,24 @@ def _unchanged(new: Any, committed: Any) -> bool:
     )
 
 
+def _snapshot_source(
+    bound: Any,
+) -> tuple[tuple[str, ...], tuple[tuple[int, int], ...]]:
+    """The source file's real path and ``(st_dev, st_ino)``, from one ``stat``.
+
+    A file that is gone gives nothing (its path still protects it); inode 0
+    (some Windows file systems) identifies nothing. Never raises.
+    """
+    if not isinstance(bound, str) or not bound:
+        return (), ()
+    try:
+        st = os.stat(bound)
+        real = os.path.realpath(bound)
+    except (OSError, ValueError):
+        return (), ()
+    return (real,), (((st.st_dev, st.st_ino),) if st.st_ino else ())
+
+
 def _is_rooted(text: str, path: Any = os.path) -> bool:
     """``text`` names its root completely: a drive and root (or UNC share) on
     Windows, a leading separator elsewhere. ``D:raw.h5`` and ``\\raw.h5`` are not."""
@@ -186,6 +204,7 @@ class SimpleMaskKernel:
         self.mask_inputs_complete = True
         self._source_real: tuple[str, ...] = ()
         self._source_ids: tuple[tuple[int, int], ...] = ()
+        self.mask_input_ids: tuple[tuple[int, int], ...] = ()
 
         self.hdl = pg_hdl
         self.infobar = infobar
@@ -222,6 +241,7 @@ class SimpleMaskKernel:
         self.metadata = {}
         self._geometry_source = {}
         self.mask_inputs, self.mask_inputs_complete = (), True
+        self.mask_input_ids = ()
         self._source_real = ()
         self._source_ids = ()
 
@@ -297,24 +317,17 @@ class SimpleMaskKernel:
 
         mask_kernel = MaskAssemble(shape, image, initial_mask=base_mask)
         mask = mask_kernel.get_mask()
+        # Resolved before any state changes: nothing below may abort the install.
+        source_real, source_ids = _snapshot_source(metadata["source_file"])
         self.clear_data()
         self._geometry_source = {
             k: "assumed" if placeholder or k in defaulted else "file"
             for k in GEOMETRY_KEYS
         }
         self.detector_image, self.shape, self.metadata = image, shape, metadata
-        # The physical file now, beside the spelling: a link retargeted later
-        # must not unprotect what was installed.
-        bound = metadata["source_file"]
-        self._source_real = ()
-        self._source_ids = ()
-        if isinstance(bound, str) and bound and os.path.exists(bound):
-            self._source_real = (os.path.realpath(bound),)
-            # And the file itself, for a rename after the install (inode 0: some
-            # Windows file systems have none, so only the paths protect there).
-            st = os.stat(bound)
-            if st.st_ino:
-                self._source_ids = ((st.st_dev, st.st_ino),)
+        # The physical file now, beside the spelling, and the file itself: a link
+        # retargeted or a rename later must not unprotect what was installed.
+        self._source_real, self._source_ids = source_real, source_ids
         self.mask = mask
         self.seed_mask = None if base_mask is None else base_mask.copy()
         if qmap_result is None:
@@ -396,7 +409,11 @@ class SimpleMaskKernel:
         return self.mask
 
     def _claim_output(
-        self, path: str, what: str, input_paths: Iterable[str] = ()
+        self,
+        path: str,
+        what: str,
+        input_paths: Iterable[str] = (),
+        identities: Iterable[tuple[int, int]] | None = None,
     ) -> str:
         """The write gate: refuse a destination that is a file in use as input.
 
@@ -407,12 +424,18 @@ class SimpleMaskKernel:
             ExportCollisionError: ``path`` resolves to one of those files.
         """
         return ExportGuard(
-            [*input_paths, *self.source_inputs()], self.source_identities()
+            [*input_paths, *self.source_inputs()],
+            self.source_identities() if identities is None else identities,
         ).claim(path, what)
 
     def source_identities(self) -> tuple[tuple[int, int], ...]:
-        """``(st_dev, st_ino)`` of the source file as installed (empty if unknown)."""
+        """Device and inode of the source file as installed (empty if unknown)."""
         return self._source_ids
+
+    def input_identities(self) -> tuple[tuple[int, int], ...]:
+        """The source's and the loaded masks' device and inode: what a partition
+        is built from, whatever it was renamed to since."""
+        return (*self._source_ids, *self.mask_input_ids)
 
     def source_inputs(self) -> list[str]:
         """The analysis file the image came from, as bound at install (and as the
@@ -498,6 +521,9 @@ class SimpleMaskKernel:
             dict.fromkeys([*self.mask_inputs, *worker.input_files])
         )
         self.mask_inputs_complete = self.mask_inputs_complete and worker.inputs_complete
+        self.mask_input_ids = tuple(
+            dict.fromkeys([*self.mask_input_ids, *worker.input_ids])
+        )
         if not loaded:
             return False
         self.mask_apply("mask_file")
@@ -657,12 +683,12 @@ class SimpleMaskKernel:
                 )
             replace = False
         inputs = (*input_paths, *self.source_inputs(), *self.mask_inputs)
-        self._claim_output(save_fname, "partition", inputs)
+        self._claim_output(save_fname, "partition", inputs, self.input_identities())
         write_partition_file(
             self.build_partition_record(),
             save_fname,
             input_paths=inputs,
-            input_identities=self.source_identities(),
+            input_identities=self.input_identities(),
             replace=replace,
             confirmed_identity=confirmed_identity,
         )

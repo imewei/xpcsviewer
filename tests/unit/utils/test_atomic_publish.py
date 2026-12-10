@@ -360,3 +360,36 @@ def test_an_identity_with_a_zero_inode_is_ignored(tmp_path):
         input_identities=[(os.stat(target).st_dev, 0)],
     )
     assert target.read_bytes() == b"new"
+
+
+def _zero_inodes(monkeypatch, *paths):
+    """Make ``os.stat`` report inode 0 (as some Windows file systems do) for ``paths``."""
+    real_stat = os.stat
+    targets = {os.path.realpath(p) for p in paths}
+
+    def stat(path, *args, **kwargs):
+        st = real_stat(path, *args, **kwargs)
+        if os.path.realpath(path) in targets:
+            fields = list(st)
+            fields[1] = 0
+            return os.stat_result(fields)
+        return st
+
+    monkeypatch.setattr(os, "stat", stat)
+
+
+def test_unknown_inodes_do_not_make_two_files_the_same(tmp_path, monkeypatch):
+    source, other = tmp_path / "source.h5", tmp_path / "other.h5"
+    source.write_bytes(b"source")
+    other.write_bytes(b"other")
+    _zero_inodes(monkeypatch, source, other)
+    publish_file(
+        str(other),
+        put(b"new"),
+        replace=True,
+        input_paths=[str(source)],
+        input_identities=[(os.stat(source).st_dev, 0)],
+    )
+    assert other.read_bytes() == b"new" and source.read_bytes() == b"source"
+    with pytest.raises(ExportCollisionError):  # the path still protects it
+        publish_file(str(source), put(b"new"), replace=True, input_paths=[str(source)])

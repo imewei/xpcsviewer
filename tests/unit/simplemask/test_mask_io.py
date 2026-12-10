@@ -516,3 +516,47 @@ class TestMaskInputs:
                 str(target), confirmed_identity=file_identity(str(target))
             )
         assert target.read_bytes() == b"old"
+
+    def test_a_renamed_loaded_mask_is_still_protected(self, loaded_kernel, tmp_path):
+        mask = tmp_path / "loaded-mask.h5"
+        with h5py.File(mask, "w") as f:
+            f["mask"] = np.ones((8, 8), np.uint8)
+        assert loaded_kernel.load_mask(str(mask))
+        loaded_kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+        renamed = tmp_path / "renamed-mask.h5"
+        mask.rename(renamed)
+        before = renamed.read_bytes()
+        with pytest.raises(ExportCollisionError):
+            loaded_kernel.save_partition(str(renamed), replace=True)
+        assert renamed.read_bytes() == before
+        loaded_kernel.clear_data()
+        assert loaded_kernel.input_identities() == ()
+
+    def test_a_source_that_vanishes_during_the_install_does_not_abort_it(
+        self, tmp_path, monkeypatch
+    ):
+        from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
+
+        source = tmp_path / "vanishing.h5"
+        source.write_bytes(b"x")
+        real_stat = os.stat
+        calls = []
+
+        def stat_then_vanish(path, *args, **kwargs):
+            if os.fspath(path) == str(source):
+                calls.append(path)
+                if len(calls) > 1:
+                    raise FileNotFoundError(path)
+                result = real_stat(path, *args, **kwargs)
+                source.unlink()
+                return result
+            return real_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "stat", stat_then_vanish)
+        kernel = SimpleMaskKernel()
+        assert kernel.read_data(
+            np.full((8, 8), 10.0), dict(FULL, source_file=str(source))
+        )
+        monkeypatch.undo()
+        assert kernel.mask is not None and kernel.qmap is not None
+        assert kernel.metadata["source_file"] == str(source)
