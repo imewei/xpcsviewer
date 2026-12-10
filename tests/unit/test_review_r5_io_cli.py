@@ -343,6 +343,11 @@ def test_r5_03_no_other_code_stats_a_file_to_decide_the_revision():
     # publish_file's file_identity and mode: what the user confirmed replacing
     for call in ("stat", "st_dev", "st_ino", "st_mtime_ns"):
         allowed["utils/atomic_publish.py", call] = "confirmed-replacement identity"
+    # The renamed-source guard: the inode of an input, never a cache key
+    for call in ("st_dev", "st_ino"):
+        allowed["simplemask/simplemask_kernel.py", call] = "input inode (rename guard)"
+        allowed["utils/export_guard.py", call] = "input inode (rename guard)"
+    allowed["utils/export_guard.py", "stat"] = "input inode (rename guard)"
     pattern = re.compile(
         r"\b(stat)\(|\b(getmtime|getctime|getsize|st_ino|st_dev|st_size|"
         r"st_[mca]time\w*)\b"
