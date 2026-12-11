@@ -94,3 +94,16 @@ def test_maskfile_evaluate_refuses_ambiguous_file_and_clears_zero_loc(tmp_path):
     mask = MaskFile(shape=SHAPE)
     assert mask.evaluate(fname=_h5(tmp_path / "m.h5", a=VALUES, b=VALUES)) is False
     assert mask.zero_loc is None
+
+
+def test_corrupt_lzw_tiff_is_a_mask_file_error_naming_the_file(tmp_path):
+    side = 64
+    img = np.random.default_rng(0).integers(0, 256, (side, side), dtype=np.uint8)
+    p = tmp_path / "corrupt_mask.tif"
+    PIL.Image.fromarray(img).save(p, compression="tiff_lzw")
+    raw = bytearray(p.read_bytes())
+    for i in range(10, 200):
+        raw[i] ^= 0xFF
+    p.write_bytes(bytes(raw))
+    with pytest.raises(MaskFileError, match="corrupt_mask.tif"):
+        read_mask(str(p), (side, side))

@@ -106,7 +106,7 @@ def _read_tiff(path: str) -> np.ndarray:
                     "single-page TIFF"
                 )
             return tif.pages[0].asarray()
-    except (OSError, tifffile.TiffFileError) as exc:
+    except (OSError, RuntimeError, tifffile.TiffFileError) as exc:
         raise MaskFileError(f"Cannot read TIFF file {path}: {exc}") from exc
 
 
