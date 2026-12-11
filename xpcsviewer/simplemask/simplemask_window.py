@@ -571,13 +571,17 @@ class SimpleMaskWindow(QMainWindow):
         return True
 
     def _export_guard(self, inputs: list[str], *, masks: bool = False) -> ExportGuard:
-        """A guard over ``inputs`` and the installed source's inode (a rename);
-        ``masks`` adds the loaded mask files' inodes (a partition is built from them)."""
+        """A guard over ``inputs`` and the inodes of the installed source and the raw
+        loader's files (a rename); ``masks`` adds the loaded mask files' inodes (a
+        partition is built from them; a saved mask may replace the one it was loaded
+        from)."""
         if not self.kernel:
             return ExportGuard(inputs)
         if masks:
             return ExportGuard(inputs, self._partition_identities())
-        return ExportGuard(inputs, self.kernel.source_identities())
+        return ExportGuard(
+            inputs, (*self.kernel.source_identities(), *self._raw_input_ids)
+        )
 
     def _partition_identities(self) -> tuple[tuple[int, int], ...]:
         """Inodes a partition is built from: the image source, the raw loader's
