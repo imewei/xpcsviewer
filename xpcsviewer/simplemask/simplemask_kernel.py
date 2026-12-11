@@ -143,7 +143,10 @@ def _snapshot_source(
     """
     if not isinstance(bound, str) or not bound or not os.path.exists(bound):
         return (), ()
-    return (os.path.realpath(bound),), file_ids([bound])
+    try:
+        return (os.path.realpath(bound),), file_ids([bound])
+    except (OSError, ValueError):  # bookkeeping only: the bound path still protects
+        return (), ()
 
 
 def _is_rooted(text: str, path: Any = os.path) -> bool:

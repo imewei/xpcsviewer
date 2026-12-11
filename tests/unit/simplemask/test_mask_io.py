@@ -589,3 +589,23 @@ class TestMaskInputs:
         with pytest.raises(ExportCollisionError):
             loaded_kernel.save_partition(str(renamed), replace=True)
         assert renamed.read_bytes() == before
+
+
+class TestSnapshotSource:
+    """The source snapshot is bookkeeping: it must never stop an install."""
+
+    @pytest.mark.parametrize("error", [OSError("boom"), ValueError("embedded null")])
+    def test_a_failed_path_resolution_gives_nothing_instead_of_raising(
+        self, tmp_path, monkeypatch, error
+    ):
+        from xpcsviewer.simplemask import simplemask_kernel
+
+        source = tmp_path / "scan.h5"
+        source.write_bytes(b"x")
+
+        def fail(_path):
+            raise error
+
+        monkeypatch.setattr(simplemask_kernel.os.path, "realpath", fail)
+
+        assert simplemask_kernel._snapshot_source(str(source)) == ((), ())
