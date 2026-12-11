@@ -5,7 +5,7 @@ Supports various mask types including file-based, threshold-based, parameter-bas
 and drawing-based masks.
 
 Ported from pySimpleMask with modifications:
-- Removed TIFF support for initial release (HDF5 only)
+- MaskFile reads HDF5 and TIFF through ``mask_io``
 - Removed skimage.io dependency
 - Uses backend abstraction for GPU acceleration when available.
 """
@@ -19,6 +19,12 @@ import numpy as np
 
 from xpcsviewer.backends import get_backend
 from xpcsviewer.backends._conversions import ensure_numpy
+from xpcsviewer.simplemask.mask_io import (
+    H5_EXTENSIONS,
+    pick_dataset,
+    read_hdf5_mask,
+    read_mask,
+)
 from xpcsviewer.simplemask.reader.io_utils import (
     file_ids,
     hdf5_inputs,
@@ -163,7 +169,7 @@ class MaskList(MaskBase):
 
 
 class MaskFile(MaskBase):
-    """Mask loaded from an HDF5 file."""
+    """Mask loaded from an HDF5 or TIFF file."""
 
     def __init__(
         self,
@@ -186,11 +192,12 @@ class MaskFile(MaskBase):
         key: str | None = None,
         **kwargs: Any,
     ) -> bool:
-        """Load mask from an HDF5 file.
+        """Load mask from an HDF5 or TIFF file.
 
         Args:
-            fname: Path to HDF5 file
-            key: Dataset key within the HDF5 file containing the mask
+            fname: Path to the mask file (.h5/.hdf5/.hdf or .tif/.tiff)
+            key: HDF5 dataset holding the mask; None takes the file's only
+                candidate. Ignored for TIFF.
 
         Returns:
             True only when a mask of the detector shape (or its transpose)
@@ -199,55 +206,39 @@ class MaskFile(MaskBase):
         self.zero_loc = None
         self.input_files, self.inputs_complete = (), True
         self.input_ids = ()
-        if fname is None or key is None or not os.path.isfile(fname):
+        if fname is None or not os.path.isfile(fname):
             logger.error(f"Mask file not found: {fname}")
             return False
 
-        _, ext = os.path.splitext(fname)
-        if ext.lower() not in [".hdf", ".h5", ".hdf5"]:
-            logger.error(f"MaskFile only supports HDF5 files. Found: {fname}")
-            return False
-
         try:
-            with h5py.File(fname, "r") as f:
-                # Recorded before the read: a mask that is then refused was still read.
-                self.input_files = with_real_paths([fname])
-                self.input_ids = file_ids(self.input_files)
-                files, self.inputs_complete = hdf5_inputs(f, key)
-                # Merged into the first snapshot: a later lookup (the file moved
-                # meanwhile) must not discard what was already identified.
-                self.input_files = tuple(
-                    dict.fromkeys(
-                        [*self.input_files, *with_real_paths([fname, *files])]
+            # Recorded before the read: a mask that is then refused was still read.
+            self.input_files = with_real_paths([fname])
+            self.input_ids = file_ids(self.input_files)
+            if os.path.splitext(fname)[1].lower() in H5_EXTENSIONS:
+                # One handle for both the inputs and the data, so a file renamed
+                # meanwhile is still read as the file that was identified.
+                with h5py.File(fname, "r") as f:
+                    key = pick_dataset(f, self.shape, key)
+                    files, self.inputs_complete = hdf5_inputs(f, key)
+                    # Merged into the first snapshot: a later lookup (the file
+                    # moved meanwhile) must not discard what was identified.
+                    self.input_files = tuple(
+                        dict.fromkeys(
+                            [*self.input_files, *with_real_paths([fname, *files])]
+                        )
                     )
-                )
-                self.input_ids = tuple(
-                    dict.fromkeys([*self.input_ids, *file_ids(self.input_files)])
-                )
-                mask = np.asarray(f[key][()])
+                    self.input_ids = tuple(
+                        dict.fromkeys([*self.input_ids, *file_ids(self.input_files)])
+                    )
+                    keep, _ = read_hdf5_mask(f, self.shape, key)
+            else:
+                keep, _ = read_mask(fname, self.shape)
         except Exception as exc:
-            logger.error(f"Cannot read HDF file: {fname}, key: {key}: {exc!r}")
-            return False
-
-        # Handle transposed masks (swap only an exact transpose, so the error
-        # below reports the file's real shape)
-        if mask.shape != self.shape and mask.shape == tuple(self.shape)[::-1]:
-            mask = np.swapaxes(mask, 0, 1)
-
-        if mask.shape != self.shape:
-            logger.error(
-                f"Mask shape {mask.shape} doesn't match detector shape {self.shape}"
-            )
-            return False
-
-        # bool/int/uint/float only: bytes, strings and objects cannot be
-        # compared with 0, and complex values have no ordering.
-        if mask.dtype.kind not in "biuf":
-            logger.error(f"Unsupported mask dtype {mask.dtype} in {fname}:{key}")
+            logger.error(f"Cannot read mask file: {fname}, key: {key}: {exc!r}")
             return False
 
         # Masked pixels have value <= 0
-        self.zero_loc = np.array(np.nonzero(mask <= 0))
+        self.zero_loc = np.array(np.nonzero(~keep))
         return True
 
 
