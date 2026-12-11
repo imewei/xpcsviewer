@@ -100,3 +100,15 @@ def kernel4_with_partition(kernel4):
     kernel4.compute_partition(dq_num=2, sq_num=2, dp_num=1, sp_num=1)
     assert kernel4.new_partition is not None
     return kernel4
+
+
+@pytest.fixture
+def kernel4_with_blemish(kernel4, tmp_path):  # blemish layer masks pixel (0, 0)
+    keep = np.ones((4, 4), np.uint8)
+    keep[0, 0] = 0
+    with h5py.File(tmp_path / "b.h5", "w") as f:
+        f["qmap/mask"] = keep
+    assert kernel4.load_blemish(
+        str(tmp_path / "b.h5"), "/qmap/mask", source="b.h5:/qmap/mask"
+    )
+    return kernel4

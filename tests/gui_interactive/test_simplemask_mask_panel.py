@@ -6,6 +6,7 @@ import tifffile
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from xpcsviewer.simplemask import SimpleMaskWindow
+from xpcsviewer.simplemask.area_mask import EmptyMaskError
 from xpcsviewer.utils.atomic_publish import file_identity
 
 GEOMETRY = {
@@ -203,3 +204,45 @@ def test_tiff_suffix_writes_lzw_tiff(mask_window, monkeypatch, tmp_path, name):
     with tifffile.TiffFile(tmp_path / name) as t:
         assert t.pages[0].compression == tifffile.COMPRESSION.LZW
         assert t.asarray().dtype == np.uint8 and t.asarray().all()
+
+
+def test_draw_covering_everything_keeps_rois(mask_window, monkeypatch):
+    w = mask_window
+    w.kernel.add_drawing("Rectangle", "exclusive")
+    monkeypatch.setattr(
+        w.kernel, "drawable_masks", lambda: [("exclusive", np.ones((4, 4), bool))]
+    )
+    ptr, rev = w.kernel.mask_kernel.mask_ptr, w.kernel.mask_kernel.revision
+    w.action_apply.trigger()
+    assert any(key.startswith("roi_") for key in w.kernel.hdl.roi_items)
+    assert "every pixel" in w.status_bar.currentMessage()
+    assert w.kernel.mask.all()
+    assert (w.kernel.mask_kernel.mask_ptr, w.kernel.mask_kernel.revision) == (ptr, rev)
+    assert w.kernel.new_partition is not None and not w.has_unsaved_changes()
+
+
+def test_successful_draw_apply_clears_rois_after_commit(mask_window):
+    w = mask_window
+    w.kernel.add_drawing("Rectangle", "exclusive")
+    w.action_apply.trigger()
+    assert not any(key.startswith("roi_") for key in w.kernel.hdl.roi_items)
+    assert w.has_unsaved_changes()
+
+
+def test_apply_guarded_treats_only_false_as_failure(mask_window):
+    w = mask_window
+    w.status_bar.clearMessage()
+    assert w._apply_guarded("x", lambda: None) is True
+    assert w._apply_guarded("x", lambda: 0) is True
+    assert w._apply_guarded("x", lambda: False) is False
+    assert w.status_bar.currentMessage() == ""
+
+
+def test_apply_guarded_reports_an_empty_mask(mask_window):
+    def refuse():
+        raise EmptyMaskError("nothing left")
+
+    assert mask_window._apply_guarded("Threshold", refuse) is False
+    assert mask_window.status_bar.currentMessage() == (
+        "Threshold: this edit would exclude every pixel; nothing applied"
+    )

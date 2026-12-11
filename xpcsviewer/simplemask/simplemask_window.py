@@ -6,6 +6,7 @@ with XPCS Viewer.
 
 import logging
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -41,6 +42,7 @@ from xpcsviewer.gui.qt_compat import (
     Signal,
     Slot,
 )
+from xpcsviewer.simplemask.area_mask import EmptyMaskError
 from xpcsviewer.simplemask.drawing_tools import (
     DRAWING_TOOLS,
     ERASER_TOOL,
@@ -345,33 +347,53 @@ class SimpleMaskWindow(QMainWindow):
         elif selected_tool in self.tool_actions:
             self.tool_actions[selected_tool].setChecked(True)
 
-    def _on_apply_drawing(self) -> None:
-        """Apply all pending drawings to the mask."""
+    def _apply_guarded(self, what: str, apply: Callable[[], object]) -> bool:
+        """Run ``apply``; False if it was refused or reported failure.
+
+        An ``EmptyMaskError`` (the edit would exclude every pixel) shows a
+        status message. A result of exactly ``False`` fails silently: the loaders
+        return it and the caller reports its own failure.
+        """
+        try:
+            result = apply()
+        except EmptyMaskError:
+            self.status_bar.showMessage(
+                f"{what}: this edit would exclude every pixel; nothing applied"
+            )
+            return False
+        return result is not False
+
+    def _on_apply_drawing(self) -> bool:
+        """Apply all pending drawings to the mask.
+
+        Returns:
+            True only when the drawings were committed.
+        """
         if self._raw_file_worker is not None:
-            return
+            return False
         if self.kernel is None or not self.kernel.is_ready():
             self.status_bar.showMessage("No data loaded")
-            return
+            return False
 
         # An empty Apply must not replace (and so wipe) the previous draw layer.
         drawn = self.kernel.drawable_masks()
         if not drawn:
             self.status_bar.showMessage("No drawings to apply")
-            return
+            return False
 
-        # Apply drawings from ROIs
-        mask_from_drawing = self.kernel.apply_drawing(drawn)
-
-        # Update mask via mask assembly
-        if self.kernel.mask_kernel is not None:
-            self.kernel.mask_kernel.evaluate("mask_draw", arr=~mask_from_drawing)
-            self.kernel.mask_apply("mask_draw")
+        # The ROIs stay until the commit succeeds.
+        if not self._apply_guarded(
+            "Drawings", lambda: self.kernel.commit_drawing(drawn)
+        ):
+            return False
+        self.kernel.clear_drawings()
 
         self.mark_unsaved()
         self._ensure_mask_overlay_visible()
         self._refresh_mask_display()
         self.status_bar.showMessage("Applied drawings to mask")
         logger.info("Applied drawings to mask")
+        return True
 
     def _on_mask_action(self, action: Literal["undo", "redo", "reset"]) -> None:
         """Handle undo/redo/reset mask action.

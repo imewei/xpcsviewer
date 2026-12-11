@@ -24,7 +24,7 @@ from skimage.draw import polygon2mask
 from xpcsviewer.backends._conversions import ensure_numpy
 from xpcsviewer.fileIO.qmap_utils import Q_UNIT_DISPLAY
 from xpcsviewer.simplemask import mask_io
-from xpcsviewer.simplemask.area_mask import MaskAssemble
+from xpcsviewer.simplemask.area_mask import EmptyMaskError, MaskAssemble
 from xpcsviewer.simplemask.calibration import compute_center_from_ring
 from xpcsviewer.simplemask.partition_file import (
     PartitionFile,
@@ -187,6 +187,8 @@ class SimpleMaskKernel:
         self.seed_mask: np.ndarray | None = None
         self.mask_kernel: MaskAssemble | None = None
         self.new_partition: dict | None = None
+        # MaskAssemble.revision the installed partition was computed at.
+        self._partition_revision: int | None = None
         self._partition_options: dict[str, Any] | None = None
         self._geometry_pending = False
         self.metadata: dict[str, Any] = {}
@@ -215,7 +217,15 @@ class SimpleMaskKernel:
     def invalidate_partition(self) -> None:
         """Discard the partition derived from the previous inputs."""
         self.new_partition = None
+        self._partition_revision = None
         self._partition_options = None
+
+    def _install_partition(self, partition: dict) -> None:
+        """Store ``partition`` as current, stamped with the applied-state revision."""
+        self.new_partition = partition
+        self._partition_revision = (
+            self.mask_kernel.revision if self.mask_kernel is not None else None
+        )
 
     def set_geometry_pending(self, pending: bool) -> None:
         """Prevent partition computation while geometry edits are unapplied."""
@@ -382,23 +392,57 @@ class SimpleMaskKernel:
         self.mask_kernel.redo_undo(action=action)
         self.mask_apply()
 
-    def mask_apply(self, target: str | None = None) -> np.ndarray:
+    def mask_apply(self, target: str | None = None, **apply_kwargs: Any) -> np.ndarray:
         """Apply a mask type and update current mask.
 
         Args:
             target: Mask type to apply, or None to get current mask
+            **apply_kwargs: ``blemish_source`` / ``group_labels``, passed to
+                ``MaskAssemble.apply``
 
         Returns:
             Current combined mask array
+
+        Raises:
+            EmptyMaskError: the apply would exclude every pixel; nothing changed.
         """
         if self.mask_kernel is None or self.mask is None:
             return self.mask if self.mask is not None else np.zeros((0, 0), dtype=bool)
 
-        mask = self.mask_kernel.apply(target)
-        if self.new_partition is not None and not np.array_equal(self.mask, mask):
+        self.mask_kernel.apply(target, **apply_kwargs)
+        # Any change of applied state (labels, blemish too) moves the revision.
+        if (
+            self.new_partition is not None
+            and self.mask_kernel.revision != self._partition_revision
+        ):
             self.invalidate_partition()
-        self.mask = mask
+        # A copy: the apply result is the stored history array.
+        self.mask = self.mask_kernel.get_mask()
         return self.mask
+
+    def preview_layer(self, target: str, **params: Any) -> np.ndarray:
+        """Evaluate ``target`` and return the combined mask applying it would give.
+
+        History, mask and partition are untouched. A file worker's read failure
+        is not reported here: use ``load_mask`` / ``load_blemish`` for files.
+        """
+        if self.mask_kernel is None:
+            msg = "no data loaded"
+            raise RuntimeError(msg)
+        self.mask_kernel.evaluate(target, **params)
+        return self.mask_kernel.combined_with(target)
+
+    def apply_layer(self, target: str, **apply_kwargs: Any) -> np.ndarray:
+        """Apply the last evaluated ``target`` worker; return a copy of the mask.
+
+        Raises:
+            EmptyMaskError: the apply would exclude every pixel; nothing changed.
+        """
+        return self.mask_apply(target, **apply_kwargs).copy()
+
+    def blemish_sources(self) -> tuple[str, ...]:
+        """Blemish files applied up to the current history state, in order."""
+        return self.mask_kernel.blemish_sources() if self.mask_kernel else ()
 
     def _claim_output(
         self,
@@ -534,13 +578,33 @@ class SimpleMaskKernel:
 
         Returns:
             True if a mask of the detector shape (or its transpose) was read
-            and applied; False leaves the current mask and history unchanged.
+            and applied; False leaves the current mask and history unchanged
+            (including a file that would exclude every pixel).
         """
+        return self._load_layer("mask_file", fname, key)
+
+    def load_blemish(self, fname: str, key: str | None, *, source: str) -> bool:
+        """Load a blemish layer from ``fname``/``key`` and apply it.
+
+        Args:
+            fname: Path to the file
+            key: Dataset key (None lets the reader choose)
+            source: ``"<file>:<dataset>"`` recorded with the applied layer
+
+        Returns:
+            True if the layer was read and applied; False changes nothing and
+            records no source.
+        """
+        return self._load_layer("mask_blemish", fname, key, blemish_source=source)
+
+    def _load_layer(
+        self, target: str, fname: str, key: str | None, **apply_kwargs: Any
+    ) -> bool:
         if self.mask_kernel is None:
             return False
 
         # MaskAssemble.evaluate returns a description, not a success flag.
-        worker = self.mask_kernel.workers["mask_file"]
+        worker = self.mask_kernel.workers[target]
         loaded = worker.evaluate(fname=fname, key=key)
         # Even a refused file was read, and nothing may replace it while its
         # content could have shaped the partition.
@@ -553,7 +617,10 @@ class SimpleMaskKernel:
         )
         if not loaded:
             return False
-        self.mask_apply("mask_file")
+        try:
+            self.mask_apply(target, **apply_kwargs)
+        except EmptyMaskError:
+            return False
         return True
 
     @staticmethod
@@ -831,6 +898,18 @@ class SimpleMaskKernel:
 
         if drawn is None:
             drawn = self.drawable_masks()
+        keep = self.drawing_layer(drawn)
+        self.hdl.remove_rois(filter_str="roi_")
+        return keep
+
+    def drawing_layer(self, drawn: list[tuple[str, np.ndarray]]) -> np.ndarray:
+        """Keep-mask of ``drawn`` composed with the current draw layer.
+
+        Exclusive shapes are OR-ed with the exclusions already in the current
+        ``mask_draw`` layer, erase shapes are subtracted from that union, and
+        inclusive shapes, if any, restrict the result to their union. The order
+        of ``drawn`` does not matter. Nothing is rasterised or removed here.
+        """
         # Same rule as rasterize.rasterize, on the already filled polygons.
         exclusive = np.zeros(self.shape, dtype=bool)
         inclusive = np.zeros(self.shape, dtype=bool)
@@ -851,9 +930,25 @@ class SimpleMaskKernel:
             exclusive |= ~previous
         exclusive &= ~erase
         keep_inclusive = inclusive if has_inclusive else np.ones(self.shape, bool)
-        keep = np.logical_and(~exclusive, keep_inclusive)
-        self.hdl.remove_rois(filter_str="roi_")
-        return keep
+        return np.logical_and(~exclusive, keep_inclusive)
+
+    def drawing_groups(self, drawn: list[tuple[str, np.ndarray]]) -> np.ndarray | None:
+        """Group labels committed with ``drawn`` (none until the group tools exist)."""
+        return None
+
+    def commit_drawing(self, drawn: list[tuple[str, np.ndarray]]) -> np.ndarray:
+        """Apply ``drawn`` as the draw layer in one history state; ROIs stay.
+
+        Raises:
+            EmptyMaskError: it would exclude every pixel; nothing changed.
+        """
+        self.preview_layer("mask_draw", arr=~self.drawing_layer(drawn))
+        return self.apply_layer("mask_draw", group_labels=self.drawing_groups(drawn))
+
+    def clear_drawings(self) -> None:
+        """Remove the pending drawing ROIs."""
+        if self.hdl is not None:
+            self.hdl.remove_rois(filter_str="roi_")
 
     def add_drawing(
         self,
@@ -1117,7 +1212,7 @@ class SimpleMaskKernel:
             "symmetry_fold": symmetry_fold,
         }
         self._partition_options = {k: _plain_option(v) for k, v in options.items()}
-        self.new_partition = partition
+        self._install_partition(partition)
         return partition
 
     def update_parameters(

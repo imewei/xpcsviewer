@@ -199,3 +199,170 @@ def test_revision_moves_on_undo_redo_reset_only_when_state_changes():
     assert r4 > r3
     ma.redo_undo("reset")
     assert ma.revision == r4
+
+
+# --- Task 4: kernel preview/apply, drawing commit, partition blemish ---
+
+PARTITION = dict(dq_num=2, sq_num=2, dp_num=1, sp_num=1)
+LOW4 = dict(low=4.0, high=1e9, low_enable=True, high_enable=False)  # excludes 1, 2, 3
+K1 = np.zeros((4, 4), np.int32)
+K1[0, 0] = 1
+K2 = np.zeros((4, 4), np.int32)
+K2[3, 3] = 1
+
+
+def _draw_one(kernel4, labels):  # excludes pixel (1, 1) with the given labels
+    arr = np.zeros((4, 4), bool)
+    arr[1, 1] = True
+    kernel4.preview_layer("mask_draw", arr=arr)
+    return kernel4.apply_layer("mask_draw", group_labels=labels)
+
+
+def _px(r, c):  # one pixel of the 4x4 fixture
+    m = np.zeros((4, 4), bool)
+    m[r, c] = True
+    return m
+
+
+def test_preview_does_not_change_mask_or_partition(kernel4_with_partition):
+    k = kernel4_with_partition
+    before, rev, ptr = k.mask.copy(), k.mask_kernel.revision, k.mask_kernel.mask_ptr
+    preview = k.preview_layer("mask_threshold", **LOW4)
+    assert preview.sum() == 13 and not preview.all()
+    assert np.array_equal(k.mask, before) and k.mask_kernel.revision == rev
+    assert k.mask_kernel.mask_ptr == ptr and k.new_partition is not None
+
+
+def test_apply_layer_invalidates_partition(kernel4_with_partition):
+    k = kernel4_with_partition
+    k.preview_layer("mask_threshold", **LOW4)
+    assert k.apply_layer("mask_threshold").sum() == 13
+    assert k.new_partition is None
+
+
+def test_apply_layer_result_is_not_the_history_array(kernel4):
+    kernel4.preview_layer("mask_threshold", **LOW4)
+    returned = kernel4.apply_layer("mask_threshold")
+    returned[:] = True
+    kernel4.mask[:] = True
+    assert kernel4.mask_kernel.get_mask().sum() == 13
+    assert kernel4.mask_kernel.mask_record[kernel4.mask_kernel.mask_ptr].sum() == 13
+
+
+def test_label_change_under_identical_mask_invalidates_partition(kernel4):
+    _draw_one(kernel4, K1)
+    kernel4.compute_partition(**PARTITION)
+    assert kernel4.new_partition is not None
+    _draw_one(kernel4, K2)
+    assert kernel4.new_partition is None
+
+
+def test_blemish_change_under_identical_mask_invalidates_partition(
+    kernel4_with_blemish, tmp_path
+):
+    k = kernel4_with_blemish
+    k.compute_partition(**PARTITION)
+    assert k.new_partition is not None
+    assert k.load_blemish(
+        str(tmp_path / "b.h5"), "/qmap/mask", source="again.h5:/qmap/mask"
+    )  # same pixel, new source
+    assert k.new_partition is None
+    assert k.blemish_sources() == ("b.h5:/qmap/mask", "again.h5:/qmap/mask")
+
+
+def test_undo_after_compute_invalidates_partition(kernel4_with_partition):
+    k = kernel4_with_partition
+    k.preview_layer("mask_threshold", **LOW4)
+    k.apply_layer("mask_threshold")
+    k.compute_partition(**PARTITION)
+    assert k.new_partition is not None
+    k.mask_action("undo")
+    assert k.new_partition is None
+
+
+def test_installed_partition_survives_a_noop_apply_but_not_a_real_one(kernel4):
+    part = kernel4.compute_partition(**PARTITION)
+    kernel4.invalidate_partition()
+    assert kernel4.new_partition is None and kernel4._partition_revision is None
+    kernel4._install_partition(part)  # the path 06's restore_partition takes
+    assert kernel4._partition_revision == kernel4.mask_kernel.revision
+    kernel4.mask_apply()
+    kernel4.mask_action("undo")  # nothing to undo: the revision does not move
+    assert kernel4.new_partition is part
+    _draw_one(kernel4, K1)
+    assert kernel4.new_partition is None
+
+
+def test_partition_blemish_is_applied_blemish(kernel4_with_blemish):
+    blemish = kernel4_with_blemish.compute_partition(**PARTITION)["blemish"]
+    assert not blemish[0, 0] and blemish.sum() == 15
+
+
+def test_unapplied_blemish_is_all_valid_in_partition(kernel4, tmp_path):
+    with h5py.File(tmp_path / "b.h5", "w") as f:
+        f["mask"] = np.eye(4, dtype=np.uint8)  # would mask the 12 off-diagonal pixels
+    kernel4.preview_layer("mask_blemish", fname=str(tmp_path / "b.h5"), key="mask")
+    assert kernel4.compute_partition(**PARTITION)["blemish"].all()  # never applied
+
+
+def test_bad_blemish_file_changes_nothing(kernel4, tmp_path):
+    (tmp_path / "bad.h5").write_bytes(b"not an hdf5 file")
+    ptr, rev = kernel4.mask_kernel.mask_ptr, kernel4.mask_kernel.revision
+    bad = str(tmp_path / "bad.h5")
+    assert kernel4.load_blemish(bad, "/qmap/mask", source="bad.h5:/qmap/mask") is False
+    assert kernel4.blemish_sources() == ()
+    assert (kernel4.mask_kernel.mask_ptr, kernel4.mask_kernel.revision) == (ptr, rev)
+
+
+def test_load_mask_all_zero_returns_false_and_changes_nothing(kernel4, tmp_path):
+    with h5py.File(tmp_path / "z.h5", "w") as f:
+        f["mask"] = np.zeros((4, 4), np.uint8)
+    ptr, rev = kernel4.mask_kernel.mask_ptr, kernel4.mask_kernel.revision
+    before = kernel4.mask.copy()
+    assert kernel4.load_mask(str(tmp_path / "z.h5")) is False
+    assert (kernel4.mask_kernel.mask_ptr, kernel4.mask_kernel.revision) == (ptr, rev)
+    assert np.array_equal(kernel4.mask, before)
+
+
+def test_commit_drawing_refusal_leaves_no_trace(kernel4_with_partition):
+    k = kernel4_with_partition
+    ptr, rev = k.mask_kernel.mask_ptr, k.mask_kernel.revision
+    with pytest.raises(EmptyMaskError):
+        k.commit_drawing([("exclusive", np.ones((4, 4), bool))])
+    assert (k.mask_kernel.mask_ptr, k.mask_kernel.revision) == (ptr, rev)
+    assert k.mask.all() and k.new_partition is not None
+
+
+def test_drawing_layer_order_within_one_call_does_not_matter(kernel4):
+    forward = kernel4.drawing_layer(
+        [("exclusive", _px(0, 0)), ("exclusive", _px(1, 1)), ("erase", _px(0, 0))]
+    )
+    reverse = kernel4.drawing_layer(
+        [("erase", _px(0, 0)), ("exclusive", _px(1, 1)), ("exclusive", _px(0, 0))]
+    )
+    assert np.array_equal(forward, reverse)
+    assert forward[0, 0] and not forward[1, 1] and forward.sum() == 15
+
+
+def test_drawing_layer_erase_lifts_the_previous_draw_layer(kernel4):
+    kernel4.commit_drawing([("exclusive", _px(0, 0))])
+    layer = kernel4.drawing_layer([("erase", _px(0, 0)), ("exclusive", _px(1, 1))])
+    assert layer[0, 0] and not layer[1, 1] and layer.sum() == 15
+
+
+def test_drawing_layer_inclusive_keeps_its_region_and_exclusive_still_cuts(kernel4):
+    region = np.zeros((4, 4), bool)
+    region[:2, :2] = True
+    layer = kernel4.drawing_layer([("inclusive", region), ("exclusive", _px(0, 0))])
+    expected = region.copy()
+    expected[0, 0] = False
+    assert np.array_equal(layer, expected)
+    assert kernel4.drawing_layer([]).all()  # nothing drawn: nothing excluded
+
+
+def test_commit_drawing_is_one_history_state(kernel4):
+    ptr, rev = kernel4.mask_kernel.mask_ptr, kernel4.mask_kernel.revision
+    kernel4.commit_drawing([("exclusive", _px(1, 1))])
+    assert kernel4.mask_kernel.mask_ptr == ptr + 1
+    assert kernel4.mask_kernel.revision == rev + 1
+    assert not kernel4.mask[1, 1]
