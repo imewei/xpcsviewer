@@ -1418,6 +1418,27 @@ def test_loaded_mask_file_is_protected_by_save_partition(
     assert starts == [str(Path.home() / "qmap.h5")]
 
 
+def test_the_dialog_does_not_start_on_a_loaded_mask_even_by_default_name(
+    partition_window, tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    mask = home / "qmap.h5"  # the default save name is also a loaded mask
+    with h5py.File(mask, "w") as f:
+        f["mask"] = np.ones((4, 4), np.uint8)
+    _load_mask_file(partition_window, monkeypatch, mask)
+    starts = []
+
+    def cancel(*a, **k):
+        starts.append(a[2])
+        return ("", "")
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", cancel)
+    partition_window.btn_save_partition.click()
+    assert starts == [str(home)]
+
+
 def test_a_linked_mask_target_is_protected_by_save_partition(
     partition_window, tmp_path, monkeypatch
 ):

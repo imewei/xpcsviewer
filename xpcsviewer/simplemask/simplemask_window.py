@@ -490,13 +490,17 @@ class SimpleMaskWindow(QMainWindow):
             *self._protected_paths(),
             *(self.kernel.mask_inputs if self.kernel else ()),
         ]
-        start = str(Path.home() / default_name)
-        if self._last_save_path:
-            try:  # never start the dialog on a file this save would refuse
-                self._export_guard(inputs, masks=True).claim(self._last_save_path)
-                start = self._last_save_path
+        start = str(Path.home())
+        # never start the dialog on a file this save would refuse
+        for candidate in (self._last_save_path, str(Path.home() / default_name)):
+            if not candidate:
+                continue
+            try:
+                self._export_guard(inputs, masks=True).claim(candidate)
             except (OSError, ExportCollisionError):
-                pass
+                continue
+            start = candidate
+            break
         file_path, _ = QFileDialog.getSaveFileName(
             self,
             title,
