@@ -421,74 +421,55 @@ class SimpleMaskWindow(QMainWindow):
             self.status_bar.showMessage("No mask to save")
             return
 
-        # Suggest default filename
-        default_name = "mask.h5"
-        default_path = self._last_save_path or str(Path.home() / default_name)
-
-        file_path, _ = QFileDialog.getSaveFileName(
-            self,
+        choice = self._choose_destination(
             "Save Mask",
-            default_path,
-            "HDF5 Files (*.h5 *.hdf5);;All Files (*)",
+            "mask.h5",
+            suffixes=(".h5", ".hdf5", ".tif", ".tiff"),
+            file_filter="Mask files (*.h5 *.hdf5 *.tif *.tiff);;All Files (*)",
+            what="mask",
         )
-
-        if not file_path:
+        if choice is None:
             return
-
-        # Resolve the final name first: the checks below are about this file,
-        # not about the name the dialog confirmed.
-        confirmed = file_path
-        if not file_path.endswith((".h5", ".hdf5")):
-            file_path += ".h5"
-
-        inputs = self._protected_paths()
+        path, identity = choice
+        fmt = "tiff" if path.lower().endswith((".tif", ".tiff")) else "hdf5"
         try:
-            self._export_guard(inputs).claim(file_path, "mask")
-        except ExportCollisionError as exc:
-            self._report_failed_save("mask", file_path, exc)
-            return
-
-        if Path(file_path).exists() and self._refuse_replacing_with_unlisted_inputs(
-            "mask", file_path
-        ):
-            return
-
-        if file_path != confirmed and Path(file_path).exists():
-            # The file dialog only asked about the name without the extension.
-            reply = QMessageBox.question(
-                self,
-                "Overwrite File",
-                f"{Path(file_path).name} already exists.\n\nReplace it?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
+            self.kernel.save_mask(
+                path,
+                input_paths=self._protected_paths(),
+                fmt=fmt,
+                replace=identity is not None,
+                confirmed_identity=identity,
             )
-            if reply != QMessageBox.StandardButton.Yes:
-                self.status_bar.showMessage("Mask not saved")
-                return
-
-        try:
-            self.kernel.save_mask(file_path, input_paths=inputs)
         except (OSError, ExportCollisionError) as exc:
-            self._report_failed_save("mask", file_path, exc)
+            self._report_failed_save("mask", path, exc)
             return
 
-        self._last_save_path = file_path
+        self._last_save_path = path
         self.mark_saved()
-        self.status_bar.showMessage(f"Mask saved to {Path(file_path).name}")
-        logger.info(f"Saved mask to {file_path}")
+        self.status_bar.showMessage(f"Mask saved to {Path(path).name}")
+        logger.info(f"Saved mask to {path}")
 
     def _choose_destination(
-        self, title: str, default_name: str
+        self,
+        title: str,
+        default_name: str,
+        *,
+        suffixes: tuple[str, ...] = (".h5", ".hdf5"),
+        file_filter: str = "HDF5 Files (*.h5 *.hdf5);;All Files (*)",
+        what: str = "partition",
     ) -> tuple[str, FileIdentity | None] | None:
         """Ask for an output file; ``None`` when cancelled, refused or declined.
 
         Returns the final path and the identity of the existing file the user
-        agreed to replace (``None`` for a new name).
+        agreed to replace (``None`` for a new name). A name that ends in none of
+        ``suffixes`` gets ``suffixes[0]``; ``what`` names the output in a refusal.
         """
         # A partition is built from the loaded masks too: none may be replaced.
+        # A saved mask may replace the mask file it was loaded from (as before).
+        from_masks = what == "partition"
         inputs = [
             *self._protected_paths(),
-            *(self.kernel.mask_inputs if self.kernel else ()),
+            *(self.kernel.mask_inputs if self.kernel and from_masks else ()),
         ]
         start = str(Path.home())
         # never start the dialog on a file this save would refuse
@@ -496,7 +477,7 @@ class SimpleMaskWindow(QMainWindow):
             if not candidate:
                 continue
             try:
-                self._export_guard(inputs, masks=True).claim(candidate)
+                self._export_guard(inputs, masks=from_masks).claim(candidate)
             except (OSError, ExportCollisionError):
                 continue
             start = candidate
@@ -505,25 +486,23 @@ class SimpleMaskWindow(QMainWindow):
             self,
             title,
             start,
-            "HDF5 Files (*.h5 *.hdf5);;All Files (*)",
+            file_filter,
             options=QFileDialog.Option.DontConfirmOverwrite,
         )
         if not file_path:
             return None
-        if not file_path.endswith((".h5", ".hdf5")):
-            file_path += ".h5"
+        if not file_path.lower().endswith(suffixes):
+            file_path += suffixes[0]
 
         try:
-            self._export_guard(inputs, masks=True).claim(file_path)
+            self._export_guard(inputs, masks=from_masks).claim(file_path)
             identity = file_identity(file_path)
         except (OSError, ExportCollisionError) as exc:
-            self._report_failed_save(
-                title.removeprefix("Save ").lower(), file_path, exc
-            )
+            self._report_failed_save(what, file_path, exc)
             return None
 
         if identity is not None and self._refuse_replacing_with_unlisted_inputs(
-            title.removeprefix("Save ").lower(), file_path
+            what, file_path
         ):
             return None
         if identity is not None:

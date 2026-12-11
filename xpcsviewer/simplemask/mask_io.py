@@ -8,6 +8,7 @@ Polarity: a pixel value ``> 0`` is valid (kept), ``<= 0`` is masked.
 """
 
 import os
+from typing import Literal
 
 import h5py
 import numpy as np
@@ -149,3 +150,26 @@ def _to_keep(
         raise MaskFileError(f"Mask in {source} has non-finite values")
     keep = data > 0
     return (keep.T if transposed else keep), transposed
+
+
+def write_mask(path: str, keep: np.ndarray, fmt: Literal["hdf5", "tiff"]) -> None:
+    """Write ``keep`` (True = valid) as an HDF5 ``/mask`` or an LZW TIFF, 1 = valid.
+
+    Writes only to ``path``, which is the temporary file ``publish_file`` hands
+    over; the caller has claimed the destination.
+    """
+    data = np.asarray(keep).astype(np.uint8)
+    if fmt == "hdf5":
+        from xpcsviewer import __version__
+
+        with h5py.File(path, "w") as hf:
+            hf.create_dataset("mask", data=data, compression="lzf")
+            hf.attrs["shape"] = data.shape
+            hf.attrs["version"] = __version__
+    elif fmt == "tiff":
+        # An open handle: tifffile would otherwise judge the format by the
+        # temporary name's extension.
+        with open(path, "wb") as handle:
+            tifffile.imwrite(handle, data, compression="lzw")
+    else:
+        raise ValueError(f"Unknown mask format {fmt!r}; use 'hdf5' or 'tiff'")

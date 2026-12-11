@@ -6,20 +6,16 @@ Q-map computation, partition generation, and ROI management.
 Adapted from pySimpleMask for integration with XPCS Viewer.
 """
 
-import contextlib
 import errno
 import json
 import logging
 import ntpath
 import numbers
 import os
-import stat
 from collections.abc import Iterable, Mapping
 from decimal import Decimal
 from typing import Any, Literal
-from uuid import uuid4
 
-import h5py
 import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore
@@ -27,6 +23,7 @@ from skimage.draw import polygon2mask
 
 from xpcsviewer.backends._conversions import ensure_numpy
 from xpcsviewer.fileIO.qmap_utils import Q_UNIT_DISPLAY
+from xpcsviewer.simplemask import mask_io
 from xpcsviewer.simplemask.area_mask import MaskAssemble
 from xpcsviewer.simplemask.calibration import compute_center_from_ring
 from xpcsviewer.simplemask.partition_file import (
@@ -50,15 +47,12 @@ from xpcsviewer.simplemask.utils import (
     optimize_integer_array,
     validate_partition_maps,
 )
-from xpcsviewer.utils.atomic_publish import FileIdentity
-from xpcsviewer.utils.export_guard import ExportGuard
+from xpcsviewer.utils.atomic_publish import FileIdentity, file_identity, publish_file
+from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
 
 pg.setConfigOptions(imageAxisOrder="row-major")
 
 logger = logging.getLogger(__name__)
-
-# Version for partition file metadata
-__version__ = "1.0.0"
 
 GEOMETRY_KEYS: tuple[str, ...] = ("bcx", "bcy", "det_dist", "pix_dim", "energy")
 GeometrySource = Literal["file", "assumed", "user", "fit"]
@@ -422,9 +416,13 @@ class SimpleMaskKernel:
             ExportCollisionError: ``path`` resolves to one of those files.
         """
         return ExportGuard(
-            [*input_paths, *self.source_inputs()],
+            self._protected_inputs(input_paths),
             self.source_identities() if identities is None else identities,
         ).claim(path, what)
+
+    def _protected_inputs(self, input_paths: Iterable[str]) -> list[str]:
+        """``input_paths`` plus the loaded source file: what no export may replace."""
+        return [*input_paths, *self.source_inputs()]
 
     def source_identities(self) -> tuple[tuple[int, int], ...]:
         """Device and inode of the source file as installed (empty if unknown)."""
@@ -443,20 +441,34 @@ class SimpleMaskKernel:
         spelled = [text] if text else []
         return list(dict.fromkeys([*with_real_paths(spelled), *self._source_real]))
 
-    def save_mask(self, save_name: str, input_paths: Iterable[str] = ()) -> None:
-        """Save mask to HDF5 file.
+    def save_mask(
+        self,
+        save_name: str,
+        input_paths: Iterable[str] = (),
+        fmt: Literal["hdf5", "tiff"] = "hdf5",
+        *,
+        replace: bool = True,
+        confirmed_identity: FileIdentity | None = None,
+    ) -> None:
+        """Save the mask (True = valid) as HDF5 or TIFF, atomically.
 
         Args:
-            save_name: Output file path (.h5/.hdf5)
+            save_name: Output file path
             input_paths: Files that must never be overwritten (see `_claim_output`)
+            fmt: ``"hdf5"`` (``/mask``, uint8) or ``"tiff"`` (uint8, 1 = valid)
+            replace: Replace an existing file (default: every caller overwrites)
+            confirmed_identity: Identity of the file the user confirmed replacing;
+                a file that was deleted, changed or re-linked since is not written
 
-        The mask is written to a temporary file beside the target and renamed
-        over it, so a failed save leaves the previous file as it was. A link is
-        followed and the file's permission bits are kept. In a directory the user
-        cannot write, the file is written in place instead.
+        The mask is staged beside the target and published by ``publish_file``,
+        so a failed save leaves the previous file as it was. A link is followed
+        and the file's permission bits are kept. In a directory the user cannot
+        write, an existing file is written in place instead.
 
         Raises:
             ExportCollisionError: ``save_name`` is one of the input files.
+            FileExistsError: the file exists and ``replace`` is False, or it
+                changed after ``confirmed_identity`` was taken.
             OSError: the file cannot be written, or is read-only
                 (``PermissionError``).
         """
@@ -464,37 +476,54 @@ class SimpleMaskKernel:
             logger.warning("No mask to save")
             return
 
+        input_paths = tuple(input_paths)  # a generator is used up by its first reader
         save_name = self._claim_output(save_name, "mask", input_paths)
-        mask = self.mask.astype(np.uint8)
+        keep = self.mask
+        inputs = self._protected_inputs(input_paths)
 
-        # Written beside the target and renamed over it, so a failed save keeps
-        # the previous file. A link is followed, as an in-place write would.
+        # Only for the identity and permission checks and the in-place fallback:
+        # publish_file gets the name itself, so it can see a link re-pointed
+        # while the mask was written.
         target = os.path.realpath(save_name)
         directory = os.path.dirname(target)
-        temporary = os.path.join(directory, f".mask-{uuid4().hex}.tmp")
-        # shortcut: a directory the user cannot write (shared data) keeps the old
-        # in-place write; upgrade if such a save must also survive a failure.
-        atomic = os.access(directory, os.W_OK | os.X_OK)
         try:
             exists = os.path.exists(target)
+            if confirmed_identity is not None:
+                if not replace or file_identity(target) != confirmed_identity:
+                    raise FileExistsError(
+                        errno.EEXIST,
+                        "file changed after you confirmed replacing it",
+                        target,
+                    )
+            elif exists and not replace:
+                raise FileExistsError(errno.EEXIST, "file exists", target)
             if exists and not os.access(target, os.W_OK):
                 raise PermissionError(errno.EACCES, "file is read-only", target)
-            with h5py.File(temporary if atomic else target, "w") as hf:
-                hf.create_dataset("mask", data=mask, compression="lzf")
-                hf.attrs["shape"] = self.shape
-                hf.attrs["version"] = __version__
-            if atomic:
-                if exists:
-                    os.chmod(temporary, stat.S_IMODE(os.stat(target).st_mode))
-                os.replace(temporary, target)
+            if not exists or os.access(directory, os.W_OK | os.X_OK):
+                publish_file(
+                    save_name,
+                    lambda path: mask_io.write_mask(path, keep, fmt),
+                    replace=replace,
+                    input_paths=inputs,
+                    confirmed_identity=confirmed_identity,
+                )
+            else:
+                # shortcut: a directory the user cannot write keeps the in-place
+                # write; upgrade if such a save must also survive a failure.
+                if os.path.realpath(save_name) != target:
+                    raise FileExistsError(
+                        errno.EEXIST,
+                        "file changed after you confirmed replacing it",
+                        save_name,
+                    )
+                mask_io.write_mask(target, keep, fmt)
+        except ExportCollisionError:
+            raise  # a ValueError, but not a failed write
         except (OSError, RuntimeError, ValueError, TypeError) as e:
             logger.error(f"Failed to save mask to {save_name}: {e}")
             if not isinstance(e, OSError):  # how h5py reports some write errors
                 raise OSError(str(e)) from e
             raise
-        finally:
-            with contextlib.suppress(OSError):  # gone already after a rename
-                os.unlink(temporary)
 
     def load_mask(self, fname: str, key: str = "mask") -> bool:
         """Load mask from HDF5 file.

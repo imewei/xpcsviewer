@@ -77,3 +77,26 @@ def symlink_or_skip(link, target):
         os.symlink(target, link, target_is_directory=os.path.isdir(target))
     except (OSError, NotImplementedError):
         pytest.skip("symlinks are not available here")
+
+
+GEOMETRY = {
+    "bcx": 1.501,
+    "bcy": 1.5,
+    "det_dist": 5000.0,
+    "pix_dim": 0.075,
+    "energy": 10.0,
+}
+
+
+@pytest.fixture
+def kernel4():  # 4x4 image 1..16, so a threshold at 4 excludes three pixels
+    k = SimpleMaskKernel()
+    k.read_data(np.arange(1.0, 17.0).reshape(4, 4), dict(GEOMETRY))
+    return k
+
+
+@pytest.fixture
+def kernel4_with_partition(kernel4):
+    kernel4.compute_partition(dq_num=2, sq_num=2, dp_num=1, sp_num=1)
+    assert kernel4.new_partition is not None
+    return kernel4

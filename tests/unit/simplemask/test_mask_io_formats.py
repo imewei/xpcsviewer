@@ -1,14 +1,26 @@
+import os
+
 import h5py
 import numpy as np
 import PIL.Image
 import pytest
 import tifffile
 
+from xpcsviewer.simplemask import mask_io, simplemask_kernel
 from xpcsviewer.simplemask.mask_io import MaskFileError, list_mask_datasets, read_mask
+from xpcsviewer.utils.atomic_publish import file_identity
+from xpcsviewer.utils.export_guard import ExportCollisionError
 
 SHAPE = (2, 3)
 VALUES = np.array([[0, 1, 2], [3, 0, 1]], np.uint8)
 KEEP = [[False, True, True], [True, False, True]]
+
+# write_mask is imported inside the two tests that call it: it did not exist before
+# the writer was added, and a top-level import would stop the reader tests collecting.
+POSIX_ONLY = pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permission checks"
+)
+SYMLINKS = pytest.mark.skipif(os.name == "nt", reason="needs symbolic links")
 
 
 def _h5(path, **datasets):  # keys use "__" for "/": qmap__mask -> /qmap/mask
@@ -107,3 +119,294 @@ def test_corrupt_lzw_tiff_is_a_mask_file_error_naming_the_file(tmp_path):
     p.write_bytes(bytes(raw))
     with pytest.raises(MaskFileError, match="corrupt_mask.tif"):
         read_mask(str(p), (side, side))
+
+
+def _bump_mtime(path):
+    st = os.stat(path)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+
+
+def test_failed_save_leaves_previous_file_intact(kernel4, tmp_path, monkeypatch):
+    dst = tmp_path / "m.h5"
+    dst.write_bytes(b"old")
+
+    def boom(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(mask_io, "write_mask", boom)
+    with pytest.raises(OSError, match="disk full"):
+        kernel4.save_mask(str(dst), replace=True)
+    assert dst.read_bytes() == b"old" and list(tmp_path.iterdir()) == [dst]
+
+
+def test_save_without_replace_does_not_clobber(kernel4, tmp_path):
+    dst = tmp_path / "m.h5"
+    dst.write_bytes(b"old")
+    with pytest.raises(FileExistsError):
+        kernel4.save_mask(str(dst), replace=False)
+    assert dst.read_bytes() == b"old" and list(tmp_path.iterdir()) == [dst]
+
+
+def test_default_save_still_overwrites(kernel4, tmp_path):  # PR #13 callers rely on it
+    dst = tmp_path / "m.h5"
+    kernel4.save_mask(str(dst))
+    kernel4.save_mask(str(dst))
+    with h5py.File(dst) as f:
+        assert f["mask"].shape == (4, 4)
+
+
+def test_tiff_export_is_uint8_one_is_valid_lzw(tmp_path):
+    from xpcsviewer.simplemask.mask_io import write_mask
+
+    write_mask(str(tmp_path / "m.tif"), np.array([[True, False]]), "tiff")
+    with tifffile.TiffFile(tmp_path / "m.tif") as t:
+        assert t.pages[0].compression == tifffile.COMPRESSION.LZW
+        arr = t.asarray()
+    assert arr.dtype == np.uint8 and arr.tolist() == [[1, 0]]
+
+
+def test_tiff_export_ignores_the_temporary_name(tmp_path):
+    from xpcsviewer.simplemask.mask_io import write_mask
+
+    keep = np.array([[True, False, True]])
+    write_mask(str(tmp_path / ".m.tif.0a1b.tmp"), keep, "tiff")
+    assert tifffile.imread(tmp_path / ".m.tif.0a1b.tmp").tolist() == [[1, 0, 1]]
+
+
+def test_saved_tiff_reads_back_through_read_mask(kernel4, tmp_path):
+    kernel4.save_mask(str(tmp_path / "m.tif"), fmt="tiff")
+    keep, transposed = read_mask(str(tmp_path / "m.tif"), (4, 4))
+    assert keep.all() and not transposed
+
+
+def test_hdf5_export_layout_unchanged(kernel4, tmp_path):
+    kernel4.save_mask(str(tmp_path / "m.h5"))
+    with h5py.File(tmp_path / "m.h5") as f:
+        assert f["mask"].dtype == np.uint8 and f["mask"].compression == "lzf"
+        assert tuple(f.attrs["shape"]) == (4, 4) and "version" in f.attrs
+
+
+def test_save_mask_refuses_input_path(kernel4, tmp_path):
+    raw = tmp_path / "raw.h5"
+    raw.write_bytes(b"raw")
+    with pytest.raises(ExportCollisionError):  # not converted to OSError
+        kernel4.save_mask(str(raw), input_paths=[str(raw)])
+    assert raw.read_bytes() == b"raw"
+
+
+def test_confirmed_file_is_replaced(kernel4, tmp_path):
+    dst = tmp_path / "m.h5"
+    dst.write_bytes(b"old")
+    kernel4.save_mask(str(dst), replace=True, confirmed_identity=file_identity(dst))
+    with h5py.File(dst) as f:
+        assert f["mask"].shape == (4, 4)
+
+
+def test_file_changed_after_confirmation_is_not_replaced(kernel4, tmp_path):
+    dst = tmp_path / "m.h5"
+    dst.write_bytes(b"old")
+    seen = file_identity(dst)
+    _bump_mtime(dst)
+    with pytest.raises(FileExistsError, match="changed after"):
+        kernel4.save_mask(str(dst), replace=True, confirmed_identity=seen)
+    assert dst.read_bytes() == b"old" and list(tmp_path.iterdir()) == [dst]
+
+
+def test_confirmed_identity_needs_replace(kernel4, tmp_path):
+    dst = tmp_path / "m.h5"
+    dst.write_bytes(b"old")
+    with pytest.raises(FileExistsError, match="changed after"):
+        kernel4.save_mask(
+            str(dst), replace=False, confirmed_identity=file_identity(dst)
+        )
+    assert dst.read_bytes() == b"old" and list(tmp_path.iterdir()) == [dst]
+
+
+def test_confirmed_file_deleted_is_not_recreated(kernel4, tmp_path):
+    dst = tmp_path / "m.h5"
+    dst.write_bytes(b"old")
+    seen = file_identity(dst)
+    dst.unlink()
+    with pytest.raises(FileExistsError, match="changed after"):
+        kernel4.save_mask(str(dst), replace=True, confirmed_identity=seen)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_confirmed_file_deleted_while_staging_is_not_recreated(
+    kernel4, tmp_path, monkeypatch
+):
+    dst = tmp_path / "m.h5"
+    dst.write_bytes(b"old")
+    seen = file_identity(dst)
+    real = mask_io.write_mask
+
+    def write_then_delete(path, keep, fmt):
+        real(path, keep, fmt)
+        dst.unlink()
+
+    monkeypatch.setattr(mask_io, "write_mask", write_then_delete)
+    with pytest.raises(FileExistsError, match="changed after"):
+        kernel4.save_mask(str(dst), replace=True, confirmed_identity=seen)
+    assert list(tmp_path.iterdir()) == []  # no recreated file, no temporary file
+
+
+@SYMLINKS
+def test_confirmed_link_retargeted_is_not_followed(kernel4, tmp_path):
+    first, second, link = (
+        tmp_path / "first.h5",
+        tmp_path / "second.h5",
+        tmp_path / "link.h5",
+    )
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    link.symlink_to(first)
+    seen = file_identity(link)  # follows the link: the identity of first.h5
+    link.unlink()
+    link.symlink_to(second)
+    with pytest.raises(FileExistsError, match="changed after"):
+        kernel4.save_mask(str(link), replace=True, confirmed_identity=seen)
+    assert (
+        first.read_bytes() == b"first"
+        and second.read_bytes() == b"second"
+        and link.is_symlink()
+    )
+
+
+@SYMLINKS
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_link_retargeted_while_staging_is_not_followed(
+    kernel4, tmp_path, monkeypatch, confirmed
+):
+    first, second, link = (
+        tmp_path / "first.h5",
+        tmp_path / "second.h5",
+        tmp_path / "link.h5",
+    )
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    link.symlink_to(first)
+    # None: only the publisher's link recheck can refuse
+    seen = file_identity(link) if confirmed else None
+    real = mask_io.write_mask
+
+    def write_then_retarget(path, keep, fmt):
+        real(path, keep, fmt)
+        link.unlink()
+        link.symlink_to(second)
+
+    monkeypatch.setattr(mask_io, "write_mask", write_then_retarget)
+    with pytest.raises(FileExistsError, match="changed after"):
+        kernel4.save_mask(str(link), replace=True, confirmed_identity=seen)
+    assert first.read_bytes() == b"first" and second.read_bytes() == b"second"
+    assert link.is_symlink() and link.resolve() == second.resolve()
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "first.h5",
+        "link.h5",
+        "second.h5",
+    ]  # no temporary file
+
+
+def test_name_seen_as_new_that_appears_while_staging_is_not_clobbered(
+    kernel4, tmp_path, monkeypatch
+):
+    dst = tmp_path / "m.h5"
+    real = mask_io.write_mask
+
+    def write_then_appear(path, keep, fmt):
+        real(path, keep, fmt)
+        dst.write_bytes(b"theirs")
+
+    monkeypatch.setattr(mask_io, "write_mask", write_then_appear)
+    with pytest.raises(FileExistsError):
+        kernel4.save_mask(str(dst), replace=False)
+    assert dst.read_bytes() == b"theirs" and list(tmp_path.iterdir()) == [dst]
+
+
+def test_generator_inputs_reach_the_claim_and_the_publisher(
+    kernel4, tmp_path, monkeypatch
+):
+    raw = tmp_path / "raw.h5"
+    raw.write_bytes(b"raw")
+    from xpcsviewer.utils.atomic_publish import publish_file as real
+
+    published = []
+
+    def spy(*args, **kwargs):
+        published.append(tuple(kwargs["input_paths"]))
+        return real(*args, **kwargs)
+
+    # raising=False: the kernel has no `publish_file` name before the rewrite
+    monkeypatch.setattr(simplemask_kernel, "publish_file", spy, raising=False)
+    kernel4.save_mask(str(tmp_path / "m.h5"), input_paths=(p for p in [str(raw)]))
+    assert published == [(str(raw),)]  # the generator was not used up by the claim
+    with pytest.raises(ExportCollisionError):
+        kernel4.save_mask(str(raw), input_paths=(p for p in [str(raw)]))
+    assert raw.read_bytes() == b"raw"
+
+
+def _read_only_folder(tmp_path, content=b"old"):
+    # the file stays writable, as in a shared data folder
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    dst = folder / "m.h5"
+    if content is not None:
+        dst.write_bytes(content)
+    folder.chmod(0o555)
+    return folder, dst
+
+
+@POSIX_ONLY
+def test_in_place_fallback_honours_replace(kernel4, tmp_path):
+    folder, dst = _read_only_folder(tmp_path)
+    try:
+        with pytest.raises(FileExistsError):
+            kernel4.save_mask(str(dst), replace=False)
+        assert dst.read_bytes() == b"old"
+    finally:
+        folder.chmod(0o755)
+
+
+@POSIX_ONLY
+def test_in_place_fallback_honours_confirmed_identity(kernel4, tmp_path):
+    folder, dst = _read_only_folder(tmp_path)
+    try:
+        seen = file_identity(dst)
+        _bump_mtime(dst)
+        with pytest.raises(FileExistsError, match="changed after"):
+            kernel4.save_mask(str(dst), replace=True, confirmed_identity=seen)
+        assert dst.read_bytes() == b"old"
+        kernel4.save_mask(
+            str(dst), replace=True, confirmed_identity=file_identity(dst)
+        )
+    finally:
+        folder.chmod(0o755)
+    with h5py.File(dst) as f:
+        assert f["mask"].shape == (4, 4)
+
+
+@POSIX_ONLY
+def test_in_place_fallback_does_not_recreate_a_deleted_file(kernel4, tmp_path):
+    folder, dst = _read_only_folder(tmp_path)
+    try:
+        seen = file_identity(dst)
+        folder.chmod(0o755)
+        dst.unlink()
+        folder.chmod(0o555)
+        with pytest.raises(FileExistsError, match="changed after"):
+            kernel4.save_mask(str(dst), replace=True, confirmed_identity=seen)
+        assert list(folder.iterdir()) == []
+    finally:
+        folder.chmod(0o755)
+
+
+@POSIX_ONLY
+def test_new_name_in_an_unwritable_directory_is_refused_and_creates_nothing(
+    kernel4, tmp_path
+):
+    folder, _ = _read_only_folder(tmp_path, content=None)
+    try:
+        with pytest.raises(OSError):
+            kernel4.save_mask(str(folder / "new.h5"), replace=False)
+        assert list(folder.iterdir()) == []
+    finally:
+        folder.chmod(0o755)
