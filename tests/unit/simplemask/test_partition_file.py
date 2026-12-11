@@ -8,7 +8,7 @@ import h5py
 import numpy as np
 import pytest
 
-from tests.unit.simplemask.conftest import symlink_or_skip
+from tests.unit.simplemask.conftest import FULL, symlink_or_skip
 from xpcsviewer.fileIO.g2_regroup import read_g2_regroup
 from xpcsviewer.simplemask.partition_file import (
     PartitionUnavailableError,
@@ -769,6 +769,42 @@ UNREADABLE_RECORDS = {  # name -> (record -> record the reader would refuse, tex
         lambda r: dataclasses.replace(r, scattering=np.ones(4, np.float32)),
         "scattering",
     ),
+    "scattering_wrong_shape": (
+        lambda r: dataclasses.replace(r, scattering=np.ones((0, 3), np.float32)),
+        "scattering.*shape",
+    ),
+    "scattering_transposed_shape": (
+        lambda r: dataclasses.replace(r, scattering=np.ones((4, 8), np.float32)),
+        "scattering.*shape",
+    ),
+    "scattering_complex": (
+        lambda r: dataclasses.replace(r, scattering=r.scattering.astype(complex)),
+        "scattering.*dtype",
+    ),
+    "scattering_bool": (
+        lambda r: dataclasses.replace(r, scattering=r.scattering > 0),
+        "scattering.*dtype",
+    ),
+    "scattering_text": (
+        lambda r: dataclasses.replace(r, scattering=r.scattering.astype(str)),
+        "scattering.*dtype",
+    ),
+    "map_names_scalar_string": (
+        lambda r: dataclasses.replace(r, map_names="qx"),
+        "map_names",
+    ),
+    "map_units_scalar_string": (
+        lambda r: dataclasses.replace(r, map_units="mm"),
+        "map_units",
+    ),
+    "map_names_three": (
+        lambda r: dataclasses.replace(r, map_names=("q", "phi", "x")),
+        "map_names",
+    ),
+    "map_units_nested": (
+        lambda r: dataclasses.replace(r, map_units=(("a", "b"), "c")),
+        "map_units",
+    ),
     "source_file_relative": (
         lambda r: dataclasses.replace(r, source_file="rel/input.h5"),
         "source_file",
@@ -1202,3 +1238,812 @@ def test_bin_centre_that_overflows_float64_is_refused_before_publishing(
     )
     write_partition_file(ordinary, out)
     assert read_partition_file(out).static_num_pts == record.static_num_pts
+
+
+def _replace_dataset(group, name, data):
+    del group[name]
+    group.create_dataset(name, data=data)
+
+
+def test_negative_label_in_a_hand_edited_group_is_refused(partitioned, tmp_path):
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        q = f["/qmap"]
+        mask = q["mask"][()]
+        mask[0, 0] = 0
+        _replace_dataset(q, "mask", mask)
+        for name in ("dynamic_roi_map", "static_roi_map"):
+            labels = q[name][()].astype(np.int16)
+            labels[0, 0] = -7  # excluded pixel: not caught by the 0/1 coincidence
+            _replace_dataset(q, name, labels)
+    with pytest.raises(PartitionValidationError, match="negative"):
+        read_partition_file(tmp_path / "p.h5")
+
+
+def test_timedelta_labels_are_refused_when_writing(partitioned, tmp_path):
+    rec = partitioned.build_partition_record()
+    labels = np.ones(rec.mask.shape, "m8[ns]")
+    with pytest.raises(PartitionValidationError, match="integer dtype"):
+        write_partition_file(
+            dataclasses.replace(rec, static_roi_map=labels), tmp_path / "t.h5"
+        )
+    assert not (tmp_path / "t.h5").exists()
+
+
+@pytest.mark.parametrize("dtype", [np.int16, np.int64, np.float32, np.float64])
+def test_signed_counts_and_invalid_pixel_markers_still_save(
+    partitioned, tmp_path, dtype
+):
+    record = partitioned.build_partition_record()
+    image = np.full(record.mask.shape, 5).astype(dtype)
+    image[0, 0] = -1  # the loader's invalid-pixel marker
+    write_partition_file(
+        dataclasses.replace(record, scattering=image), tmp_path / "p.h5"
+    )
+    back = read_partition_file(tmp_path / "p.h5")
+    assert back.scattering.dtype == np.float32 and back.scattering[0, 0] == -1
+
+
+def test_a_stored_scattering_of_another_shape_is_refused(partitioned, tmp_path):
+    path = write_versionless(partitioned, tmp_path, "m")
+    with h5py.File(path, "r+") as f:
+        f["/qmap"].create_dataset("scattering", data=np.ones((2, 2), np.float32))
+    with pytest.raises(PartitionValidationError, match="scattering.*shape"):
+        read_partition_file(path, length_unit="m")
+
+
+def test_a_list_of_two_names_is_a_valid_axis_container(partitioned, tmp_path):
+    record = partitioned.build_partition_record()
+    write_partition_file(
+        dataclasses.replace(record, map_names=list(record.map_names)),
+        tmp_path / "p.h5",
+    )
+    assert read_partition_file(tmp_path / "p.h5").map_names == record.map_names
+
+
+def _minimal_record(partitioned):
+    """The record a caller must give: no optional extras, only required provenance."""
+    record = partitioned.build_partition_record()
+    required = {k: record.attrs[k] for k in ("partition_options", "geometry_source")}
+    return dataclasses.replace(record, attrs=required)
+
+
+def test_the_writer_sets_its_own_constants(partitioned, tmp_path):
+    import xpcsviewer
+
+    record = _minimal_record(partitioned)
+    record = dataclasses.replace(
+        record, attrs={**record.attrs, "mask_source": "somewhere else"}
+    )  # writer-owned: always replaced
+    write_partition_file(record, tmp_path / "p.h5")
+    with h5py.File(tmp_path / "p.h5", "r") as f:
+        attrs = f["/qmap"].attrs
+        assert attrs["mask_source"] == "applied"
+        assert attrs["version"] == xpcsviewer.__version__
+        assert attrs["layout_version"] == 1
+        assert attrs["xpcsviewer_artifact"] == "partition"
+        assert {"content_sha256", "partition_options", "geometry_source"} <= set(attrs)
+        assert {"stype", "swing_angle_horizontal", "swing_angle_vertical"} <= set(attrs)
+
+
+@pytest.mark.parametrize("missing", ["partition_options", "geometry_source"])
+def test_the_writer_refuses_missing_provenance_attrs(partitioned, tmp_path, missing):
+    record = _minimal_record(partitioned)
+    attrs = {k: v for k, v in record.attrs.items() if k != missing}
+    with pytest.raises(PartitionValidationError, match=missing):
+        write_partition_file(
+            dataclasses.replace(record, attrs=attrs), tmp_path / "p.h5"
+        )
+    assert not list(tmp_path.iterdir())
+
+
+def test_the_writer_refuses_a_record_with_no_attrs(partitioned, tmp_path):
+    record = dataclasses.replace(partitioned.build_partition_record(), attrs={})
+    with pytest.raises(PartitionValidationError, match="partition_options"):
+        write_partition_file(record, tmp_path / "p.h5")
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "missing", ["stype", "swing_angle_horizontal", "swing_angle_vertical"]
+)
+def test_the_writer_refuses_missing_geometry_attrs(partitioned, tmp_path, missing):
+    record = partitioned.build_partition_record()
+    geometry = {k: v for k, v in record.geometry.items() if k != missing}
+    with pytest.raises(PartitionValidationError, match=missing):
+        write_partition_file(
+            dataclasses.replace(record, geometry=geometry), tmp_path / "p.h5"
+        )
+    assert not list(tmp_path.iterdir())
+
+
+def test_unreadable_options_are_still_read(partitioned, tmp_path):
+    path = tmp_path / "p.h5"
+    partitioned.save_partition(str(path))
+    with h5py.File(path, "r+") as f:
+        f["/qmap"].attrs["partition_options"] = "{not json"
+    assert read_partition_file(path).attrs["partition_options"] == "{not json"
+
+
+BAD_FRAMES = [
+    {"begin": -5, "end": 40, "total": 1},
+    {"begin": 3, "end": 3, "total": 5},
+    {"begin": 4, "end": 2, "total": 5},
+    {"begin": 0, "end": 6, "total": 5},
+    {"begin": 0.5, "end": 2, "total": 5},
+    {"begin": True, "end": 2, "total": 5},
+    {"begin": "0", "end": 2, "total": 5},
+    {"begin": 0, "end": 2},
+    {"begin": 0, "end": 2, "total": 5, "stride": 2},
+    [0, 2, 5],
+    7,
+]
+
+
+@pytest.mark.parametrize("frames", BAD_FRAMES, ids=repr)
+def test_invalid_source_frames_are_refused_when_writing(partitioned, tmp_path, frames):
+    record = partitioned.build_partition_record()
+    record = dataclasses.replace(
+        record, attrs={**record.attrs, "source_frames": json.dumps(frames)}
+    )
+    with pytest.raises(PartitionValidationError, match="source_frames"):
+        write_partition_file(record, tmp_path / "p.h5")
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("frames", BAD_FRAMES, ids=repr)
+def test_invalid_source_frames_are_refused_when_reading(partitioned, tmp_path, frames):
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        f["/qmap"].attrs["source_frames"] = json.dumps(frames)  # outside the digest
+    with pytest.raises(PartitionValidationError, match="source_frames"):
+        read_partition_file(tmp_path / "p.h5")
+
+
+def test_source_frames_that_is_not_json_is_refused(partitioned, tmp_path):
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        f["/qmap"].attrs["source_frames"] = "{begin: 0"
+    with pytest.raises(PartitionValidationError, match="source_frames"):
+        read_partition_file(tmp_path / "p.h5")
+
+
+def test_a_valid_range_is_written_and_read_unchanged(partitioned, tmp_path):
+    text = json.dumps({"begin": 2, "end": 4, "total": 10})
+    record = partitioned.build_partition_record()
+    write_partition_file(
+        dataclasses.replace(record, attrs={**record.attrs, "source_frames": text}),
+        tmp_path / "p.h5",
+    )
+    assert read_partition_file(tmp_path / "p.h5").attrs["source_frames"] == text
+
+
+def test_versioned_read_refuses_a_relative_source_file(partitioned, tmp_path):
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        _replace_dataset(f["/qmap"], "source_file", "relative.h5")
+    with pytest.raises(PartitionValidationError, match="source_file"):
+        read_partition_file(tmp_path / "p.h5")
+
+
+@pytest.mark.parametrize("spelling", ["/data/scan.h5", "C:\\data\\scan.h5", ""])
+def test_versioned_read_accepts_either_platforms_absolute_path(
+    partitioned, tmp_path, spelling
+):
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        _replace_dataset(f["/qmap"], "source_file", spelling)
+    assert read_partition_file(tmp_path / "p.h5").source_file == spelling
+
+
+def test_versionless_read_keeps_a_relative_source_file(partitioned, tmp_path):
+    path = write_versionless(partitioned, tmp_path, "m")
+    with h5py.File(path, "r+") as f:
+        _replace_dataset(f["/qmap"], "source_file", "relative.h5")
+    assert read_partition_file(path, length_unit="m").source_file == "relative.h5"
+
+
+def test_validation_failures_on_read_name_the_file(partitioned, tmp_path):
+    path = tmp_path / "p.h5"
+    partitioned.save_partition(str(path))
+    with h5py.File(path, "r+") as f:
+        del f["/qmap/static_roi_map"]
+    with pytest.raises(PartitionValidationError, match="static_roi_map") as caught:
+        read_partition_file(path)
+    assert str(path) in str(caught.value)
+    assert str(caught.value).count(str(path)) == 1
+
+
+def test_a_truncated_file_names_the_file_and_keeps_its_type(partitioned, tmp_path):
+    path = tmp_path / "p.h5"
+    partitioned.save_partition(str(path))
+    path.write_bytes(path.read_bytes()[:300])
+    with pytest.raises(OSError) as caught:
+        read_partition_file(path)
+    assert str(path) in str(caught.value)
+    assert not isinstance(caught.value, PartitionValidationError)
+
+
+def test_a_missing_group_names_the_file_once(tmp_path):
+    path = tmp_path / "other.h5"
+    with h5py.File(path, "w") as f:
+        f["x"] = 1
+    with pytest.raises(PartitionValidationError) as caught:
+        read_partition_file(path)
+    assert str(caught.value).count(str(path)) == 1
+
+
+def test_a_file_named_like_the_failure_is_still_named(
+    partitioned, tmp_path, monkeypatch
+):
+    # "missing" is also in the text "dataset is missing": that is not the name.
+    monkeypatch.chdir(tmp_path)
+    partitioned.save_partition("missing")
+    with h5py.File("missing", "r+") as f:
+        del f["/qmap/static_roi_map"]
+    with pytest.raises(PartitionValidationError, match="static_roi_map") as caught:
+        read_partition_file("missing")
+    assert str(caught.value).startswith("missing: ")
+
+
+def test_the_geometry_source_keys_are_the_kernels():
+    from xpcsviewer.simplemask import partition_file
+    from xpcsviewer.simplemask.simplemask_kernel import GEOMETRY_KEYS
+
+    assert set(GEOMETRY_KEYS) == set(partition_file._GEOMETRY_SOURCE_KEYS)
+
+
+# ----------------------------------------------------------------------------
+# Pinned layout and digest (fix wave 1)
+# ----------------------------------------------------------------------------
+
+
+GOOD_SOURCE = json.dumps(
+    {k: "file" for k in ("bcx", "bcy", "det_dist", "pix_dim", "energy")}
+)
+
+
+def _independent_record(*, reflection: bool = False, scattering: bool = True):
+    """A 3x4 detector with an uneven partition, built without the kernel."""
+    from xpcsviewer.simplemask.partition_file import PartitionFile
+
+    mask = np.array([[1, 1, 0, 1], [1, 1, 1, 0], [1, 0, 1, 1]], np.uint8)
+    dynamic = np.array([[1, 1, 0, 2], [1, 3, 3, 0], [2, 0, 3, 3]], np.uint8)
+    static = np.array([[1, 2, 0, 3], [1, 4, 5, 0], [3, 0, 6, 6]], np.uint8)
+    geometry = {
+        "beam_center_x": 1.25,
+        "beam_center_y": -0.5,
+        "pixel_size_m": 7.5e-05,
+        "detector_distance_m": 4.0,
+        "energy_kev": 8.0,
+        "stype": "Reflection" if reflection else "Transmission",
+        "swing_angle_horizontal": 0.0,
+        "swing_angle_vertical": 0.5,
+    }
+    return PartitionFile(
+        mask=mask,
+        blemish=np.ones((3, 4), np.uint8),
+        dynamic_roi_map=dynamic,
+        static_roi_map=static,
+        dynamic_num_pts=(2, 2),
+        static_num_pts=(3, 2),
+        dynamic_v_list=(np.array([0.1, 0.2]), np.array([-90.0, 90.0])),
+        static_v_list=(np.array([0.05, 0.15, 0.25]), np.array([-45.0, 45.0])),
+        dynamic_index_mapping=np.array([0, 1, 3]),
+        static_index_mapping=np.arange(6),
+        map_names=("qx", "qy") if reflection else ("q", "phi"),
+        map_units=("nm⁻¹", "µm") if reflection else ("Å⁻¹", "deg"),
+        geometry=geometry,
+        source_file="/data/衰射/scan.h5",
+        scattering=(np.arange(12, dtype=np.float32).reshape(3, 4) - 1)
+        if scattering
+        else None,
+        attrs={"partition_options": "{}", "geometry_source": GOOD_SOURCE},
+        length_unit_source="file",
+    )
+
+
+def _spec_digest(record) -> str:
+    """The digest as the design spec's table spells it, with only struct and hashlib."""
+    import hashlib
+    import struct
+
+    def u64(n):
+        return struct.pack("<Q", n)
+
+    def text(s):
+        raw = s.encode("utf-8")
+        return u64(len(raw)) + raw
+
+    def array(a, code):
+        a = np.ascontiguousarray(a, dtype=code)
+        return u64(a.ndim) + b"".join(u64(d) for d in a.shape) + a.tobytes()
+
+    out = b""
+
+    def field(name, value):
+        nonlocal out
+        out += text(name) + value
+
+    field("mask", array(record.mask, "<u1"))
+    field("blemish", array(record.blemish, "<u1"))
+    for name in ("dynamic_roi_map", "static_roi_map"):
+        field(name, array(getattr(record, name), "<i8"))
+    for name in ("dynamic_index_mapping", "static_index_mapping"):
+        field(name, array(getattr(record, name), "<i8"))
+    for name in ("dynamic_num_pts", "static_num_pts"):
+        field(name, array(getattr(record, name), "<i8"))
+    for prefix in ("dynamic", "static"):
+        for i in (0, 1):
+            field(
+                f"{prefix}_v_list_dim{i}",
+                array(getattr(record, f"{prefix}_v_list")[i], "<f8"),
+            )
+    for name in ("map_names", "map_units"):
+        field(name, u64(2) + b"".join(text(s) for s in getattr(record, name)))
+    body = b""
+    for key in sorted(record.geometry):
+        value = record.geometry[key]
+        body += text(key) + (
+            b"s" + text(value)
+            if isinstance(value, str)
+            else b"f" + struct.pack("<d", value)
+        )
+    field("geometry", u64(len(record.geometry)) + body)
+    field(
+        "scattering",
+        b"\x00"
+        if record.scattering is None
+        else b"\x01" + array(record.scattering, "<f4"),
+    )
+    return hashlib.sha256(out).hexdigest()
+
+
+# Computed once by _spec_digest and pinned: a change to field order, framing, widths
+# or the scattering marker must break these, in the writer and the reader alike.
+DIGEST_VECTORS = {
+    (False, True): "17684ef0b5e6331160489915c2e943e371c2b50df90e49053ff42ed1c0d24b64",
+    (True, False): "0630946e965355253631d83f63c60909df14db5131a8e922bbe0a045c6cfe95a",
+    (False, False): "79fd0d3ede11e7819615b44674d8a071a934b6dde1abf9844eab52c527b26583",
+    (True, True): "a4bc7ac805370855f9142b9e226d5b4b71cb12efb94e4934e59195e72fd5c844",
+}
+
+
+@pytest.mark.parametrize(("reflection", "scattering"), sorted(DIGEST_VECTORS))
+def test_digest_matches_an_independently_encoded_vector(
+    tmp_path, reflection, scattering
+):
+    record = _independent_record(reflection=reflection, scattering=scattering)
+    expected = DIGEST_VECTORS[(reflection, scattering)]
+    assert _spec_digest(record) == expected
+    assert partition_digest(record) == expected
+    write_partition_file(record, tmp_path / "p.h5")
+    with h5py.File(tmp_path / "p.h5", "r") as f:
+        assert f["/qmap"].attrs["content_sha256"] == expected
+    assert partition_digest(read_partition_file(tmp_path / "p.h5")) == expected
+
+
+def _dataset_layout(group):
+    """name -> (numpy dtype string or "vlen-utf8", shape, sorted attribute names)."""
+    layout = {}
+    for name, dset in group.items():
+        info = h5py.check_string_dtype(dset.dtype)
+        kind = (
+            "vlen-utf8"
+            if info is not None and info.encoding == "utf-8"
+            else dset.dtype.str
+        )
+        layout[name] = (kind, dset.shape, tuple(sorted(dset.attrs)))
+    return layout
+
+
+def test_on_disk_layout_is_pinned(tmp_path):
+    import xpcsviewer
+
+    record = _independent_record()
+    write_partition_file(record, tmp_path / "p.h5")
+    unit_attrs = ("unit",)
+    bin_attrs = ("name", "size", "unit")
+    with h5py.File(tmp_path / "p.h5", "r") as f:
+        assert list(f) == ["qmap"]
+        q = f["qmap"]
+        assert _dataset_layout(q) == {
+            "mask": ("|u1", (3, 4), ()),
+            "blemish": ("|u1", (3, 4), ()),
+            "dynamic_roi_map": ("|u1", (3, 4), ()),
+            "static_roi_map": ("|u1", (3, 4), ()),
+            "dynamic_num_pts": ("<i8", (2,), ()),
+            "static_num_pts": ("<i8", (2,), ()),
+            "dynamic_v_list_dim0": ("<f8", (2,), bin_attrs),
+            "dynamic_v_list_dim1": ("<f8", (2,), bin_attrs),
+            "static_v_list_dim0": ("<f8", (3,), bin_attrs),
+            "static_v_list_dim1": ("<f8", (2,), bin_attrs),
+            "dynamic_index_mapping": ("<i8", (3,), ()),
+            "static_index_mapping": ("<i8", (6,), ()),
+            "map_names": ("vlen-utf8", (2,), ()),
+            "map_units": ("vlen-utf8", (2,), ()),
+            "beam_center_x": ("<f8", (), unit_attrs),
+            "beam_center_y": ("<f8", (), unit_attrs),
+            "pixel_size": ("<f8", (), unit_attrs),
+            "detector_distance": ("<f8", (), unit_attrs),
+            "energy": ("<f8", (), unit_attrs),
+            "source_file": ("vlen-utf8", (), ()),
+            "scattering": ("<f4", (3, 4), ()),
+        }
+        for scalar, unit in (
+            ("beam_center_x", "pixel"),
+            ("beam_center_y", "pixel"),
+            ("pixel_size", "m"),
+            ("detector_distance", "m"),
+            ("energy", "keV"),
+        ):
+            assert q[scalar].attrs["unit"] == unit
+        for prefix, num_pts in (("dynamic", (2, 2)), ("static", (3, 2))):
+            for i in (0, 1):
+                attrs = q[f"{prefix}_v_list_dim{i}"].attrs
+                assert attrs["name"] == record.map_names[i]
+                assert attrs["unit"] == record.map_units[i]
+                assert attrs["size"] == num_pts[i]
+        assert list(q["map_names"].asstr()[()]) == ["q", "phi"]
+        assert list(q["map_units"].asstr()[()]) == ["Å⁻¹", "deg"]
+        assert q["source_file"].asstr()[()] == "/data/衰射/scan.h5"
+        assert set(q.attrs) == {
+            "content_sha256",
+            "version",
+            "xpcsviewer_artifact",
+            "layout_version",
+            "partition_options",
+            "geometry_source",
+            "mask_source",
+            "stype",
+            "swing_angle_horizontal",
+            "swing_angle_vertical",
+        }
+        assert q.attrs["layout_version"] == 1
+        assert q.attrs["xpcsviewer_artifact"] == "partition"
+        assert q.attrs["mask_source"] == "applied"
+        assert q.attrs["version"] == xpcsviewer.__version__
+        assert q.attrs["stype"] == "Transmission"
+        assert q.attrs["swing_angle_vertical"] == 0.5
+        assert len(q.attrs["content_sha256"]) == 64
+
+
+def test_scattering_is_omitted_and_note_written_only_when_present(tmp_path):
+    record = dataclasses.replace(
+        _independent_record(scattering=False), frame_note="averaged frame range unknown"
+    )
+    write_partition_file(record, tmp_path / "p.h5")
+    with h5py.File(tmp_path / "p.h5", "r") as f:
+        assert "scattering" not in f["qmap"]
+        assert f["qmap"].attrs["source_frame_note"] == "averaged frame range unknown"
+        assert "source_frames" not in f["qmap"].attrs
+
+
+@pytest.mark.parametrize(
+    ("labels", "dtype"),
+    [(255, "|u1"), (256, "<u2"), (65535, "<u2"), (65536, "<u4")],
+)
+def test_label_map_width_thresholds(tmp_path, labels, dtype):
+    from xpcsviewer.simplemask.partition_file import PartitionFile
+
+    ids = np.arange(1, labels + 1)[None, :]
+    record = PartitionFile(
+        mask=np.ones((1, labels), np.uint8),
+        blemish=np.ones((1, labels), np.uint8),
+        dynamic_roi_map=ids,
+        static_roi_map=ids,
+        dynamic_num_pts=(labels, 1),
+        static_num_pts=(labels, 1),
+        dynamic_v_list=(np.linspace(0.1, 0.2, labels), np.array([0.0])),
+        static_v_list=(np.linspace(0.1, 0.2, labels), np.array([0.0])),
+        dynamic_index_mapping=np.arange(labels),
+        static_index_mapping=np.arange(labels),
+        map_names=("q", "phi"),
+        map_units=("nm", "deg"),
+        geometry=_independent_record().geometry,
+        source_file="",
+        scattering=None,
+        attrs={"partition_options": "{}", "geometry_source": GOOD_SOURCE},
+        length_unit_source="file",
+    )
+    write_partition_file(record, tmp_path / "p.h5")
+    with h5py.File(tmp_path / "p.h5", "r") as f:
+        assert f["qmap/dynamic_roi_map"].dtype.str == dtype
+        assert f["qmap/static_roi_map"].dtype.str == dtype
+    back = read_partition_file(tmp_path / "p.h5")
+    np.testing.assert_array_equal(back.dynamic_roi_map, ids)
+
+
+BAD_GEOMETRY_SOURCES = {
+    "not_json": "not JSON",
+    "assumed": json.dumps(
+        {k: "assumed" for k in ("bcx", "bcy", "det_dist", "pix_dim", "energy")}
+    ),
+    "one_assumed": json.dumps(
+        {
+            "bcx": "file",
+            "bcy": "file",
+            "det_dist": "file",
+            "pix_dim": "file",
+            "energy": "assumed",
+        }
+    ),
+    "missing_key": json.dumps({"bcx": "file", "bcy": "file"}),
+    "extra_key": json.dumps(
+        {k: "user" for k in ("bcx", "bcy", "det_dist", "pix_dim", "energy", "stype")}
+    ),
+    "not_an_object": json.dumps(["file"] * 5),
+    "non_text_value": json.dumps(
+        {k: 1 for k in ("bcx", "bcy", "det_dist", "pix_dim", "energy")}
+    ),
+    "empty": "{}",
+}
+
+
+@pytest.mark.parametrize("case", sorted(BAD_GEOMETRY_SOURCES))
+def test_the_writer_refuses_an_invalid_geometry_source(partitioned, tmp_path, case):
+    record = partitioned.build_partition_record()
+    attrs = {**record.attrs, "geometry_source": BAD_GEOMETRY_SOURCES[case]}
+    with pytest.raises(PartitionValidationError, match="geometry_source"):
+        write_partition_file(
+            dataclasses.replace(record, attrs=attrs), tmp_path / "p.h5"
+        )
+    assert not list(tmp_path.iterdir())
+
+
+def test_every_provenance_spelling_the_kernel_produces_is_accepted(
+    partitioned, tmp_path
+):
+    partitioned.update_parameters({"det_dist": 4000.0})  # user
+    partitioned._geometry_source["bcx"] = "fit"
+    partitioned.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    assert (
+        json.loads(read_partition_file(tmp_path / "p.h5").attrs["geometry_source"])[
+            "bcx"
+        ]
+        == "fit"
+    )
+
+
+def test_an_old_files_odd_geometry_source_is_still_read(partitioned, tmp_path):
+    path = write_versionless(partitioned, tmp_path, "m")
+    with h5py.File(path, "r+") as f:
+        f["/qmap"].attrs["geometry_source"] = "whatever"
+    assert read_partition_file(path, length_unit="m").attrs["geometry_source"] == (
+        "whatever"
+    )
+
+
+@pytest.mark.parametrize("name", ["version", "mask_source"])
+def test_writer_owned_attrs_are_never_serialized_from_the_record(
+    partitioned, tmp_path, name
+):
+    import xpcsviewer
+
+    record = partitioned.build_partition_record()
+    record = dataclasses.replace(record, attrs={**record.attrs, name: object()})
+    write_partition_file(record, tmp_path / "p.h5")
+    with h5py.File(tmp_path / "p.h5", "r") as f:
+        want = xpcsviewer.__version__ if name == "version" else "applied"
+        assert f["/qmap"].attrs[name] == want
+
+
+def test_every_writer_owned_name_ignores_caller_attrs(partitioned, tmp_path):
+    record = partitioned.build_partition_record()
+    junk = {
+        k: object()
+        for k in (
+            "version",
+            "mask_source",
+            "content_sha256",
+            "layout_version",
+            "xpcsviewer_artifact",
+        )
+    }
+    write_partition_file(
+        dataclasses.replace(record, attrs={**record.attrs, **junk}), tmp_path / "p.h5"
+    )
+    back = read_partition_file(tmp_path / "p.h5")
+    assert back.attrs["layout_version"] == 1
+
+
+def test_duplicate_frame_keys_are_refused_when_writing(partitioned, tmp_path):
+    text = '{"begin":-5,"begin":0,"end":5,"total":5}'
+    record = partitioned.build_partition_record()
+    record = dataclasses.replace(record, attrs={**record.attrs, "source_frames": text})
+    with pytest.raises(PartitionValidationError, match="source_frames.*duplicate"):
+        write_partition_file(record, tmp_path / "p.h5")
+    assert not list(tmp_path.iterdir())
+
+
+def test_duplicate_frame_keys_are_refused_when_reading(partitioned, tmp_path):
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        f["/qmap"].attrs["source_frames"] = '{"begin":-5,"begin":0,"end":5,"total":5}'
+    with pytest.raises(PartitionValidationError, match="source_frames.*duplicate"):
+        read_partition_file(tmp_path / "p.h5")
+
+
+def test_valid_frame_text_is_stored_unchanged(partitioned, tmp_path):
+    text = '{ "begin" : 0,\n "end": 5, "total": 5 }'  # spacing is the caller's
+    record = partitioned.build_partition_record()
+    write_partition_file(
+        dataclasses.replace(record, attrs={**record.attrs, "source_frames": text}),
+        tmp_path / "p.h5",
+    )
+    assert read_partition_file(tmp_path / "p.h5").attrs["source_frames"] == text
+
+
+def test_a_pathlike_source_file_is_never_replaced(kernel, tmp_path):
+    raw = tmp_path / "raw.h5"
+    raw.write_bytes(b"original")
+    kernel.metadata["source_file"] = raw  # os.PathLike, as the record accepts
+    kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    with pytest.raises(ExportCollisionError):
+        kernel.save_partition(str(raw), replace=True)
+    with pytest.raises(ExportCollisionError):
+        kernel.save_mask(str(raw))
+    assert raw.read_bytes() == b"original"
+    assert kernel.build_partition_record().source_file == str(raw)
+
+
+def test_a_duplicate_geometry_source_member_is_refused(partitioned, tmp_path):
+    members = ",".join(f'"{k}":"file"' for k in ("bcx", "bcy", "det_dist", "pix_dim"))
+    text = f'{{"energy":"assumed",{members},"energy":"file"}}'
+    record = partitioned.build_partition_record()
+    record = dataclasses.replace(
+        record, attrs={**record.attrs, "geometry_source": text}
+    )
+    with pytest.raises(PartitionValidationError, match="geometry_source.*duplicate"):
+        write_partition_file(record, tmp_path / "p.h5")
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("value", ["[]", "{}", "1", "null", '["file"]'])
+def test_a_container_geometry_source_value_is_a_validation_error(
+    partitioned, tmp_path, value
+):
+    members = ",".join(f'"{k}":"file"' for k in ("bcx", "bcy", "det_dist", "pix_dim"))
+    record = partitioned.build_partition_record()
+    attrs = {**record.attrs, "geometry_source": f'{{{members},"energy":{value}}}'}
+    with pytest.raises(PartitionValidationError, match="geometry_source"):
+        write_partition_file(
+            dataclasses.replace(record, attrs=attrs), tmp_path / "p.h5"
+        )
+    assert not list(tmp_path.iterdir())
+
+
+def _kernel_with_source(source):
+    from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
+
+    kernel = SimpleMaskKernel()
+    kernel.read_data(np.full((8, 8), 10.0), dict(FULL, source_file=source))
+    kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    return kernel
+
+
+@pytest.mark.skipif(os.name == "nt", reason="'..' after a symlink is POSIX traversal")
+def test_a_relative_source_behind_a_symlink_keeps_dotdot_for_the_filesystem(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "rel-a").mkdir()
+    (tmp_path / "rel-live" / "sub").mkdir(parents=True)
+    symlink_or_skip(tmp_path / "rel-a" / "sub-link", "../rel-live/sub")
+    raw = tmp_path / "rel-live" / "raw.h5"
+    raw.write_bytes(b"original")
+    monkeypatch.chdir(tmp_path)
+    source = "rel-a/sub-link/../raw.h5"  # the file is rel-live/raw.h5, not rel-a/raw.h5
+    kernel = _kernel_with_source(source)
+    with pytest.raises(ExportCollisionError):
+        kernel.save_partition(str(raw), replace=True)
+    assert raw.read_bytes() == b"original"
+    expected = os.path.join(os.getcwd(), source)
+    assert kernel.build_partition_record().source_file == expected
+    assert kernel.metadata["source_file"] == expected
+
+
+def test_a_relative_source_is_bound_when_the_image_is_installed(tmp_path, monkeypatch):
+    before, after = tmp_path / "before", tmp_path / "after"
+    before.mkdir()
+    after.mkdir()
+    raw = before / "relative.h5"
+    raw.write_bytes(b"original")
+    monkeypatch.chdir(before)
+    kernel = _kernel_with_source("relative.h5")
+    monkeypatch.chdir(after)  # the working directory moves before saving
+    with pytest.raises(ExportCollisionError):
+        kernel.save_partition(str(raw), replace=True)
+    assert raw.read_bytes() == b"original"
+    assert kernel.build_partition_record().source_file == str(raw)
+
+
+def test_a_retargeted_source_symlink_still_protects_the_original(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    real, other, alias = (
+        tmp_path / "real.h5",
+        tmp_path / "other.h5",
+        tmp_path / "alias.h5",
+    )
+    real.write_bytes(b"original")
+    other.write_bytes(b"other")
+    symlink_or_skip(alias, real)
+    kernel = _kernel_with_source(str(alias))
+    alias.unlink()
+    alias.symlink_to(other)  # the editor's source is retargeted after the install
+    with pytest.raises(ExportCollisionError):
+        kernel.save_partition(str(real), replace=True)
+    with pytest.raises(ExportCollisionError):
+        kernel.save_mask(str(real))
+    assert real.read_bytes() == b"original"
+    assert kernel.build_partition_record().source_file == str(alias)
+
+
+@pytest.mark.parametrize(
+    ("text", "rooted"),
+    [
+        ("C:\\raw.h5", True),
+        ("c:/raw.h5", True),
+        ("\\\\host\\share\\raw.h5", True),
+        ("D:raw.h5", False),
+        ("\\raw.h5", False),
+        ("/raw.h5", False),
+        ("raw.h5", False),
+    ],
+)
+def test_only_a_fully_rooted_windows_source_is_kept_as_given(text, rooted):
+    import ntpath
+
+    from xpcsviewer.simplemask.simplemask_kernel import _is_rooted
+
+    assert _is_rooted(text, ntpath) is rooted
+
+
+def test_a_renamed_source_file_is_still_protected(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "original.h5").write_bytes(b"source")
+    kernel = _kernel_with_source(str(tmp_path / "original.h5"))
+    (tmp_path / "original.h5").rename(tmp_path / "renamed.h5")
+    with pytest.raises(ExportCollisionError):
+        kernel.save_partition(str(tmp_path / "renamed.h5"), replace=True)
+    with pytest.raises(ExportCollisionError):
+        kernel.save_mask(str(tmp_path / "renamed.h5"))
+    assert (tmp_path / "renamed.h5").read_bytes() == b"source"
+
+
+def test_a_new_install_forgets_the_previous_sources_identity(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "old.h5").write_bytes(b"source")
+    kernel = _kernel_with_source(str(tmp_path / "old.h5"))
+    kernel.read_data(np.full((8, 8), 10.0), dict(FULL))  # no source this time
+    kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    kernel.save_partition(str(tmp_path / "old.h5"), replace=True)  # free to replace
+    kernel.clear_data()
+    assert kernel.source_identities() == ()
+
+
+@pytest.mark.parametrize(
+    "spelling", ["C:\\data\\scan.h5", "C:/data/scan.h5", "\\\\server\\share\\scan.h5"]
+)
+def test_the_writer_accepts_drive_and_unc_sources(partitioned, tmp_path, spelling):
+    record = dataclasses.replace(
+        partitioned.build_partition_record(), source_file=spelling
+    )
+    write_partition_file(record, tmp_path / "p.h5")
+    assert read_partition_file(tmp_path / "p.h5").source_file == spelling
+
+
+@pytest.mark.parametrize("spelling", ["\\raw.h5", "D:raw.h5", "raw.h5", "\\\\server"])
+def test_the_writer_and_the_versioned_reader_refuse_unrooted_sources(
+    partitioned, tmp_path, spelling
+):
+    record = dataclasses.replace(
+        partitioned.build_partition_record(), source_file=spelling
+    )
+    with pytest.raises(PartitionValidationError, match="source_file"):
+        write_partition_file(record, tmp_path / "w.h5")
+    partitioned.save_partition(str(tmp_path / "p.h5"))
+    with h5py.File(tmp_path / "p.h5", "r+") as f:
+        _replace_dataset(f["/qmap"], "source_file", spelling)
+    with pytest.raises(PartitionValidationError, match="source_file"):
+        read_partition_file(tmp_path / "p.h5")

@@ -18,6 +18,7 @@ from tests.unit.simplemask.conftest import (
 from xpcsviewer.cli.build_qmap import add_build_qmap_parser, run_build_qmap
 from xpcsviewer.simplemask.partition_file import read_partition_file
 from xpcsviewer.simplemask.reader import SUPPORTED_BEAMLINES
+from xpcsviewer.simplemask.reader.beamlines.aps_8idi import METADATA_KEYMAPS
 
 BINS = [
     "--bcx",
@@ -453,6 +454,63 @@ def test_nested_vds_source_is_protected(tmp_path):
     )
 
 
+def test_external_storage_file_is_protected(tmp_path):
+    external = tmp_path / "frames.bin"
+    scan = Path(_write_raw_scan(tmp_path / "external.h5", np.zeros((8, 8))))
+    with h5py.File(scan, "r+") as f:
+        del f["/entry/data/data"]
+        data = f["/entry/data"].create_dataset(
+            "data",
+            (8, 8),
+            np.float32,
+            external=[(str(external), 0, h5py.h5f.UNLIMITED)],
+        )
+        data[...] = np.full((8, 8), 10.0)
+    _assert_source_is_protected(tmp_path, scan, external)
+
+
+def test_linked_metadata_target_is_protected(tmp_path):
+    calibration = tmp_path / "calibration.h5"
+    with h5py.File(calibration, "w") as f:
+        f["energy"] = 10.0
+    scan = Path(_write_raw_scan(tmp_path / "scan.h5", np.full((8, 8), 10.0)))
+    with h5py.File(scan, "r+") as f:
+        del f[METADATA_KEYMAPS["energy"]]
+        f[METADATA_KEYMAPS["energy"]] = h5py.ExternalLink("calibration.h5", "/energy")
+    _assert_source_is_protected(tmp_path, scan, calibration)
+
+
+def _mask_file(path, key="mask"):
+    with h5py.File(path, "w") as f:
+        f[key] = np.ones((8, 8), np.uint8)
+    return path
+
+
+def test_linked_mask_data_is_protected(tmp_path, raw):
+    backing = _mask_file(tmp_path / "mask_data.h5")
+    with h5py.File(tmp_path / "mask.h5", "w") as f:
+        f["mask"] = h5py.ExternalLink("mask_data.h5", "/mask")
+    mask = ["--mask", str(tmp_path / "mask.h5")]
+    assert run([str(raw), "-o", str(tmp_path / "ok.h5"), *mask, *BINS]) == 0
+    before = backing.read_bytes()
+    assert run([str(raw), "-o", str(backing), "--overwrite", *mask, *BINS]) == 1
+    assert backing.read_bytes() == before
+
+
+def test_virtual_mask_refuses_overwrite_but_not_a_new_file(tmp_path, raw):
+    _mask_file(tmp_path / "pieces.h5", key="image")
+    with h5py.File(tmp_path / "mask.h5", "w") as f:
+        layout = h5py.VirtualLayout(shape=(8, 8), dtype="u1")
+        layout[...] = h5py.VirtualSource("pieces.h5", "/image", shape=(8, 8))
+        f.create_virtual_dataset("/mask", layout)
+    mask = ["--mask", str(tmp_path / "mask.h5")]
+    existing = tmp_path / "existing.h5"
+    existing.write_bytes(b"keep")
+    assert run([str(raw), "-o", str(existing), "--overwrite", *mask, *BINS]) == 1
+    assert existing.read_bytes() == b"keep"
+    assert run([str(raw), "-o", str(tmp_path / "new.h5"), *mask, *BINS]) == 0
+
+
 def _vds_shape_prefix_relocated(tmp_path, monkeypatch):
     prefix = tmp_path / "prefix"
     prefix.mkdir()
@@ -514,7 +572,9 @@ def test_overwrite_with_a_virtual_input_is_refused_but_a_new_file_saves(
     scan, source = shape(tmp_path, monkeypatch)
     before = source.read_bytes()
     assert run([str(scan), "-o", str(source), "--overwrite", *BINS]) == 1
-    assert "virtual datasets" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert f"{scan}: its source files cannot all be determined" in err
+    assert "virtual datasets or unresolved links" in err
     assert source.read_bytes() == before
     assert run([str(scan), "-o", str(tmp_path / "new.h5"), *BINS]) == 0
 
@@ -603,3 +663,181 @@ def test_interrupt_exits_130():
     )
     assert r.returncode == 130, r.stderr[-500:]
     assert "build-qmap: interrupted" in r.stderr
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--energy-kev", "-1"],
+        ["--energy-kev", "nan"],
+        ["--det-dist-mm", "0"],
+        ["--pix-dim-mm", "inf"],
+        ["--bcx", "nan"],
+    ],
+)
+def test_invalid_geometry_flags_fail_and_write_nothing(tmp_path, raw, flags, capsys):
+    assert run([str(raw), "-o", str(tmp_path / "q.h5"), *GEOMETRY, *BINS, *flags]) == 1
+    assert not (tmp_path / "q.h5").exists()
+    assert flags[0].lstrip("-").split("-")[0] in capsys.readouterr().err
+
+
+def _stderr_line(text):
+    """The ``build-qmap:`` failure as printed: from its prefix to the line end."""
+    assert text.count("build-qmap:") == 1, text
+    return text[text.index("build-qmap:") :].split("\n")[0]
+
+
+def test_failure_is_one_stderr_line_even_when_the_path_has_line_breaks(
+    tmp_path, capsys
+):
+    name = str(tmp_path / "one\ntwo\rthree.h5")  # a name that does not exist
+    assert run([name, "-o", str(tmp_path / "q.h5"), *BINS]) == 1
+    line = _stderr_line(capsys.readouterr().err)
+    assert "one\\ntwo\\rthree.h5" in line and "\r" not in line
+
+
+def test_an_aliased_input_with_a_newline_in_its_name_is_one_line(tmp_path, capsys):
+    scan = tmp_path / "scan.h5"
+    _write_raw_scan(scan, np.full((8, 8), 10.0))
+    odd = tmp_path / "one\ntwo.h5"
+    try:
+        os.link(scan, odd)
+    except OSError:
+        pytest.skip("hard links or such names are not available here")
+    assert run([str(odd), "-o", str(scan), "--overwrite", *BINS]) == 1
+    line = _stderr_line(capsys.readouterr().err)
+    assert "input file" in line and "one\\ntwo.h5" in line
+
+
+def test_dispatcher_prints_the_failure_as_one_line(tmp_path):
+    scan = tmp_path / "scan.h5"
+    _write_raw_scan(scan, np.full((8, 8), 10.0))
+    odd = tmp_path / "one\ntwo.h5"
+    try:
+        os.link(scan, odd)
+    except OSError:
+        pytest.skip("hard links or such names are not available here")
+    code = (
+        "import sys\n"
+        f"sys.argv = ['xpcsviewer', 'build-qmap', {str(odd)!r}, '-o', {str(scan)!r},"
+        " '--overwrite', '--bcx', '4', '--bcy', '4']\n"
+        "from xpcsviewer import cli_main\n"
+        "cli_main.main()\n"
+    )
+    r = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120
+    )
+    assert r.returncode == 1, r.stderr[-500:]
+    assert "one\\ntwo.h5" in _stderr_line(r.stderr)
+
+
+def test_diagnostics_name_the_raw_file(tmp_path, raw, capsys):
+    bins = ["--dq-num", "3", "--sq-num", "5", "--dp-num", "1", "--sp-num", "1"]
+    assert (
+        run([str(raw), "-o", str(tmp_path / "q.h5"), "--bcx", "4", "--bcy", "4", *bins])
+        == 1
+    )
+    line = _stderr_line(capsys.readouterr().err)
+    assert str(raw) in line and "static bin" in line
+
+
+def test_assumed_geometry_diagnostic_names_the_raw_file(tmp_path, capsys):
+    bare = tmp_path / "bare.h5"
+    with h5py.File(bare, "w") as f:
+        f["/entry/data/data"] = np.full((8, 8), 10.0)
+    assert run([str(bare), "-o", str(tmp_path / "q.h5")]) == 1
+    line = _stderr_line(capsys.readouterr().err)
+    assert str(bare) in line and "assumed geometry" in line
+
+
+def test_invalid_geometry_diagnostic_names_the_raw_file(tmp_path, raw, capsys):
+    assert run([str(raw), "-o", str(tmp_path / "q.h5"), "--energy-kev", "-1"]) == 1
+    assert str(raw) in _stderr_line(capsys.readouterr().err)
+
+
+def test_a_validation_failure_at_the_save_names_the_output(
+    tmp_path, raw, capsys, monkeypatch
+):
+    from xpcsviewer.simplemask import partition_file
+    from xpcsviewer.simplemask.utils import PartitionValidationError
+
+    def refuse(record):
+        raise PartitionValidationError("energy_kev: must be finite and positive")
+
+    monkeypatch.setattr(partition_file, "validate_partition", refuse)
+    out = tmp_path / "q.h5"
+    assert run([str(raw), "-o", str(out), *GEOMETRY, *BINS]) == 1
+    line = _stderr_line(capsys.readouterr().err)
+    assert str(out) in line and "energy_kev" in line
+
+
+def test_a_negative_bin_count_names_the_raw_file(tmp_path, raw, capsys):
+    argv = [str(raw), "-o", str(tmp_path / "q.h5"), *BINS]
+    argv[argv.index("--dq-num") + 1] = "-4"
+    assert run(argv) == 1
+    err = capsys.readouterr().err
+    assert err.startswith(f"build-qmap: {raw}: ")
+    assert "must be non-negative" in err and "ValueError" not in err
+    assert not (tmp_path / "q.h5").exists()
+
+
+def test_a_mask_with_unlisted_inputs_names_the_mask_file(tmp_path, raw, capsys):
+    _image_file(tmp_path / "pieces.h5")
+    with h5py.File(tmp_path / "mask.h5", "w") as f:
+        layout = h5py.VirtualLayout(shape=(8, 8), dtype="u1")
+        layout[...] = h5py.VirtualSource("pieces.h5", "/image", shape=(8, 8))
+        f.create_virtual_dataset("/mask", layout)
+    existing = tmp_path / "q.h5"
+    existing.write_bytes(b"original")
+    argv = [
+        str(raw),
+        "-o",
+        str(existing),
+        "--overwrite",
+        "--mask",
+        str(tmp_path / "mask.h5"),
+        *BINS,
+    ]
+    assert run(argv) == 1
+    assert f"{tmp_path / 'mask.h5'}: its source files" in capsys.readouterr().err
+    assert existing.read_bytes() == b"original"
+
+
+def test_a_symlinked_wrappers_alias_side_hop_is_protected(tmp_path):
+    real, alias = tmp_path / "real", tmp_path / "alias"
+    real.mkdir()
+    alias.mkdir()
+    for where, value in ((real, 10.0), (alias, 20.0)):
+        with h5py.File(where / "pix.h5", "w") as f:
+            f["image"] = np.full((8, 8), value)
+        with h5py.File(where / "hop.h5", "w") as f:  # an intermediate, not the pixels
+            f["image"] = h5py.ExternalLink("pix.h5", "/image")
+    with h5py.File(real / "wrapper.h5", "w") as f:
+        f["x"] = h5py.ExternalLink("hop.h5", "/image")
+    symlink_or_skip(alias / "wrapper.h5", real / "wrapper.h5")
+    scan = Path(_write_raw_scan(alias / "scan.h5", np.zeros((8, 8))))
+    with h5py.File(scan, "a") as f:
+        del f["/entry/data/data"]
+        f["/entry/data/data"] = h5py.ExternalLink("wrapper.h5", "/x")
+    hop = alias / "hop.h5"
+    before = hop.read_bytes()
+    assert run([str(scan), "-o", str(hop), "--overwrite", *BINS]) == 1
+    assert hop.read_bytes() == before
+
+
+def test_a_literal_dotdot_group_does_not_hide_a_hop(tmp_path):
+    mid, end = tmp_path / "literal-mid.h5", tmp_path / "end.h5"
+    with h5py.File(end, "w") as f:
+        f["image"] = np.full((8, 8), 10.0)
+    with h5py.File(mid, "w") as f:
+        f["image"] = h5py.ExternalLink("end.h5", "/image")
+    scan = Path(_write_raw_scan(tmp_path / "scan.h5", np.zeros((8, 8))))
+    with h5py.File(scan, "a") as f:
+        del f["/entry/data/data"]
+        f.create_group("entry/data/x/..")
+        f["entry/data/x/../data"] = h5py.ExternalLink("literal-mid.h5", "/image")
+        f["/entry/data/data"] = h5py.SoftLink("/entry/data/x/../data")
+    before = mid.read_bytes()
+    assert run([str(scan), "-o", str(mid), "--overwrite", *BINS]) == 1
+    assert mid.read_bytes() == before
+    assert run([str(scan), "-o", str(tmp_path / "new.h5"), *BINS]) == 0

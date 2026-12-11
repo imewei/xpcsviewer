@@ -10,7 +10,12 @@ import h5py
 import hdf5plugin  # noqa: F401  # registers HDF5 compression plugins
 import numpy as np
 
-from ..io_utils import average_frames_parallel, dataset_files, decode_counts
+from ..io_utils import (
+    average_frames_parallel,
+    dataset_inputs,
+    decode_counts,
+    link_files,
+)
 from .base import ScatteringDataset
 
 logger = logging.getLogger(__name__)
@@ -30,6 +35,7 @@ class HdfDataset(ScatteringDataset):
             dataset = f[data_path]
             shape = dataset.shape
             self._note_dataset(dataset, f.filename)
+            self._note_links(f, data_path)
         self.ndim: int = len(shape)
         self.frame_count: int | None = None
         # (begin, end, total) of the latest frame-stack average, from that read.
@@ -44,15 +50,24 @@ class HdfDataset(ScatteringDataset):
         else:
             raise ValueError(f"unexpected dataset rank {self.ndim} for {data_path!r}")
 
+    def _note_links(self, f: h5py.File, data_path: str) -> None:
+        """Remember the files the external links on the way to the data lead through."""
+        files, complete = link_files(f, data_path)
+        self.backing_files = tuple(dict.fromkeys([*self.backing_files, *files]))
+        if not complete:
+            self.inputs_complete = False
+
     def _note_dataset(self, dataset: h5py.Dataset, opened: str) -> None:
         """Remember files other than ``opened`` the data is read from (links, VDS).
 
-        A virtual dataset's sources cannot be listed exhaustively: the inputs
-        are then flagged incomplete.
+        External storage files are listed with the others. A virtual dataset's
+        sources cannot be listed exhaustively: the inputs are then flagged
+        incomplete.
         """
-        extra = (p for p in dataset_files(dataset) if p != opened)
+        files, found = dataset_inputs(dataset)
+        extra = (p for p in files if p != opened)
         self.backing_files = tuple(dict.fromkeys([*self.backing_files, *extra]))
-        if dataset.is_virtual:
+        if dataset.is_virtual or not found:
             self.inputs_complete = False
 
     def get_scattering(

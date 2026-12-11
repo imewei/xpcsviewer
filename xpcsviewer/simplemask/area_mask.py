@@ -19,6 +19,11 @@ import numpy as np
 
 from xpcsviewer.backends import get_backend
 from xpcsviewer.backends._conversions import ensure_numpy
+from xpcsviewer.simplemask.reader.io_utils import (
+    file_ids,
+    hdf5_inputs,
+    with_real_paths,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +173,12 @@ class MaskFile(MaskBase):
     ) -> None:
         super().__init__(shape=shape)
         self.mtype = "file"
+        # Files the last read came from (spelling and real paths), and whether
+        # that list is complete (False: a virtual dataset, or an unresolved link
+        # or external-storage file).
+        self.input_files: tuple[str, ...] = ()
+        self.input_ids: tuple[tuple[int, int], ...] = ()
+        self.inputs_complete = True
 
     def evaluate(
         self,
@@ -186,6 +197,8 @@ class MaskFile(MaskBase):
             was read; otherwise False and ``zero_loc`` is cleared.
         """
         self.zero_loc = None
+        self.input_files, self.inputs_complete = (), True
+        self.input_ids = ()
         if fname is None or key is None or not os.path.isfile(fname):
             logger.error(f"Mask file not found: {fname}")
             return False
@@ -197,6 +210,20 @@ class MaskFile(MaskBase):
 
         try:
             with h5py.File(fname, "r") as f:
+                # Recorded before the read: a mask that is then refused was still read.
+                self.input_files = with_real_paths([fname])
+                self.input_ids = file_ids(self.input_files)
+                files, self.inputs_complete = hdf5_inputs(f, key)
+                # Merged into the first snapshot: a later lookup (the file moved
+                # meanwhile) must not discard what was already identified.
+                self.input_files = tuple(
+                    dict.fromkeys(
+                        [*self.input_files, *with_real_paths([fname, *files])]
+                    )
+                )
+                self.input_ids = tuple(
+                    dict.fromkeys([*self.input_ids, *file_ids(self.input_files)])
+                )
                 mask = np.asarray(f[key][()])
         except Exception as exc:
             logger.error(f"Cannot read HDF file: {fname}, key: {key}: {exc!r}")

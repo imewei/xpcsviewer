@@ -320,8 +320,30 @@ def test_r5_03_docstring_states_the_ctime_consequence():
     assert "ctime" in doc and "chmod" in doc and "rename" in doc
 
 
-def test_r5_03_no_other_code_stats_a_file_to_decide_the_revision():
-    """Revision = ``_file_identity`` only. Any other stat-like call is listed."""
+_STAT_PATTERN = re.compile(
+    r"\b(stat)\(|\b(getmtime|getctime|getsize|st_ino|st_dev|st_size|st_[mca]time\w*)\b"
+)
+
+
+def _enclosing_function(tree: ast.AST, lineno: int) -> str:
+    best, span = "<module>", None
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
+            node.lineno <= lineno <= (node.end_lineno or node.lineno)
+        ):
+            size = (node.end_lineno or node.lineno) - node.lineno
+            if span is None or size < span:
+                best, span = node.name, size
+    return best
+
+
+def _stat_offenders(sources: dict[str, str]) -> set[tuple[str, str, str]]:
+    """Stat-like reads not on the list: ``(file, token, function)``.
+
+    ``allowed`` covers whole files; ``scoped`` only the named functions of a file
+    (the rename guard's inode reads), so an unrelated read in the same file is
+    still reported.
+    """
     allowed = {
         ("fileIO/hdf_reader.py", "stat"): "inside _file_identity itself",
         ("fileIO/hdf_reader.py", "st_ino"): "inside _file_identity itself",
@@ -333,7 +355,6 @@ def test_r5_03_no_other_code_stats_a_file_to_decide_the_revision():
         ("file_locator.py", "getsize"): "size shown in the file list",
         ("file_locator.py", "getmtime"): "sort key of the 'Time' file ordering",
         ("simplemask/reader/formats/base.py", "getsize"): "size shown only",
-        ("simplemask/simplemask_kernel.py", "stat"): "mode of the mask being replaced",
     }
     # Save Mask reads the mode of the mask it replaces to keep it
     # averaging compares one file before and after its own read, and reads an
@@ -343,21 +364,61 @@ def test_r5_03_no_other_code_stats_a_file_to_decide_the_revision():
     # publish_file's file_identity and mode: what the user confirmed replacing
     for call in ("stat", "st_dev", "st_ino", "st_mtime_ns"):
         allowed["utils/atomic_publish.py", call] = "confirmed-replacement identity"
-    pattern = re.compile(
-        r"\b(stat)\(|\b(getmtime|getctime|getsize|st_ino|st_dev|st_size|"
-        r"st_[mca]time\w*)\b"
-    )
+    # The renamed-input guard: the inode of an input, read by these functions only
+    inode_reads = ("stat", "st_dev", "st_ino")
+    scoped: dict[tuple[str, str], set[str]] = {
+        ("simplemask/simplemask_kernel.py", "stat"): {"save_mask"},
+    }
+    for rel, functions in (
+        ("simplemask/reader/io_utils.py", {"file_ids"}),
+        ("utils/export_guard.py", {"_same_file", "claim"}),
+    ):
+        for call in inode_reads:
+            scoped.setdefault((rel, call), set()).update(functions)
     found = set()
-    for path in PKG.rglob("*.py"):
-        rel = path.relative_to(PKG).as_posix()
+    for rel, text in sources.items():
         if rel.endswith("_ui.py"):
             continue
-        for line in path.read_text().splitlines():
-            for m in pattern.finditer(line.split("#", 1)[0]):
-                found.add((rel, m.group(1) or m.group(2)))
-    assert not found - set(allowed), (
-        f"revision decided outside _file_identity: {found - set(allowed)}"
+        tree = None
+        for number, line in enumerate(text.splitlines(), 1):
+            for m in _STAT_PATTERN.finditer(line.split("#", 1)[0]):
+                token = m.group(1) or m.group(2)
+                if (rel, token) in allowed:
+                    continue
+                tree = tree or ast.parse(text)
+                function = _enclosing_function(tree, number)
+                if function not in scoped.get((rel, token), ()):
+                    found.add((rel, token, function))
+    return found
+
+
+def _package_sources() -> dict[str, str]:
+    return {p.relative_to(PKG).as_posix(): p.read_text() for p in PKG.rglob("*.py")}
+
+
+def test_r5_03_no_other_code_stats_a_file_to_decide_the_revision():
+    """Revision = ``_file_identity`` only. Any other stat-like call is listed."""
+    found = _stat_offenders(_package_sources())
+    assert not found, f"revision decided outside _file_identity: {found}"
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "simplemask/simplemask_kernel.py",
+        "utils/export_guard.py",
+        "simplemask/reader/io_utils.py",
+    ],
+)
+def test_r5_03_an_unrelated_inode_read_in_an_exempt_file_is_reported(rel):
+    """Negative control: the exemption is the named functions, not the whole file."""
+    sources = _package_sources()
+    sources[rel] += (
+        "\n\ndef unrelated_cache_revision(path):\n    return os.stat(path).st_ino\n"
     )
+    found = _stat_offenders(sources)
+    assert (rel, "stat", "unrelated_cache_revision") in found
+    assert (rel, "st_ino", "unrelated_cache_revision") in found
 
 
 # ------------------------------------------------------------------- R5-15

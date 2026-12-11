@@ -51,7 +51,9 @@ def add_build_qmap_parser(
 
 
 def _fail(message: str) -> int:
-    print(f"build-qmap: {message}", file=sys.stderr)
+    # One line: a name or an HDF5 error may hold line breaks.
+    text = message.replace("\r", "\\r").replace("\n", "\\n")
+    print(f"build-qmap: {text}", file=sys.stderr)
     return 1
 
 
@@ -82,8 +84,9 @@ def run_build_qmap(args: argparse.Namespace) -> int:
         )
         if args.overwrite and not load["inputs_complete"]:
             return _fail(
-                "the raw input uses virtual datasets whose source files cannot all "
-                "be determined; write to a new file instead of using --overwrite"
+                f"{args.raw}: its source files cannot all be determined (virtual "
+                "datasets or unresolved links); write to a new file instead of "
+                "using --overwrite"
             )
         metadata: dict[str, Any] = {
             **load["metadata"],
@@ -114,29 +117,44 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             if value is not None
         }
         if given:
-            kernel.confirm_geometry(given)
+            try:
+                kernel.confirm_geometry(given)
+            except ValueError as exc:
+                return _fail(f"{args.raw}: invalid geometry: {exc}")
         assumed = kernel.assumed_geometry()
         if assumed:
             return _fail(
-                f"assumed geometry: {', '.join(sorted(assumed))}; pass "
+                f"{args.raw}: assumed geometry: {', '.join(sorted(assumed))}; pass "
                 "--bcx/--bcy/--det-dist-mm/--pix-dim-mm/--energy-kev"
             )
         if args.mask and not kernel.load_mask(args.mask, key=args.mask_key):
             return _fail(
                 f"could not load a mask of the detector shape from {args.mask}"
             )
-        kernel.compute_partition(
-            mode="q-phi",
-            dq_num=args.dq_num,
-            sq_num=args.sq_num,
-            dp_num=args.dp_num,
-            sp_num=args.sp_num,
-        )
-        kernel.save_partition(
-            args.output,
-            input_paths=[*load["input_paths"], *([args.mask] if args.mask else [])],
-            replace=args.overwrite,
-        )
+        if args.overwrite and not kernel.mask_inputs_complete:
+            return _fail(
+                f"{args.mask}: its source files cannot all be determined (virtual "
+                "datasets or unresolved links); write to a new file instead of "
+                "using --overwrite"
+            )
+        try:
+            kernel.compute_partition(
+                mode="q-phi",
+                dq_num=args.dq_num,
+                sq_num=args.sq_num,
+                dp_num=args.dp_num,
+                sp_num=args.sp_num,
+            )
+        except ValueError as exc:  # PartitionValidationError, or a bad bin count
+            return _fail(f"{args.raw}: {exc}")
+        try:
+            kernel.save_partition(
+                args.output,
+                input_paths=[*load["input_paths"], *([args.mask] if args.mask else [])],
+                replace=args.overwrite,
+            )
+        except PartitionValidationError as exc:
+            return _fail(f"{args.output}: {exc}")
     except Exception as exc:
         # An unexpected error may have an empty or key-only message: name its type.
         return _fail(

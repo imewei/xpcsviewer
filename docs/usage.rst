@@ -222,7 +222,9 @@ Building a Q-map File
 ---------------------
 
 Build a standalone Q-map partition file from a raw detector file, without the
-GUI. The averaged frame range is recorded in the file.
+GUI. The averaged frame range is recorded in the file as ``source_frames``;
+when the reader cannot report the range, the file records a
+``source_frame_note`` saying so and no numeric range.
 
 .. code-block:: bash
 
@@ -255,12 +257,15 @@ Build-qmap Options
 
 Any geometry value the raw file does not provide must be given by its flag;
 otherwise the command fails and names the assumed values. The raw file, its
-metadata sidecar, the files behind an HDF5 external link and the mask file are
-never overwritten. When the raw data is an HDF5 virtual dataset its source files
-cannot all be determined, so ``--overwrite`` is refused (write to a new file
-instead); without ``--overwrite`` an existing output is never replaced. Exit status: 0 on
-success, 1 on a load, validation or write failure (one line on stderr), 2 on
-bad arguments, 130 if interrupted.
+metadata sidecar, the files behind an HDF5 external link or external storage
+(for the data, a metadata field or the mask) and the mask file are never
+overwritten. When the raw data, a metadata field or the mask is an HDF5
+virtual dataset, or reaches data through links or external storage that cannot
+be resolved, its source files cannot all be determined, so ``--overwrite``
+is refused (write to a new file instead); without ``--overwrite`` an existing
+output is never replaced. Exit status: 0 on success, 1 on a load, validation
+or write failure (exactly one line on stderr, naming the file; line breaks in
+a path are escaped), 2 on bad arguments, 130 if interrupted.
 
 Python API
 ==========

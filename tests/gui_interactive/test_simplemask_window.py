@@ -1352,6 +1352,7 @@ def test_assumed_geometry_shows_warning(qtbot, tmp_path, monkeypatch):
     no_question(monkeypatch)
     w.btn_save_partition.click()
     assert len(shown) == 1 and "energy" in shown[0]
+    assert str(tmp_path / "q.h5") in shown[0]  # names the file that was not saved
     assert not (tmp_path / "q.h5").exists()
 
 
@@ -1384,6 +1385,110 @@ def test_unreadable_destination_is_reported_not_raised(
     partition_window.btn_save_partition.click()
     assert calls == [] and str(loop) in partition_window.status_bar.currentMessage()
     assert [p.name for p in tmp_path.iterdir()] == ["loop.h5"]
+
+
+def _load_mask_file(window, monkeypatch, path):
+    """Run Load Mask on ``path`` (a 4x4 all-valid mask) and recompute the partition."""
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(path), ""))
+    window._on_load_mask()
+    window.btn_compute_partition.click()
+    assert window.kernel.new_partition is not None
+
+
+def test_loaded_mask_file_is_protected_by_save_partition(
+    partition_window, tmp_path, monkeypatch
+):
+    mask = tmp_path / "mask.h5"
+    with h5py.File(mask, "w") as f:
+        f["mask"] = np.ones((4, 4), np.uint8)
+    _load_mask_file(partition_window, monkeypatch, mask)
+    before = mask.read_bytes()
+    starts = []
+
+    def pick(*a, **k):
+        starts.append(a[2])
+        return (str(mask), "")
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", pick)
+    no_question(monkeypatch)
+    partition_window.btn_save_partition.click()
+    assert mask.read_bytes() == before
+    assert str(mask) in partition_window.status_bar.currentMessage()
+    # the dialog does not start on the file it would refuse
+    assert starts == [str(Path.home() / "qmap.h5")]
+
+
+def test_the_dialog_does_not_start_on_a_loaded_mask_even_by_default_name(
+    partition_window, tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    mask = home / "qmap.h5"  # the default save name is also a loaded mask
+    with h5py.File(mask, "w") as f:
+        f["mask"] = np.ones((4, 4), np.uint8)
+    _load_mask_file(partition_window, monkeypatch, mask)
+    starts = []
+
+    def cancel(*a, **k):
+        starts.append(a[2])
+        return ("", "")
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", cancel)
+    partition_window.btn_save_partition.click()
+    assert starts == [str(home)]
+
+
+def test_a_linked_mask_target_is_protected_by_save_partition(
+    partition_window, tmp_path, monkeypatch
+):
+    with h5py.File(tmp_path / "data.h5", "w") as f:
+        f["mask"] = np.ones((4, 4), np.uint8)
+    with h5py.File(tmp_path / "mask.h5", "w") as f:
+        f["mask"] = h5py.ExternalLink("data.h5", "/mask")
+    _load_mask_file(partition_window, monkeypatch, tmp_path / "mask.h5")
+    before = (tmp_path / "data.h5").read_bytes()
+    chooser(monkeypatch, tmp_path / "data.h5")
+    no_question(monkeypatch)
+    partition_window.btn_save_partition.click()
+    assert (tmp_path / "data.h5").read_bytes() == before
+
+
+def test_save_mask_may_still_replace_the_mask_it_loaded(
+    partition_window, tmp_path, monkeypatch
+):
+    mask = tmp_path / "mask.h5"
+    with h5py.File(mask, "w") as f:
+        f["mask"] = np.ones((4, 4), np.uint8)
+    _load_mask_file(partition_window, monkeypatch, mask)
+    chooser(monkeypatch, mask)
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes
+    )
+    partition_window._on_save_mask()
+    assert "Mask saved" in partition_window.status_bar.currentMessage()
+
+
+def test_virtual_mask_never_has_an_existing_partition_file_replaced(
+    partition_window, tmp_path, monkeypatch
+):
+    with h5py.File(tmp_path / "pieces.h5", "w") as f:
+        f["image"] = np.ones((4, 4), np.uint8)
+    with h5py.File(tmp_path / "mask.h5", "w") as f:
+        layout = h5py.VirtualLayout(shape=(4, 4), dtype="u1")
+        layout[...] = h5py.VirtualSource("pieces.h5", "/image", shape=(4, 4))
+        f.create_virtual_dataset("/mask", layout)
+    _load_mask_file(partition_window, monkeypatch, tmp_path / "mask.h5")
+    existing = tmp_path / "existing.h5"
+    existing.write_bytes(b"original")
+    chooser(monkeypatch, existing)
+    no_question(monkeypatch)
+    partition_window.btn_save_partition.click()
+    assert existing.read_bytes() == b"original"
+    assert "cannot all be determined" in partition_window.status_bar.currentMessage()
+    chooser(monkeypatch, tmp_path / "new.h5")
+    partition_window.btn_save_partition.click()
+    assert (tmp_path / "new.h5").exists()
 
 
 def test_raw_sidecar_is_protected(qtbot, tmp_path):
@@ -1433,6 +1538,26 @@ def _open_raw_with_partition(qtbot, path):
     return window
 
 
+def test_unknown_range_note_goes_through_the_window_into_the_saved_file(
+    qtbot, tmp_path, monkeypatch
+):
+    from xpcsviewer.simplemask.reader.beamlines.aps_8idi import APS8IDIReader
+
+    note = "averaged frame range unknown"
+    monkeypatch.setattr(APS8IDIReader, "frame_note", property(lambda self: note))
+    raw = _write_raw_scan(tmp_path / "stack.h5", np.full((2, 8, 8), 10.0))
+    window = _open_raw_with_partition(qtbot, raw)
+    metadata = window.kernel.metadata
+    assert metadata["source_frame_note"] == note and "source_frames" not in metadata
+    chooser(monkeypatch, tmp_path / "q.h5")
+    window.btn_save_partition.click()
+    saved = read_partition_file(tmp_path / "q.h5")
+    assert saved.frame_note == note and "source_frames" not in saved.attrs
+    with h5py.File(tmp_path / "q.h5", "r") as f:
+        assert f["/qmap"].attrs["source_frame_note"] == note
+        assert "source_frames" not in f["/qmap"].attrs
+
+
 def _save_both(window, monkeypatch, destination, answer):
     """Click Save Partition and run Save Mask against ``destination``."""
     chooser(monkeypatch, destination)
@@ -1453,7 +1578,7 @@ def test_virtual_raw_open_never_replaces_an_existing_file(qtbot, tmp_path, monke
     no_question(monkeypatch)
     statuses = _save_both(window, monkeypatch, existing, QMessageBox.StandardButton.Yes)
     assert existing.read_bytes() == b"original"
-    assert all("virtual datasets" in text for text in statuses)
+    assert all("cannot all be determined" in text for text in statuses)
 
 
 def test_virtual_raw_open_still_saves_to_a_new_name(qtbot, tmp_path, monkeypatch):
@@ -1515,3 +1640,100 @@ def test_unexpected_write_error_is_reported_not_raised(
     partition_window.btn_save_partition.click()
     message = partition_window.status_bar.currentMessage()
     assert str(destination) in message and str(error) in message
+
+
+def test_a_retargeted_viewer_source_still_protects_the_original(
+    qtbot, tmp_path, monkeypatch
+):
+    real, other, alias = (
+        tmp_path / "real.h5",
+        tmp_path / "other.h5",
+        tmp_path / "alias.h5",
+    )
+    real.write_bytes(b"original")
+    other.write_bytes(b"other")
+    symlink_or_skip(alias, real)
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    window.load_from_viewer(
+        np.full((4, 4), 10.0),
+        {
+            "bcx": 1.501,
+            "bcy": 1.5,
+            "det_dist": 5000.0,
+            "pix_dim": 0.075,
+            "energy": 10.0,
+            "source_file": str(alias),
+        },
+    )
+    window.btn_compute_partition.click()
+    alias.unlink()
+    alias.symlink_to(other)
+    no_question(monkeypatch)
+    statuses = _save_both(window, monkeypatch, real, QMessageBox.StandardButton.Yes)
+    assert real.read_bytes() == b"original"
+    assert all("refusing to write" in text for text in statuses), statuses
+
+
+def test_a_renamed_viewer_source_still_protects_the_file(qtbot, tmp_path, monkeypatch):
+    original, renamed = tmp_path / "original.h5", tmp_path / "renamed.h5"
+    original.write_bytes(b"original")
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    window.load_from_viewer(
+        np.full((4, 4), 10.0),
+        {
+            "bcx": 1.501,
+            "bcy": 1.5,
+            "det_dist": 5000.0,
+            "pix_dim": 0.075,
+            "energy": 10.0,
+            "source_file": str(original),
+        },
+    )
+    window.btn_compute_partition.click()
+    original.rename(renamed)
+    no_question(monkeypatch)
+    statuses = _save_both(window, monkeypatch, renamed, QMessageBox.StandardButton.Yes)
+    assert renamed.read_bytes() == b"original"
+    assert all("refusing to write" in text for text in statuses), statuses
+
+
+def test_a_renamed_loaded_mask_is_still_protected_by_save_partition(
+    partition_window, tmp_path, monkeypatch
+):
+    mask = tmp_path / "loaded-mask.h5"
+    with h5py.File(mask, "w") as f:
+        f["mask"] = np.ones((4, 4), np.uint8)
+    _load_mask_file(partition_window, monkeypatch, mask)
+    renamed = tmp_path / "renamed-mask.h5"
+    mask.rename(renamed)
+    before = renamed.read_bytes()
+    chooser(monkeypatch, renamed)
+    no_question(monkeypatch)  # refused by the dialog's own check, before asking
+    partition_window.btn_save_partition.click()
+    assert renamed.read_bytes() == before
+    assert "refusing to write" in partition_window.status_bar.currentMessage()
+
+
+def test_a_renamed_raw_sidecar_is_still_protected_by_save_partition(
+    qtbot, tmp_path, monkeypatch
+):
+    raw = tmp_path / "scan.h5"
+    with h5py.File(raw, "w") as f:
+        f["/entry/data/data"] = np.full((8, 8), 10.0)
+    sidecar = Path(
+        _write_raw_scan(
+            tmp_path / "scan_metadata.hdf", np.full((8, 8), 10.0), distance=4.0
+        )
+    )
+    window = _open_raw_with_partition(qtbot, raw)
+    assert str(sidecar) in window._raw_input_paths
+    renamed = tmp_path / "renamed-calibration.h5"
+    sidecar.rename(renamed)
+    before = renamed.read_bytes()
+    chooser(monkeypatch, renamed)
+    no_question(monkeypatch)  # refused by the dialog's own check, before asking
+    window.btn_save_partition.click()
+    assert renamed.read_bytes() == before
+    assert "refusing to write" in window.status_bar.currentMessage()

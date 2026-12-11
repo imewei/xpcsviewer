@@ -10,7 +10,10 @@ SHA-256 of the record (independent of on-disk integer widths and byte order).
 from __future__ import annotations
 
 import hashlib
+import json
+import ntpath
 import os
+import posixpath
 import struct
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -46,6 +49,22 @@ _SCALAR_UNITS = {
 _GEOMETRY_ATTRS = ("stype", "swing_angle_horizontal", "swing_angle_vertical")
 # Group attributes that become record fields instead of ``PartitionFile.attrs``.
 _CONSUMED_ATTRS = frozenset((*_GEOMETRY_ATTRS, "source_frame_note"))
+# Group attributes the writer sets itself; the record's values are never used.
+_WRITER_OWNED_ATTRS = frozenset(
+    (
+        "version",
+        "mask_source",
+        "content_sha256",
+        "layout_version",
+        "xpcsviewer_artifact",
+    )
+)
+# geometry_source: per kernel geometry key, where the value came from.
+_GEOMETRY_SOURCE_KEYS = frozenset(("bcx", "bcy", "det_dist", "pix_dim", "energy"))
+_GEOMETRY_SOURCES = frozenset(("file", "user", "fit"))
+# What a new file must carry besides the writer-owned constants.
+_REQUIRED_ATTRS = ("partition_options", "geometry_source")
+_REQUIRED_GEOMETRY = _GEOMETRY_ATTRS
 # geometry key -> dataset
 _GEOMETRY_KEYS = frozenset(
     (
@@ -141,6 +160,72 @@ def validate_partition(record: PartitionFile) -> None:
     _validate(record)
 
 
+def _loads_unique(text: Any, field: str) -> Any:
+    """``json.loads`` of ``text`` for ``field``: a repeated member name is refused.
+
+    Returns None for text that is not JSON.
+    """
+
+    def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        keys = [k for k, _ in pairs]
+        if len(set(keys)) != len(keys):
+            raise _fail(f"{field}: duplicate key in {text!r}")
+        return dict(pairs)
+
+    if not isinstance(text, str):
+        return None
+    try:
+        return json.loads(text, object_pairs_hook=no_duplicates)
+    except PartitionValidationError:
+        raise
+    except ValueError:
+        return None
+
+
+def _check_source_frames(value: Any) -> None:
+    """``{"begin", "end", "total"}`` as JSON: integers, ``0 <= begin < end <= total``."""
+    text = _decode(value)
+    frames = _loads_unique(text, "source_frames")
+    if (
+        not isinstance(frames, dict)
+        or set(frames) != {"begin", "end", "total"}
+        or not all(_is_int(v) for v in frames.values())
+    ):
+        raise _fail(
+            "source_frames: must be a JSON object of the integers begin, end and "
+            f"total, got {text!r}"
+        )
+    begin, end, total = frames["begin"], frames["end"], frames["total"]
+    if not 0 <= begin < end <= total:
+        raise _fail(
+            f"source_frames: need 0 <= begin < end <= total, got {begin}, {end}, {total}"
+        )
+
+
+def is_windows_rooted(path: str) -> bool:
+    """A Windows path with its drive and root, or a UNC share, spelled out
+    (``C:\\x``, ``C:/x``, ``\\\\server\\share\\x``). A lone leading backslash and
+    ``D:x`` are not: ``ntpath.isabs`` answers differently across Python versions."""
+    drive, rest = ntpath.splitdrive(path)
+    if drive[:2] in ("\\\\", "//"):  # UNC: a server and a share
+        return len([c for c in drive[2:].replace("/", "\\").split("\\") if c]) >= 2
+    return bool(drive) and rest[:1] in ("\\", "/")
+
+
+def _is_absolute(path: str) -> bool:
+    """Absolute on the platform that wrote it (a file may travel between them)."""
+    return posixpath.isabs(path) or is_windows_rooted(path)
+
+
+def _check_source_file(record: PartitionFile) -> None:
+    if not isinstance(record.source_file, str) or (
+        record.source_file and not _is_absolute(record.source_file)
+    ):
+        raise _fail(
+            f"source_file: must be an absolute path or empty, got {record.source_file!r}"
+        )
+
+
 def _validate(
     record: PartitionFile, after_v_lists: Callable[[], None] | None = None
 ) -> None:
@@ -180,8 +265,13 @@ def _validate(
                 )
     for name in ("map_names", "map_units"):
         value = getattr(record, name)
-        if len(value) != 2 or not all(_is_text(s) for s in value):
-            raise _fail(f"{name}: must be two strings, got {value!r}")
+        # A bare string of two characters has length 2 and character elements.
+        if (
+            not isinstance(value, (tuple, list))
+            or len(value) != 2
+            or not all(_is_text(s) for s in value)
+        ):
+            raise _fail(f"{name}: must be a pair of two strings, got {value!r}")
 
     if after_v_lists is not None:
         after_v_lists()
@@ -226,10 +316,18 @@ def _validate(
             raise _fail(f"{key}: must be finite and positive, got {value}")
 
     scattering = record.scattering
-    if scattering is not None and (
-        not isinstance(scattering, np.ndarray) or scattering.ndim != 2
-    ):
-        raise _fail("scattering: must be a 2-D array or None")
+    if scattering is not None:
+        if not isinstance(scattering, np.ndarray) or scattering.ndim != 2:
+            raise _fail("scattering: must be a 2-D array or None")
+        # Before any cast to float32: a complex image would silently lose its
+        # imaginary part, and another detector's image is not this partition's.
+        if scattering.dtype.kind not in "iuf":
+            raise _fail(f"scattering: unsupported dtype {scattering.dtype}")
+        if scattering.shape != record.mask.shape:
+            raise _fail(
+                f"scattering: shape {scattering.shape} must equal the mask shape "
+                f"{record.mask.shape}"
+            )
 
     if not _is_text(record.source_file):
         raise _fail(
@@ -239,6 +337,8 @@ def _validate(
         raise _fail(
             f"source_frame_note: must be valid UTF-8 text, got {record.frame_note!r}"
         )
+    if "source_frames" in record.attrs:
+        _check_source_frames(record.attrs["source_frames"])
     if "source_frames" in record.attrs and record.frame_note:
         raise _fail(
             "source_frames and source_frame_note are mutually exclusive: a known "
@@ -326,7 +426,7 @@ def _write(record: PartitionFile, tmp: str) -> None:
         q = f.create_group("qmap")
         # Extension attrs first; the writer-owned ones below always win.
         for key, value in record.attrs.items():
-            if key not in _CONSUMED_ATTRS:
+            if key not in _CONSUMED_ATTRS and key not in _WRITER_OWNED_ATTRS:
                 q.attrs[key] = value
         for key in _GEOMETRY_ATTRS:
             if key in record.geometry:
@@ -377,9 +477,37 @@ def _write(record: PartitionFile, tmp: str) -> None:
         if record.scattering is not None:
             _put(q, "scattering", np.asarray(record.scattering, dtype=np.float32))
 
+        # Writer-owned constants: whatever the record carried is replaced.
+        from xpcsviewer import __version__ as package_version
+
+        q.attrs["version"] = package_version
+        q.attrs["mask_source"] = "applied"
         q.attrs["content_sha256"] = partition_digest(record)
         q.attrs["layout_version"] = LAYOUT_VERSION
         q.attrs["xpcsviewer_artifact"] = "partition"
+
+
+def _require_provenance(record: PartitionFile) -> None:
+    """A new file always carries the layout's provenance (reading stays lenient)."""
+    for key in _REQUIRED_ATTRS:
+        if not isinstance(record.attrs.get(key), str):
+            raise _fail(f"{key}: required group attribute (a JSON string) is missing")
+    source = _loads_unique(record.attrs["geometry_source"], "geometry_source")
+    if (
+        not isinstance(source, dict)
+        or set(source) != _GEOMETRY_SOURCE_KEYS
+        or not all(
+            isinstance(v, str) and v in _GEOMETRY_SOURCES for v in source.values()
+        )
+    ):
+        raise _fail(
+            "geometry_source: must be a JSON object with the keys "
+            f"{sorted(_GEOMETRY_SOURCE_KEYS)}, each one of {sorted(_GEOMETRY_SOURCES)} "
+            f"(an assumed value is never saved), got {record.attrs['geometry_source']!r}"
+        )
+    for key in _REQUIRED_GEOMETRY:
+        if key not in record.geometry:
+            raise _fail(f"{key}: required geometry field is missing")
 
 
 def write_partition_file(
@@ -387,6 +515,7 @@ def write_partition_file(
     path: str | os.PathLike[str],
     *,
     input_paths: Iterable[str] = (),
+    input_identities: Iterable[tuple[int, int]] = (),
     replace: bool = False,
     confirmed_identity: FileIdentity | None = None,
 ) -> None:
@@ -397,17 +526,14 @@ def write_partition_file(
         ExportCollisionError, FileExistsError, ValueError: see ``publish_file``.
     """
     validate_partition(record)
-    if not isinstance(record.source_file, str) or (
-        record.source_file and not os.path.isabs(record.source_file)
-    ):
-        raise _fail(
-            f"source_file: must be an absolute path or empty, got {record.source_file!r}"
-        )
+    _require_provenance(record)
+    _check_source_file(record)
     publish_file(
         path,
         lambda tmp: _write(record, tmp),
         replace=replace,
         input_paths=input_paths,
+        input_identities=input_identities,
         confirmed_identity=confirmed_identity,
     )
 
@@ -636,6 +762,7 @@ def parse_partition_group(
     )
     _validate(record, lambda: _check_v_list_attrs(group, record))
     if versioned:
+        _check_source_file(record)
         stored = _decode(attrs.get("content_sha256"))
         if stored is None:
             raise _fail("content_sha256: attribute is missing from a versioned file")
@@ -647,12 +774,28 @@ def parse_partition_group(
 def read_partition_file(
     path: str | os.PathLike[str], *, length_unit: Literal["m", "mm"] | None = None
 ) -> PartitionFile:
-    """Read and validate the ``/qmap`` group of the partition file at ``path``."""
-    with h5py.File(path, "r") as f:
-        try:
-            qmap = f["/qmap"]
-        except KeyError:
-            raise _fail(
-                f"/qmap: group not found in {os.fspath(path)} (or its link is dangling)"
-            ) from None
-        return parse_partition_group(qmap, length_unit=length_unit)
+    """Read and validate the ``/qmap`` group of the partition file at ``path``.
+
+    Every failure names ``path``.
+    """
+    name = os.fspath(path)
+    try:
+        with h5py.File(path, "r") as f:
+            try:
+                qmap = f["/qmap"]
+            except KeyError:
+                missing = _fail(
+                    f"/qmap: group not found in {name} (or its link is dangling)"
+                )
+                missing.names_file = True
+                raise missing from None
+            return parse_partition_group(qmap, length_unit=length_unit)
+    except PartitionValidationError as exc:
+        if getattr(exc, "names_file", False):
+            raise
+        raise _fail(f"{name}: {exc}") from exc
+    except OSError as exc:
+        # HDF5's own text (a truncated file, say) often omits the file.
+        if type(exc) is OSError:
+            raise OSError(f"{name}: {exc}") from exc
+        raise

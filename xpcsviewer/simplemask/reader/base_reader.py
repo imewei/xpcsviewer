@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import abc
 import logging
-import os
 from typing import Any
 
 import numpy as np
+
+from .io_utils import file_ids, with_real_paths
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,9 @@ class FileReader(abc.ABC):
         self.scat: np.ndarray | None = None
         # Metadata files inspected (beyond ``fname``), even those that failed.
         self._metadata_inputs: list[str] = []
+        # Metadata fields whose source files cannot all be listed (virtual or
+        # unresolved).
+        self._metadata_unverified: list[str] = []
 
     @property
     def frame_count(self) -> int | None:
@@ -99,8 +103,11 @@ class FileReader(abc.ABC):
 
     @property
     def inputs_complete(self) -> bool:
-        """Whether :attr:`input_paths` lists every file read (False: virtual datasets)."""
-        return True
+        """Whether :attr:`input_paths` lists every file read.
+
+        False for virtual datasets and unresolved links.
+        """
+        return not self._metadata_unverified
 
     @property
     def input_paths(self) -> tuple[str, ...]:
@@ -110,18 +117,25 @@ class FileReader(abc.ABC):
         symlinks the way the reader did, followed by the resolved real path of
         each existing file as of this call.
         """
+        return with_real_paths([self.fname, *self._data_inputs, *self._sidecar_files()])
+
+    def _sidecar_files(self) -> list[str]:
+        """Metadata files read, listed once for :attr:`input_paths` and ids."""
         meta_fname = (self.metadata or {}).get("meta_fname")
-        found = [
-            self.fname,
-            *self._data_inputs,
+        return [
             *self._metadata_inputs,
             *([meta_fname] if isinstance(meta_fname, str) else []),
         ]
-        paths = [p if os.path.isabs(p) else os.path.join(os.getcwd(), p) for p in found]
-        # Also the real files behind the spellings now: a link retargeted later
-        # must not unprotect what was read.
-        real = [os.path.realpath(p) for p in paths if os.path.exists(p)]
-        return tuple(dict.fromkeys([*paths, *real]))
+
+    @property
+    def input_ids(self) -> tuple[tuple[int, int], ...]:
+        """Device and inode of the data file and the metadata files read.
+
+        Taken with :attr:`input_paths`, so a file renamed later is still the
+        input. Files reached only through links, virtual datasets or external
+        storage are protected by path alone.
+        """
+        return file_ids([self.fname, *self._sidecar_files()])
 
     def prepare_data(
         self, *args: Any, metadata_fname: str | None = None, **kwargs: Any

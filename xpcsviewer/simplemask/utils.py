@@ -507,7 +507,8 @@ def validate_partition_maps(
 ) -> None:
     """Validate that mask, dynamic and static maps form a nested partition.
 
-    Requires equal 2-D shapes, integer maps, ``(mask>0) == (dynamic>0) == (static>0)``,
+    Requires equal 2-D shapes, signed or unsigned integer maps (kind ``i``/``u``),
+    no negative label, ``(mask>0) == (dynamic>0) == (static>0)``,
     at least one valid pixel, compact labels 1..K in each map, and every static bin
     inside exactly one dynamic bin.
 
@@ -520,7 +521,8 @@ def validate_partition_maps(
             f"{mask.shape}, {dynamic.shape}, {static.shape}"
         )
     for name, arr in (("dynamic", dynamic), ("static", static)):
-        if not np.issubdtype(arr.dtype, np.integer):
+        # Kind, not issubdtype: NumPy counts timedelta64 as an integer subtype.
+        if arr.dtype.kind not in "iu":
             raise PartitionValidationError(
                 f"{name} map must have an integer dtype, got {arr.dtype}"
             )
@@ -531,6 +533,10 @@ def validate_partition_maps(
         if not np.array_equal(valid, arr > 0):
             raise PartitionValidationError(
                 f"{name} map labels (>0) do not coincide with the valid pixels of the mask"
+            )
+        if (arr < 0).any():
+            raise PartitionValidationError(
+                f"{name} map labels must not be negative (0 marks an excluded pixel)"
             )
         labels = np.unique(arr[valid])
         if not np.array_equal(labels, np.arange(1, labels.size + 1)):

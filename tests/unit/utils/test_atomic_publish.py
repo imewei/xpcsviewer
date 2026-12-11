@@ -161,6 +161,22 @@ def test_file_appearing_for_a_name_seen_as_new_survives(tmp_path):
     assert dst.read_bytes() == b"theirs" and list(tmp_path.iterdir()) == [dst]
 
 
+def test_a_confirmation_without_replace_is_refused_before_anything_is_written(
+    tmp_path,
+):
+    dst = tmp_path / "a"
+    dst.write_bytes(b"old")
+    write = Mock()
+
+    with pytest.raises(ValueError, match="requires replace=True"):
+        publish_file(
+            str(dst), write, replace=False, confirmed_identity=file_identity(dst)
+        )
+
+    write.assert_not_called()
+    assert dst.read_bytes() == b"old" and list(tmp_path.iterdir()) == [dst]
+
+
 def test_blanket_overwrite_replaces_whatever_is_there(tmp_path):
     dst = tmp_path / "a"
     dst.write_bytes(b"old")
@@ -333,3 +349,63 @@ def test_close_failure_on_the_reservation_leaves_no_staging_file(tmp_path, monke
     with pytest.raises(OSError, match="io error"):
         publish_file(str(tmp_path / "a"), put(b"x"))
     assert list(tmp_path.iterdir()) == []
+
+
+def test_publish_refuses_a_destination_with_an_input_identity(tmp_path):
+    src = tmp_path / "renamed.h5"
+    src.write_bytes(b"source")
+    st = os.stat(src)
+    with pytest.raises(ExportCollisionError):
+        publish_file(
+            str(src),
+            put(b"new"),
+            replace=True,
+            input_identities=[(st.st_dev, st.st_ino)],
+        )
+    assert src.read_bytes() == b"source"
+    assert [p.name for p in tmp_path.iterdir()] == ["renamed.h5"]
+
+
+def test_an_identity_with_a_zero_inode_is_ignored(tmp_path):
+    target = tmp_path / "t.h5"
+    target.write_bytes(b"old")
+    publish_file(
+        str(target),
+        put(b"new"),
+        replace=True,
+        input_identities=[(os.stat(target).st_dev, 0)],
+    )
+    assert target.read_bytes() == b"new"
+
+
+def _zero_inodes(monkeypatch, *paths):
+    """Make ``os.stat`` report inode 0 (as some Windows file systems do) for ``paths``."""
+    real_stat = os.stat
+    targets = {os.path.realpath(p) for p in paths}
+
+    def stat(path, *args, **kwargs):
+        st = real_stat(path, *args, **kwargs)
+        if os.path.realpath(path) in targets:
+            fields = list(st)
+            fields[1] = 0
+            return os.stat_result(fields)
+        return st
+
+    monkeypatch.setattr(os, "stat", stat)
+
+
+def test_unknown_inodes_do_not_make_two_files_the_same(tmp_path, monkeypatch):
+    source, other = tmp_path / "source.h5", tmp_path / "other.h5"
+    source.write_bytes(b"source")
+    other.write_bytes(b"other")
+    _zero_inodes(monkeypatch, source, other)
+    publish_file(
+        str(other),
+        put(b"new"),
+        replace=True,
+        input_paths=[str(source)],
+        input_identities=[(os.stat(source).st_dev, 0)],
+    )
+    assert other.read_bytes() == b"new" and source.read_bytes() == b"source"
+    with pytest.raises(ExportCollisionError):  # the path still protects it
+        publish_file(str(source), put(b"new"), replace=True, input_paths=[str(source)])

@@ -43,6 +43,7 @@ def publish_file(
     *,
     replace: bool = False,
     input_paths: Iterable[str] = (),
+    input_identities: Iterable[tuple[int, int]] = (),
     confirmed_identity: FileIdentity | None = None,
 ) -> None:
     """Write via ``write(tmp_path)`` and publish the result at ``destination``.
@@ -56,10 +57,11 @@ def publish_file(
     if confirmed_identity is not None and not replace:
         raise ValueError("confirmed_identity requires replace=True")
     input_paths = tuple(input_paths)  # ExportGuard consumes its argument
+    input_identities = tuple(input_identities)
     given = os.fspath(destination)
     destination = os.path.realpath(given)
 
-    ExportGuard(input_paths).claim(destination)
+    ExportGuard(input_paths, input_identities).claim(destination)
     directory, name = os.path.split(destination)
     # Reserve the staging name exclusively: only a file we created is ever unlinked.
     for _ in range(_STAGING_ATTEMPTS):
@@ -83,7 +85,9 @@ def publish_file(
         except FileNotFoundError:
             mode = fresh_file_mode(directory)
         os.chmod(tmp, mode)
-        ExportGuard(input_paths).claim(destination)  # alias made during write
+        ExportGuard(input_paths, input_identities).claim(
+            destination
+        )  # alias made during write
         if os.path.realpath(given) != destination:
             raise FileExistsError(
                 f"{given} was retargeted during the write: changed after you "

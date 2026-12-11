@@ -143,3 +143,42 @@ class TestReadNexusMetadata:
             f.create_dataset("/entry/data/data", data=np.zeros((2, 2)))
         with pytest.raises(FileNotFoundError):
             read_nexus_metadata(fname, KEYMAP)
+
+
+class TestInputsOfLinkedFields:
+    def test_files_a_field_is_linked_to_are_listed_before_the_read(self, tmp_path):
+        fname = str(tmp_path / "data.h5")
+        _write_nexus(fname)
+        with h5py.File(tmp_path / "calibration.h5", "w") as f:
+            f["energy"] = 21.0
+        with h5py.File(fname, "r+") as f:
+            del f["/entry/instrument/incident_beam/incident_energy"]
+            f["/entry/instrument/incident_beam/incident_energy"] = h5py.ExternalLink(
+                "calibration.h5", "/energy"
+            )
+        inspected: list[str] = []
+        unverified: list[str] = []
+        values = read_keymap(fname, KEYMAP, OPTIONAL, inspected, unverified)
+        assert values["energy"] == pytest.approx(21.0)
+        assert str(tmp_path / "calibration.h5") in inspected
+        assert unverified == []
+
+    def test_a_virtual_field_is_reported_unverified(self, tmp_path):
+        fname = str(tmp_path / "data.h5")
+        _write_nexus(fname)
+        with h5py.File(tmp_path / "pieces.h5", "w") as f:
+            f["energy"] = np.array([13.0])
+        with h5py.File(fname, "r+") as f:
+            del f["/entry/instrument/incident_beam/incident_energy"]
+            layout = h5py.VirtualLayout(shape=(1,), dtype="f8")
+            layout[...] = h5py.VirtualSource("pieces.h5", "/energy", shape=(1,))
+            f.create_virtual_dataset(
+                "/entry/instrument/incident_beam/incident_energy", layout
+            )
+        inspected: list[str] = []
+        unverified: list[str] = []
+        read_nexus_metadata(
+            fname, KEYMAP, OPTIONAL, inspected=inspected, unverified=unverified
+        )
+        assert unverified == ["/entry/instrument/incident_beam/incident_energy"]
+        assert str(tmp_path / "pieces.h5") in inspected

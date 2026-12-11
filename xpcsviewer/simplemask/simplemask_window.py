@@ -177,7 +177,9 @@ class SimpleMaskWindow(QMainWindow):
         self._raw_source_path: str | None = None
         self._raw_source_frame_count: int | None = None
         self._raw_input_paths: tuple[str, ...] = ()
-        # False: the raw data comes from files that cannot all be listed (VDS).
+        self._raw_input_ids: tuple[tuple[int, int], ...] = ()
+        # False: the raw data comes from files that cannot all be listed (VDS,
+        # unresolved links or external storage).
         self._raw_inputs_complete = True
         self._raw_preview_worker: RawFramePreviewWorker | None = None
         self._raw_preview_pending: tuple[str, int, int, int] | None = None
@@ -441,7 +443,7 @@ class SimpleMaskWindow(QMainWindow):
 
         inputs = self._protected_paths()
         try:
-            ExportGuard(inputs).claim(file_path, "mask")
+            self._export_guard(inputs).claim(file_path, "mask")
         except ExportCollisionError as exc:
             self._report_failed_save("mask", file_path, exc)
             return
@@ -483,10 +485,26 @@ class SimpleMaskWindow(QMainWindow):
         Returns the final path and the identity of the existing file the user
         agreed to replace (``None`` for a new name).
         """
+        # A partition is built from the loaded masks too: none may be replaced.
+        inputs = [
+            *self._protected_paths(),
+            *(self.kernel.mask_inputs if self.kernel else ()),
+        ]
+        start = str(Path.home())
+        # never start the dialog on a file this save would refuse
+        for candidate in (self._last_save_path, str(Path.home() / default_name)):
+            if not candidate:
+                continue
+            try:
+                self._export_guard(inputs, masks=True).claim(candidate)
+            except (OSError, ExportCollisionError):
+                continue
+            start = candidate
+            break
         file_path, _ = QFileDialog.getSaveFileName(
             self,
             title,
-            self._last_save_path or str(Path.home() / default_name),
+            start,
             "HDF5 Files (*.h5 *.hdf5);;All Files (*)",
             options=QFileDialog.Option.DontConfirmOverwrite,
         )
@@ -496,7 +514,7 @@ class SimpleMaskWindow(QMainWindow):
             file_path += ".h5"
 
         try:
-            ExportGuard(self._protected_paths()).claim(file_path)
+            self._export_guard(inputs, masks=True).claim(file_path)
             identity = file_identity(file_path)
         except (OSError, ExportCollisionError) as exc:
             self._report_failed_save(
@@ -533,10 +551,14 @@ class SimpleMaskWindow(QMainWindow):
                 path,
                 input_paths=self._protected_paths(),
                 replace=identity is not None,
+                input_identities=self._raw_input_ids,
                 confirmed_identity=identity,
             )
-        except (PartitionValidationError, PartitionUnavailableError) as exc:
+        except PartitionUnavailableError as exc:
             QMessageBox.warning(self, "Partition Not Saved", str(exc))
+            return
+        except PartitionValidationError as exc:
+            QMessageBox.warning(self, "Partition Not Saved", f"{path}: {exc}")
             return
         except (OSError, ExportCollisionError) as exc:
             self._report_failed_save("partition", path, exc)
@@ -549,19 +571,40 @@ class SimpleMaskWindow(QMainWindow):
         logger.info(f"Saved partition to {path}")
 
     def _refuse_replacing_with_unlisted_inputs(self, what: str, path: str) -> bool:
-        """Refuse replacing an existing file when the raw input's files are unknown."""
-        if self._raw_inputs_complete:
+        """Refuse replacing an existing file when an input's files are unknown."""
+        unlisted = []
+        if not self._raw_inputs_complete:
+            unlisted.append("raw input")
+        if what == "partition" and self.kernel and not self.kernel.mask_inputs_complete:
+            unlisted.append("loaded mask")
+        if not unlisted:
             return False
         self._report_failed_save(
             what,
             path,
             RuntimeError(
-                "The raw input uses virtual datasets whose source files cannot all "
-                "be determined; choose a new file name instead of replacing an "
-                "existing file."
+                f"The {' and the '.join(unlisted)} "
+                f"{'has' if len(unlisted) == 1 else 'have'} source files that "
+                "cannot all be determined (virtual datasets or unresolved links); "
+                "choose a new file name instead of replacing an existing file."
             ),
         )
         return True
+
+    def _export_guard(self, inputs: list[str], *, masks: bool = False) -> ExportGuard:
+        """A guard over ``inputs`` and the installed source's inode (a rename);
+        ``masks`` adds the loaded mask files' inodes (a partition is built from them)."""
+        if not self.kernel:
+            return ExportGuard(inputs)
+        if masks:
+            return ExportGuard(inputs, self._partition_identities())
+        return ExportGuard(inputs, self.kernel.source_identities())
+
+    def _partition_identities(self) -> tuple[tuple[int, int], ...]:
+        """Inodes a partition is built from: the image source, the raw loader's
+        files and the loaded masks, whatever they were renamed to since."""
+        kernel_ids = self.kernel.input_identities() if self.kernel else ()
+        return (*kernel_ids, *self._raw_input_ids)
 
     def _protected_paths(self) -> list[str]:
         """Files the editor or the viewer has open: no export may write to them.
@@ -572,9 +615,8 @@ class SimpleMaskWindow(QMainWindow):
         """
         paths = [self._raw_source_path] if self._raw_source_path else []
         paths += self._raw_input_paths
-        source = self.kernel.metadata.get("source_file") if self.kernel else None
-        if isinstance(source, str) and source:
-            paths.append(source)
+        if self.kernel:
+            paths += self.kernel.source_inputs()
         vk = getattr(self.parent_viewer, "vk", None)
         if vk is not None:
             paths += [os.path.join(vk.path, name) for name in vk.target.copy()]
@@ -822,6 +864,7 @@ class SimpleMaskWindow(QMainWindow):
                 result["frame_count"],
                 input_paths=result["input_paths"],
                 inputs_complete=result["inputs_complete"],
+                input_ids=result["input_ids"],
             )
             if result["metadata_is_placeholder"]:
                 self.status_bar.showMessage(
@@ -865,10 +908,12 @@ class SimpleMaskWindow(QMainWindow):
         frame_count: int | None,
         input_paths: tuple[str, ...] = (),
         inputs_complete: bool = True,
+        input_ids: tuple[tuple[int, int], ...] = (),
     ) -> None:
         self._invalidate_raw_preview()
         self._raw_source_path = path
         self._raw_input_paths = tuple(input_paths)
+        self._raw_input_ids = tuple(input_ids)
         self._raw_inputs_complete = inputs_complete
         self._raw_source_frame_count = frame_count
         with (
