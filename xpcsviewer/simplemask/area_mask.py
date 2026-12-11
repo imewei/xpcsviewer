@@ -164,7 +164,30 @@ class MaskList(MaskBase):
 
         Args:
             zero_loc: Array of shape (2, N) with [rows, cols] of masked pixels
+
+        Raises:
+            ValueError: zero_loc is not a (2, N) integer array, or an index lies
+                outside the detector.
         """
+        if zero_loc is not None:
+            loc = np.asarray(zero_loc)
+            if loc.ndim != 2 or loc.shape[0] != 2:
+                msg = f"zero_loc must have shape (2, N), got {loc.shape}"
+                raise ValueError(msg)
+            if loc.size and loc.dtype.kind not in "iu":
+                msg = f"zero_loc must hold integer indices, got dtype {loc.dtype}"
+                raise ValueError(msg)
+            for axis, size, name in (
+                (0, self.shape[0], "row"),
+                (1, self.shape[1], "column"),
+            ):
+                bad = np.flatnonzero((loc[axis] < 0) | (loc[axis] >= size))
+                if bad.size:
+                    msg = (
+                        f"zero_loc {name} index {loc[axis][bad[0]]} (position "
+                        f"{bad[0]}) is outside [0, {size})"
+                    )
+                    raise ValueError(msg)
         self.zero_loc = zero_loc
 
 
@@ -359,6 +382,10 @@ class MaskArray(MaskBase):
             self.zero_loc = np.array(np.nonzero(arr))
 
 
+class EmptyMaskError(ValueError):
+    """An Apply would exclude every pixel of the detector."""
+
+
 class MaskAssemble:
     """Manager for combining multiple mask types with undo/redo support.
 
@@ -373,10 +400,16 @@ class MaskAssemble:
         mask_record: List of historical mask states.
         mask_ptr: Index into *mask_record* for the current state.
         layer_record: Per-state layer arrays; the combined mask is their AND.
+        side_record: Per-state ``{"blemish_sources", "group_labels"}``, parallel
+            to *layer_record*.
+        revision: Counts every change of the applied state (a push, or an
+            undo, redo or reset that moves *mask_ptr*).
     """
 
     # Re-applying one of these replaces its previous layer instead of adding to it.
-    REPLACING_TARGETS: frozenset[str] = frozenset({"mask_draw", "mask_parameter"})
+    REPLACING_TARGETS: frozenset[str] = frozenset(
+        {"mask_draw", "mask_parameter", "mask_threshold"}
+    )
 
     def __init__(
         self,
@@ -421,6 +454,10 @@ class MaskAssemble:
             base = np.ones(shape, dtype=bool)
         self.mask_record: list[np.ndarray] = [base]
         self.layer_record: list[dict[str, np.ndarray]] = [{"accumulated": base}]
+        self.side_record: list[dict[str, Any]] = [
+            {"blemish_sources": (), "group_labels": None}
+        ]
+        self.revision = 0
         self.mask_ptr = 0
         # 0: no mask; 1: apply the default mask
         self.mask_ptr_min = 0
@@ -433,30 +470,88 @@ class MaskAssemble:
         """
         self.qmap = qmap_all
 
-    def apply(self, target: str | None) -> np.ndarray:
+    def _layer_key(self, target: str) -> str:
+        """History layer a target is written to; only some targets replace theirs."""
+        if target in self.REPLACING_TARGETS or target == "mask_blemish":
+            return target
+        return "accumulated"
+
+    def _stage(self, target: str) -> tuple[dict[str, np.ndarray], np.ndarray]:
+        """Return the layers and combined mask that applying *target* would give."""
+        new_layer = self.get_one_mask(target)
+        # Unchanged layers are shared by reference with the previous state.
+        layers = dict(self._layers_at(self.mask_ptr))
+        key = self._layer_key(target)
+        old_layer = layers.get(key)
+        if target not in self.REPLACING_TARGETS and old_layer is not None:
+            new_layer = np.logical_and(old_layer, new_layer)
+        layers[key] = new_layer
+        # np.logical_and.reduce allocates, so the result is safe to push to history.
+        return layers, np.logical_and.reduce(list(layers.values()))
+
+    def combined_with(self, target: str) -> np.ndarray:
+        """Return the combined mask ``apply(target)`` would give, without applying."""
+        return self._stage(target)[1]
+
+    def apply(
+        self,
+        target: str | None,
+        *,
+        blemish_source: str | None = None,
+        group_labels: np.ndarray | None = None,
+    ) -> np.ndarray:
         """Apply a mask type and add to history.
 
         Args:
             target: Mask type key (e.g., "mask_draw", "mask_threshold")
                    or None to return current mask
+            blemish_source: ``"<file>:<dataset>"`` the blemish layer came from;
+                required for ``"mask_blemish"``, ignored otherwise.
+            group_labels: Integer labels of ``self.shape``, stored with this
+                state; None keeps the previous state's labels.
 
         Returns:
             Current combined mask array
+
+        Raises:
+            ValueError: a blemish apply has no source, or group_labels is not an
+                int32-representable integer array of ``self.shape``.
+            EmptyMaskError: the result would exclude every pixel. Nothing is
+                changed in that case.
         """
         if target is None:
             return self.get_mask()
+        if target == "mask_blemish" and not blemish_source:
+            msg = "applying mask_blemish needs blemish_source (file and dataset)"
+            raise ValueError(msg)
+        labels = None
+        if group_labels is not None:
+            raw = np.asarray(group_labels)
+            if raw.shape != self.shape:
+                msg = f"group_labels shape {raw.shape} does not match {self.shape}"
+                raise ValueError(msg)
+            info = np.iinfo(np.int32)
+            if raw.dtype.kind not in "iub" or (
+                raw.size and (raw.min() < info.min or raw.max() > info.max)
+            ):
+                msg = f"group_labels must be integers within int32, got {raw.dtype}"
+                raise ValueError(msg)
+            labels = raw.astype(np.int32)  # astype copies; later edits can't leak in
+            labels.flags.writeable = False
 
-        new_layer = self.get_one_mask(target)
-        # Unchanged layers are shared by reference with the previous state.
-        layers = dict(self._layers_at(self.mask_ptr))
-        key = target if target in self.REPLACING_TARGETS else "accumulated"
-        old_layer = layers.get(key)
-        if key == "accumulated" and old_layer is not None:
-            new_layer = np.logical_and(old_layer, new_layer)
-        layers[key] = new_layer
-        # np.logical_and.reduce allocates, so `combined` is safe to push to history.
-        combined = np.logical_and.reduce(list(layers.values()))
+        layers, combined = self._stage(target)
+        if not combined.any():
+            msg = f"applying {target} would exclude every pixel"
+            raise EmptyMaskError(msg)
 
+        prior = self._layers_at(self.mask_ptr)
+        old_layer = prior.get(self._layer_key(target))
+        new_layer = layers[self._layer_key(target)]
+        sides = self._sides_at(self.mask_ptr)
+        sources = sides["blemish_sources"]
+        if target == "mask_blemish":
+            sources = (*sources, blemish_source)
+        kept = sides["group_labels"]
         # A missing layer excludes nothing, i.e. it is all True. Comparing the
         # layer itself keeps edits hidden under existing exclusions undoable.
         layer_changed = (
@@ -464,11 +559,16 @@ class MaskAssemble:
             if old_layer is None
             else not np.array_equal(old_layer, new_layer)
         )
+        labels_changed = labels is not None and (
+            kept is None or not np.array_equal(kept, labels)
+        )
         # Short-circuit change detection: compare nonzero counts first (integer
         # comparison) before falling back to the full O(H*W) element scan.
         last = self.mask_record[self.mask_ptr]
         changed = (
             layer_changed
+            or sources != sides["blemish_sources"]
+            or labels_changed
             or combined.sum() != last.sum()
             or not np.array_equal(last, combined)
         )
@@ -477,23 +577,37 @@ class MaskAssemble:
             # mask_record may have been extended directly; keep the lists aligned.
             while len(self.layer_record) < self.mask_ptr + 1:
                 self.layer_record.append(self._layers_at(len(self.layer_record)))
+            while len(self.side_record) < self.mask_ptr + 1:
+                self.side_record.append(self._sides_at(len(self.side_record)))
             # Remove any redo states beyond current pointer
             while len(self.mask_record) > self.mask_ptr + 1:
                 self.mask_record.pop()
             while len(self.layer_record) > self.mask_ptr + 1:
                 self.layer_record.pop()
+            while len(self.side_record) > self.mask_ptr + 1:
+                self.side_record.pop()
             self.mask_record.append(combined)
             self.layer_record.append(layers)
+            self.side_record.append(
+                {
+                    "blemish_sources": sources,
+                    "group_labels": kept if labels is None else labels,
+                }
+            )
             self.mask_ptr += 1
+            self.revision += 1
 
             # Enforce bounded history. Pop the oldest undo state after the
             # baseline so reset still returns to it, and never the new state.
+            # The ptr drop is a trim, not a state change: revision stays.
             cap = max(self.max_history, 2) + self.mask_ptr_min
             oldest = self.mask_ptr_min + 1
             while len(self.mask_record) > cap:
                 self.mask_record.pop(oldest)
                 if len(self.layer_record) > oldest:
                     self.layer_record.pop(oldest)
+                if len(self.side_record) > oldest:
+                    self.side_record.pop(oldest)
                 self.mask_ptr -= 1
         return combined
 
@@ -522,6 +636,7 @@ class MaskAssemble:
         Args:
             action: One of "undo", "redo", or "reset"
         """
+        before = self.mask_ptr
         if action == "undo":
             if self.mask_ptr > self.mask_ptr_min:
                 self.mask_ptr -= 1
@@ -534,7 +649,11 @@ class MaskAssemble:
                 self.mask_record.pop()
             while len(self.layer_record) > 1 + self.mask_ptr_min:
                 self.layer_record.pop()
+            while len(self.side_record) > 1 + self.mask_ptr_min:
+                self.side_record.pop()
             self.mask_ptr = self.mask_ptr_min
+        if self.mask_ptr != before:
+            self.revision += 1
 
     def _layers_at(self, ptr: int) -> dict[str, np.ndarray]:
         """Return the layers of history entry *ptr*.
@@ -545,6 +664,23 @@ class MaskAssemble:
         if ptr < len(self.layer_record):
             return self.layer_record[ptr]
         return {"accumulated": self.mask_record[ptr]}
+
+    def _sides_at(self, ptr: int) -> dict[str, Any]:
+        """Return the side record (blemish sources, group labels) of entry *ptr*.
+
+        Entries added to ``mask_record`` directly have none: the empty record.
+        """
+        if ptr < len(self.side_record):
+            return self.side_record[ptr]
+        return {"blemish_sources": (), "group_labels": None}
+
+    def blemish_sources(self) -> tuple[str, ...]:
+        """Blemish files applied up to the current history state, in order."""
+        return self._sides_at(self.mask_ptr)["blemish_sources"]
+
+    def current_group_labels(self) -> np.ndarray | None:
+        """The group labels stored with the current state (read-only; None if none)."""
+        return self._sides_at(self.mask_ptr)["group_labels"]
 
     def current_layer(self, name: str) -> np.ndarray | None:
         """The layer ``name`` of the current history state (None if never applied)."""
@@ -587,6 +723,10 @@ class MaskAssemble:
         """Get the blemish mask (pixels marked as bad in blemish file).
 
         Returns:
-            Boolean array where True = valid pixel, False = blemish pixel
+            Boolean array where True = valid pixel, False = blemish pixel. Only an
+            applied blemish layer counts; an evaluated one is not yet in history.
         """
-        return self.workers["mask_blemish"].get_mask()
+        layer = self._layers_at(self.mask_ptr).get("mask_blemish")
+        if layer is None:
+            return np.ones(self.mask_record[self.mask_ptr].shape, dtype=bool)
+        return layer.copy()

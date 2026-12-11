@@ -17,6 +17,16 @@ import numpy as np
 import pytest
 
 
+def _apply_blemish(ma, tmp_path, zero_loc):
+    """Apply a blemish file that marks *zero_loc* ([rows], [cols]) as bad."""
+    keep = np.ones(ma.shape, dtype=np.int32)
+    keep[tuple(np.asarray(zero_loc))] = 0
+    with h5py.File(tmp_path / "blemish.h5", "w") as f:
+        f.create_dataset("mask", data=keep)
+    ma.evaluate("mask_blemish", fname=str(tmp_path / "blemish.h5"), key="mask")
+    ma.apply("mask_blemish", blemish_source="blemish.h5:mask")
+
+
 class TestMaskAssembleBlemishProperty:
     """Tests for the blemish property in MaskAssemble."""
 
@@ -79,8 +89,9 @@ class TestBlemishMaskEvaluation:
         with h5py.File(blemish_file, "w") as f:
             f.create_dataset("mask", data=blemish_mask)
 
-        # Load the blemish file
+        # Load and apply the blemish file
         ma.evaluate("mask_blemish", fname=str(blemish_file), key="mask")
+        ma.apply("mask_blemish", blemish_source="blemish.h5:mask")
 
         return ma
 
@@ -292,8 +303,7 @@ class TestBlemishSavePartition:
         kernel.mask_kernel = MaskAssemble(shape=shape)
 
         # Mark some blemish pixels
-        blemish_mask = kernel.mask_kernel.workers["mask_blemish"]
-        blemish_mask.zero_loc = np.array([[5, 10, 15], [5, 10, 15]])
+        _apply_blemish(kernel.mask_kernel, tmp_path, [[5, 10, 15], [5, 10, 15]])
 
         kernel.qmap = {
             "q": np.sqrt(
@@ -391,7 +401,7 @@ class TestBlemishScientificValidation:
         )
 
     @pytest.mark.scientific
-    def test_blemish_and_mask_intersection(self):
+    def test_blemish_and_mask_intersection(self, tmp_path):
         """Final mask = analysis_mask AND blemish (both must be True)."""
         from xpcsviewer.simplemask.area_mask import MaskAssemble
 
@@ -399,7 +409,7 @@ class TestBlemishScientificValidation:
         ma = MaskAssemble(shape=shape)
 
         # Mark some blemish pixels
-        ma.workers["mask_blemish"].zero_loc = np.array([[5, 6, 7], [5, 6, 7]])
+        _apply_blemish(ma, tmp_path, [[5, 6, 7], [5, 6, 7]])
 
         blemish = ma.blemish
         analysis_mask = ma.get_mask()
