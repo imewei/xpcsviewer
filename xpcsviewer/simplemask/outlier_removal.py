@@ -124,6 +124,16 @@ def _mean(values: np.ndarray) -> float:
     return scale * float((values / scale).mean())
 
 
+def _std(values: np.ndarray) -> float:
+    scale = _safe_scale(values)
+    return scale * float((values / scale).std())
+
+
+def _median(values: np.ndarray) -> float:
+    # halved first: the two middle values of an even count can sum past float64
+    return 2.0 * float(np.median(values * 0.5))
+
+
 def _percentile_stats(
     values: np.ndarray, cutoff: float, percentile: tuple[float, float], eps: float
 ) -> tuple[float, float, np.ndarray, bool]:
@@ -131,19 +141,17 @@ def _percentile_stats(
     low, high = np.percentile(values, percentile)
     clipped = values[(values >= low) & (values <= high)]
     if clipped.size == 0:  # no value inside the bounds: the spread is undefined
-        reference = float(values.mean())
+        reference = _mean(values)
         return reference, reference, np.zeros(values.shape, dtype=bool), True
-    return _spread_stats(
-        values, float(clipped.mean()), float(clipped.std()), cutoff, eps
-    )
+    return _spread_stats(values, _mean(clipped), _std(clipped), cutoff, eps)
 
 
 def _mad_stats(
     values: np.ndarray, cutoff: float, eps: float
 ) -> tuple[float, float, np.ndarray, bool]:
     """``(reference, threshold, outlier, degenerate)`` for one region."""
-    reference = float(np.median(values))
-    spread = float(np.median(np.abs(values - reference)))
+    reference = _median(values)
+    spread = _median(np.abs(values - reference))
     return _spread_stats(values, reference, spread, cutoff, eps)
 
 
@@ -167,9 +175,6 @@ def _region_stats(
         values = np.where(values >= center, above, -below)
         offset = float(center)
     values = values.astype(np.float64, copy=False)
-    scale = _safe_scale(values)
-    if scale != 1.0:  # every statistic here scales with the values
-        values, eps = values / scale, eps / scale
     if values.min() == values.max():  # exactly constant: no spread to compare with
         reference = float(values[0])
         flags = np.zeros(values.shape, dtype=bool)
@@ -179,7 +184,7 @@ def _region_stats(
     else:
         result = _percentile_stats(values, cutoff, percentile, eps)
     reference, threshold, outlier, degenerate = result
-    return reference * scale + offset, threshold * scale + offset, outlier, degenerate
+    return reference + offset, threshold + offset, outlier, degenerate
 
 
 def _report(

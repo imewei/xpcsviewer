@@ -187,3 +187,45 @@ def test_masks_under_linked_groups_are_listed(tmp_path):
         "/external/further",
         "/external/nested",
     ]
+
+
+def test_in_place_save_refuses_a_mask_file_a_reader_has_open(tmp_path, monkeypatch):
+    destination = tmp_path / "m.h5"
+    with h5py.File(destination, "w") as f:
+        f["original"] = np.arange(4)
+    before = destination.read_bytes()
+    access = os.access
+    monkeypatch.setattr(
+        simplemask_kernel.os,
+        "access",
+        lambda path, mode: str(path) != str(tmp_path) and access(path, mode),
+    )
+    with h5py.File(destination), pytest.raises(OSError):
+        _kernel(np.ones((4, 4))).save_mask(
+            str(destination), confirmed_identity=file_identity(destination)
+        )
+    assert destination.read_bytes() == before
+
+
+@pytest.mark.parametrize("method", ["mad", "percentile"])
+def test_one_enormous_value_does_not_flag_its_whole_region(method):
+    values = np.array([[1.0, 2.0, 3.0, 4.0, 5.0, 1e308]])
+    report = box_outliers(values, np.ones((1, 6), bool), 6, method, 3)
+    assert (report.degenerate, report.flagged) == (0, 1)
+
+
+def test_median_of_two_near_maximum_values_does_not_overflow():
+    values = np.array([[1.0, 1.01, 1.02, 1.03, 1.04, 1.7]]) * 1e308
+    report = box_outliers(values, np.ones((1, 6), bool), 6, "mad", 3)
+    assert (report.degenerate, report.flagged) == (0, 1)
+    assert np.isfinite(report.curve).all()
+
+
+def test_a_deep_alias_does_not_hide_a_shallow_one(tmp_path):
+    with h5py.File(tmp_path / "other.h5", "w") as f:
+        f["group/sub/mask_data"] = np.ones((2, 3), np.uint8)
+    path = str(tmp_path / "m.h5")
+    with h5py.File(path, "w") as f:
+        f["a/b/c/link"] = h5py.ExternalLink("other.h5", "/group")  # too deep
+        f["z"] = h5py.ExternalLink("other.h5", "/group")
+    assert list_mask_datasets(path, (2, 3)) == ["/z/sub/mask_data"]

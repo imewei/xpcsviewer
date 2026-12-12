@@ -16,6 +16,7 @@ from collections.abc import Iterable, Mapping
 from decimal import Decimal
 from typing import Any, Literal
 
+import h5py
 import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore
@@ -731,6 +732,10 @@ class SimpleMaskKernel:
                             "file changed after you confirmed replacing it",
                             save_name,
                         )
+                    if fmt == "hdf5" and h5py.is_hdf5(target):
+                        # HDF5 refuses this while a reader or writer has the file
+                        # open; a plain handle would truncate it under them
+                        h5py.File(target, "r+").close()
                     handle.truncate(0)
                     mask_io.write_mask(handle, keep, fmt)
                 if not os.path.samestat(os.stat(save_name), opened):

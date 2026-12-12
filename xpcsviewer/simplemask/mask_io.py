@@ -10,6 +10,8 @@ Backs ``MaskFile`` in ``area_mask.py`` (HDF5 and TIFF); the TIFF path uses
 Polarity: a pixel value ``> 0`` is valid (kept), ``<= 0`` is masked.
 """
 
+import heapq
+import itertools
 import json
 import math
 import os
@@ -115,11 +117,16 @@ def _candidates(f: h5py.File, shape: tuple[int, int]) -> list[str]:
     for path in _PREFERRED:
         add(path, lookup(f, path))
     # visititems does not follow soft or external links, so every group reached
-    # through one is walked in turn (the list grows while it is being read)
-    root = f["/"]
-    groups = [("", root)]
-    seen = [root]
-    for prefix, group in groups:
+    # through one is walked in turn, shallowest route first: a group reached twice
+    # keeps the depth allowance of its shortest path
+    order = itertools.count()  # ties in depth: discovery order, never the groups
+    queue = [(0, next(order), "", f["/"])]
+    seen: list[h5py.Group] = []
+    while queue:
+        _depth, _order, prefix, group = heapq.heappop(queue)
+        if group in seen:
+            continue
+        seen.append(group)
         names, links = members(group)
         for name in names:
             add(f"{prefix}/{name}", group[name])
@@ -128,9 +135,8 @@ def _candidates(f: h5py.File, shape: tuple[int, int]) -> list[str]:
             obj = lookup(group, name)
             if not isinstance(obj, h5py.Group):
                 add(path, obj)
-            elif path.count("/") < _MAX_DEPTH and obj not in seen:
-                seen.append(obj)
-                groups.append((path, obj))
+            elif path.count("/") < _MAX_DEPTH:
+                heapq.heappush(queue, (path.count("/"), next(order), path, obj))
     preferred = [p for p in _PREFERRED if p in found]
     return preferred + sorted(set(found) - set(preferred))
 
