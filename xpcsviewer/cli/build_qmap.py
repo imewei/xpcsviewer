@@ -33,8 +33,14 @@ def add_build_qmap_parser(
         default=None,
         help="frames to average (default: all from --begin-idx)",
     )
-    p.add_argument("--mask", help="HDF5 mask file")
-    p.add_argument("--mask-key", default="mask", help="mask dataset key")
+    p.add_argument(
+        "--mask",
+        help="mask file, HDF5 or single-page TIFF (1 = valid); refused if it has "
+        "non-finite values or would exclude every pixel",
+    )
+    p.add_argument(
+        "--mask-key", default="mask", help="HDF5 mask dataset key (ignored for TIFF)"
+    )
     p.add_argument("--bcx", type=float, help="beam center x (column), pixels")
     p.add_argument("--bcy", type=float, help="beam center y (row), pixels")
     p.add_argument("--det-dist-mm", type=float, help="detector distance, mm")

@@ -44,7 +44,8 @@ class OutlierReport:
             among the examined boxes) for boxes; the other rows are image counts.
         zero_loc: ``(2, M)`` integer ``[rows, cols]`` of the flagged pixels.
         examined: Regions with at least one eligible pixel.
-        degenerate: Examined regions with zero spread, where nothing is flagged.
+        degenerate: Examined regions with no usable spread (zero spread, or no
+            value inside the percentile bounds), where nothing is flagged.
     """
 
     curve: np.ndarray

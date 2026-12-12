@@ -161,21 +161,27 @@ on the image.
 **Threshold.** *Low* excludes pixels below the value and *High* excludes pixels
 at or above it. While either bound is enabled, non-finite pixels (NaN and
 infinity) are excluded too, because they fail every comparison; the status bar
-reports their number after Apply.
+reports how many of them the Apply newly excluded. The bounds start at the
+finite image minimum (rounded down to the spin box precision) and one step above
+the maximum, so enabling a bound at its start value excludes nothing.
 
 **Pixel list.** Pixels are typed or loaded as pairs of integers. By default a
 pair is ``x y``, that is ``column row``, counted from zero. *row, col order*
 reads a pair as ``row column``, and *1-based* subtracts one from every value.
-Brackets, parentheses, commas and whitespace all separate values. A value that
-is not an integer, an odd number of values, or a pixel outside the detector is
-an error that names the value; nothing is rounded or clipped. Duplicate pixels
-count once. A file may be ``.txt`` or ``.csv`` (same syntax) or ``.json`` as
+Brackets, parentheses, commas and whitespace all separate values. An integer
+may be typed as ``3``, ``3.0`` or ``1e2``; a value that is not exactly an
+integer (``2.5``, ``2.9999999999999999``), a value that is not plain ASCII
+decimal notation (``1_0``), an odd number of values, or a pixel outside the
+detector is an error that names the value as typed; nothing is rounded or
+clipped. Duplicate pixels count once. A text or CSV file may start with a UTF-8
+byte order mark. A file may be ``.txt`` or ``.csv`` (same syntax) or ``.json`` as
 ``{"Bad pixels": [{"Pixel": [x, y]}, ...]}``, read with the same two options.
 
 **Mask file layouts.** *Writing*: an HDF5 file holds a ``uint8`` dataset
-``/mask`` (LZF-compressed, 1 valid, 0 masked) with the attributes ``shape`` and
-``version``. A TIFF holds one LZW-compressed ``uint8`` page with the same
-values. *Reading* accepts a single-page TIFF, or an HDF5 file with a dataset of
+``/mask`` (LZF-compressed, 1 valid, 0 masked); the attributes ``shape`` and
+``version`` belong to the file root, not to ``/mask``. A TIFF holds one LZW-compressed ``uint8`` page with the same
+values. *Reading* accepts a single-page TIFF (not a ``MINISWHITE`` one, where 0
+is white and the polarity would be inverted), or an HDF5 file with a dataset of
 shape ``(H, W)``, ``(W, H)`` or ``(1, H, W)`` at most five levels deep, of
 type bool, integer or float (a float dataset must be finite). The paths
 ``/qmap/mask``, ``/xpcs/qmap/mask`` and ``/mask`` are listed first; when the
@@ -209,11 +215,15 @@ each region, a pixel is flagged when
 
 The default cutoff is 3. The flagged pixels are both tails: hot and dead
 pixels. The plot shows the reference (mean or median), the threshold and the
-maximum of each region against q (rings) or the box rank, and the status bar
+maximum of each region against q (rings) or the box rank (the position of a
+box among the examined boxes, counted from 0 row by row), and the status bar
 shows ``examined <n>, degenerate <n>, flagged <n>``. A region with a spread
 below ``1e-16`` flags nothing; it is *degenerate* and is counted. This includes
 a region that is not constant, such as the values ``1, 1, 1, 100`` (median 1,
-MAD 0): its outlier is not flagged. The rule is the one of pySimpleMask, whose
+MAD 0): its outlier is not flagged. In *Percentile* mode a region is also
+degenerate when no value lies between its 5th and 95th percentile, as with two
+pixels of distinct values: the clipped set is empty, so there is no spread to
+compare with. The rule is the one of pySimpleMask, whose
 outlier removal this is ported from, and the degenerate count is the check that
 no region was skipped unnoticed. A preview that flags no pixel is reported and
 cannot be applied. The search is refused while geometry edits are not applied to the
