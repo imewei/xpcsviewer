@@ -327,7 +327,8 @@ def mock_viewer_kernel(mock_xpcs_file):
     # Import ListDataModel for proper Qt model compatibility
     from xpcsviewer.helper.listmodel import ListDataModel
 
-    mock_kernel.target = ListDataModel([mock_xpcs_file])
+    # The real kernel's target list holds file NAMES relative to kernel.path.
+    mock_kernel.target = ListDataModel([Path(mock_xpcs_file.fname).name])
     mock_kernel.timestamp = "test_timestamp_123"
     mock_kernel.meta = {"saxs1d_bkg_xf": None}
 
