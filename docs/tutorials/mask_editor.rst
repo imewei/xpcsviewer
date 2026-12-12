@@ -159,9 +159,10 @@ is refused with a status-bar message and changes nothing; pending drawings stay
 on the image.
 
 **Threshold.** *Low* excludes pixels below the value and *High* excludes pixels
-at or above it. While either bound is enabled, non-finite pixels (NaN and
-infinity) are excluded too, because they fail every comparison; the status bar
-reports how many of them the Apply newly excluded. The bounds start at the
+at or above it. A NaN pixel fails every comparison, so either bound excludes it;
+positive infinity is excluded by *High* only and negative infinity by *Low* only.
+The status bar reports how many non-finite pixels the Apply newly excluded, when
+there are any. The bounds start at the
 finite image minimum (rounded down to the spin box precision) and the first value
 above the maximum that survives the spin box rounding and, for a float32 image,
 the narrowing to float32, so enabling a bound at its start value excludes no
