@@ -113,6 +113,7 @@ def test_box_search_of_a_region_without_eligible_pixels_is_refused():
         kernel.find_outliers("boxes", num=2, method="mad", cutoff=3, region=region)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot replace an open file")
 def test_in_place_save_never_writes_a_file_swapped_in_late(tmp_path, monkeypatch):
     destination = tmp_path / "m.h5"
     destination.write_bytes(b"confirmed")

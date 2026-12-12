@@ -722,10 +722,9 @@ class SimpleMaskKernel:
                 # file swapped in from here on is never written.
                 with open(target, "r+b") as handle:
                     opened = os.fstat(handle.fileno())
-                    identity = (opened.st_dev, opened.st_ino, opened.st_mtime_ns)
                     if os.path.realpath(save_name) != target or (
                         confirmed_identity is not None
-                        and identity != confirmed_identity
+                        and file_identity(handle.fileno()) != confirmed_identity
                     ):
                         raise FileExistsError(
                             errno.EEXIST,

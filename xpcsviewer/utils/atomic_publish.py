@@ -28,8 +28,11 @@ def _new_token() -> str:
     return uuid.uuid4().hex
 
 
-def file_identity(path: str | os.PathLike[str]) -> FileIdentity | None:
-    """Identity of the file at ``path`` (symlinks followed), None if absent."""
+def file_identity(path: str | os.PathLike[str] | int) -> FileIdentity | None:
+    """Identity of the file at ``path`` or open on that descriptor, None if absent.
+
+    Symlinks are followed.
+    """
     try:
         st = os.stat(path)
     except (FileNotFoundError, NotADirectoryError):
