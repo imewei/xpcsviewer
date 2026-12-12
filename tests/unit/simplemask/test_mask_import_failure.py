@@ -218,3 +218,79 @@ def test_window_reports_an_undecodable_tiff_instead_of_raising(
     text = window.status_bar.currentMessage()
     assert "odd.tif" in text and "failed" in text.lower()
     np.testing.assert_array_equal(window.kernel.mask, before)
+
+
+def test_window_names_the_real_cause_of_an_import_failure(
+    window, tmp_path, monkeypatch
+):
+    path = tmp_path / "two.h5"
+    with h5py.File(path, "w") as f:
+        f["a"] = np.ones(SHAPE, np.uint8)
+        f["b"] = np.ones(SHAPE, np.uint8)
+    monkeypatch.setattr(window, "_choose_dataset", lambda paths: paths[0])
+
+    def failing_load(self, fname, key="mask"):
+        # a failure the old re-read of the file could not see
+        self.last_load_error = "boom"
+        return False
+
+    monkeypatch.setattr(simplemask_window.SimpleMaskKernel, "load_mask", failing_load)
+    _pick(monkeypatch, path)
+    window._on_load_mask()
+    text = window.status_bar.currentMessage()
+    assert text.endswith(": boom") and "exclude every pixel" not in text
+
+
+def test_window_without_a_stored_reason_says_unknown(window, tmp_path, monkeypatch):
+    path = _write(tmp_path / "m.h5", np.ones(SHAPE, np.uint8))
+    monkeypatch.setattr(
+        simplemask_window.SimpleMaskKernel, "load_mask", lambda *a, **k: False
+    )
+    _pick(monkeypatch, path)
+    window._on_load_mask()
+    text = window.status_bar.currentMessage()
+    assert "unknown error, see the log" in text and "exclude every pixel" not in text
+
+
+def test_all_zero_mask_says_it_would_exclude_every_pixel(window, tmp_path, monkeypatch):
+    _pick(monkeypatch, _write(tmp_path / "z.h5", np.zeros(SHAPE, np.uint8)))
+    window._on_load_mask()
+    assert "it would exclude every pixel" in window.status_bar.currentMessage()
+
+
+def test_kernel_keeps_the_reason_and_clears_it_on_success(tmp_path):
+    kernel = _kernel()
+    assert kernel.load_mask(_write(tmp_path / "w.h5", np.zeros((5, 7)))) is False
+    assert "does not match detector shape" in kernel.last_load_error
+    assert kernel.load_mask(str(tmp_path / "absent.h5")) is False
+    assert "not found" in kernel.last_load_error
+    assert kernel.load_mask(_write(tmp_path / "ok.h5", np.ones(SHAPE))) is True
+    assert kernel.last_load_error is None
+
+
+def test_corrupt_dataset_is_a_mask_file_error_with_its_cause(tmp_path, monkeypatch):
+    from xpcsviewer.simplemask import mask_io
+
+    path = _write(tmp_path / "m.h5", np.ones(SHAPE, np.uint8))
+
+    def broken(_self, *args):
+        raise RuntimeError("synthetic read failure")
+
+    monkeypatch.setattr(h5py.Dataset, "__getitem__", broken)
+    with pytest.raises(mask_io.MaskFileError, match="synthetic read failure") as info:
+        mask_io.read_mask(path, SHAPE)
+    assert isinstance(info.value.__cause__, RuntimeError)
+    kernel = _kernel()
+    assert kernel.load_mask(path) is False
+    assert "synthetic read failure" in kernel.last_load_error
+
+
+def test_a_programming_error_in_a_reader_is_not_swallowed(tmp_path, monkeypatch):
+    from xpcsviewer.simplemask import area_mask
+
+    def bug(*args, **kwargs):
+        raise TypeError("programming error")
+
+    monkeypatch.setattr(area_mask, "read_hdf5_mask", bug)
+    with pytest.raises(TypeError, match="programming error"):
+        _kernel().load_mask(_write(tmp_path / "m.h5", np.ones(SHAPE, np.uint8)))

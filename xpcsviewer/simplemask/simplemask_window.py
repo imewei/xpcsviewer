@@ -741,14 +741,19 @@ class SimpleMaskWindow(QMainWindow):
         )
         return item if accepted else None
 
-    def _import_failure_reason(self, path: str, dataset: str | None) -> str:
-        """Why ``path`` cannot be applied, found by reading it again."""
+    def _import_failure_reason(self) -> str:
+        """Why the last ``load_mask``/``load_blemish`` returned False."""
+        reason = self.kernel.last_load_error if self.kernel is not None else None
+        return reason or "unknown error, see the log"
+
+    def _unusable_file_reason(self, path: str) -> str:
+        """Why an HDF5 file with no usable dataset cannot be imported (re-read)."""
         assert self.kernel is not None and self.kernel.shape is not None
         try:
-            read_mask(path, self.kernel.shape, dataset)
-        except (MaskFileError, OSError) as exc:
+            read_mask(path, self.kernel.shape)
+        except Exception as exc:  # a Qt slot must not raise while reporting
             return str(exc)
-        return "it would exclude every pixel"
+        return "unknown error, see the log"
 
     def _import_mask_file(self, path: str, *, blemish: bool) -> bool:
         """Apply a mask or blemish file in one step; False changes nothing.
@@ -771,7 +776,7 @@ class SimpleMaskWindow(QMainWindow):
                 return self._report_import_failure(name, str(exc))
             if not candidates:
                 return self._report_import_failure(
-                    name, self._import_failure_reason(path, None)
+                    name, self._unusable_file_reason(path)
                 )
             auto_picked = len(candidates) == 1
             # new data replaces kernel.mask_kernel, not the outer kernel
@@ -803,9 +808,7 @@ class SimpleMaskWindow(QMainWindow):
                 "Mask import", lambda: kernel.load_mask(path, dataset)
             )
         if not applied:
-            return self._report_import_failure(
-                name, self._import_failure_reason(path, dataset)
-            )
+            return self._report_import_failure(name, self._import_failure_reason())
 
         self._set_preview(None)
         if kernel.mask_kernel.revision != before:

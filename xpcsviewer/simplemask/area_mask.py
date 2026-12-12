@@ -21,6 +21,7 @@ from xpcsviewer.backends import get_backend
 from xpcsviewer.backends._conversions import ensure_numpy
 from xpcsviewer.simplemask.mask_io import (
     H5_EXTENSIONS,
+    MaskFileError,
     pick_dataset,
     read_hdf5_mask,
     read_mask,
@@ -213,6 +214,8 @@ class MaskFile(MaskBase):
         self.inputs_complete = True
         # True when the last successful read swapped an exact transpose back.
         self.transposed = False
+        # Why the last ``evaluate`` returned False (None after a success).
+        self.last_error: str | None = None
 
     def evaluate(
         self,
@@ -233,10 +236,12 @@ class MaskFile(MaskBase):
         """
         self.zero_loc = None
         self.transposed = False
+        self.last_error = None
         self.input_files, self.inputs_complete = (), True
         self.input_ids = ()
         if fname is None or not os.path.isfile(fname):
-            logger.error(f"Mask file not found: {fname}")
+            self.last_error = f"Mask file not found: {fname}"
+            logger.error(self.last_error)
             return False
 
         try:
@@ -262,7 +267,10 @@ class MaskFile(MaskBase):
                     keep, transposed = read_hdf5_mask(f, self.shape, key)
             else:
                 keep, transposed = read_mask(fname, self.shape)
-        except Exception as exc:
+        except (MaskFileError, OSError, ValueError, KeyError, RuntimeError) as exc:
+            # What the readers raise (h5py: KeyError, ValueError, RuntimeError); a
+            # programming error is not one of them and propagates.
+            self.last_error = str(exc)
             logger.error(f"Cannot read mask file: {fname}, key: {key}: {exc!r}")
             return False
 

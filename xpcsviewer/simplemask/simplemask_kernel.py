@@ -212,6 +212,8 @@ class SimpleMaskKernel:
         self.blemish_input_ids: tuple[tuple[int, int], ...] = ()
         # Whether the last mask/blemish file applied was an exact transpose.
         self.last_load_transposed = False
+        # Why the last mask/blemish load returned False (None after a success).
+        self.last_load_error: str | None = None
 
         self.hdl = pg_hdl
         self.infobar = infobar
@@ -724,7 +726,10 @@ class SimpleMaskKernel:
     def _load_layer(
         self, target: str, fname: str, key: str | None, **apply_kwargs: Any
     ) -> bool:
+        self.last_load_transposed = False
+        self.last_load_error = None
         if self.mask_kernel is None:
+            self.last_load_error = "no data is loaded"
             return False
 
         # MaskAssemble.evaluate returns a description, not a success flag.
@@ -750,10 +755,12 @@ class SimpleMaskKernel:
                 dict.fromkeys([*self.blemish_input_ids, *worker.input_ids])
             )
         if not loaded:
+            self.last_load_error = worker.last_error
             return False
         try:
             self.mask_apply(target, **apply_kwargs)
         except EmptyMaskError:
+            self.last_load_error = "it would exclude every pixel"
             return False
         self.last_load_transposed = worker.transposed
         return True

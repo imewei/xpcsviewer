@@ -167,6 +167,17 @@ def test_nondefault_mask_key(tmp_path, raw):
     assert read_partition_file(tmp_path / "q.h5").mask[0, 0] == 0
 
 
+def test_unreadable_mask_names_the_cause(tmp_path, raw, capsys):
+    mask = tmp_path / "mask.h5"
+    with h5py.File(mask, "w") as f:
+        f["/a"] = np.ones((8, 8), np.uint8)  # no dataset named by --mask-key
+    assert run([str(raw), "--mask", str(mask), "-o", str(tmp_path / "q.h5")]) == 1
+    err = capsys.readouterr().err
+    assert str(mask) in err and "doesn't exist" in err
+    assert "detector shape" not in err
+    assert not (tmp_path / "q.h5").exists()
+
+
 def test_placeholder_geometry_without_flags_fails(tmp_path, capsys):
     bare = tmp_path / "bare.h5"
     with h5py.File(bare, "w") as f:

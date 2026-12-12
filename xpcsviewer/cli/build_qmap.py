@@ -135,7 +135,8 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             )
         if args.mask and not kernel.load_mask(args.mask, key=args.mask_key):
             return _fail(
-                f"could not load a mask of the detector shape from {args.mask}"
+                f"could not load a mask from {args.mask}: "
+                f"{kernel.last_load_error or 'unknown error, see the log'}"
             )
         if args.overwrite and not kernel.mask_inputs_complete:
             return _fail(

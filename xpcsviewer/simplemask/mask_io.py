@@ -15,6 +15,8 @@ import json
 import math
 import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from decimal import Decimal
 from typing import Literal
 
@@ -30,6 +32,21 @@ _MAX_DEPTH = 5
 
 class MaskFileError(ValueError):
     """A mask file could not be read as a mask for the detector."""
+
+
+@contextmanager
+def _hdf5_errors(path: str) -> Iterator[None]:
+    """Report any h5py failure as a MaskFileError that names the file.
+
+    h5py raises OSError for an unreadable file but KeyError, ValueError or
+    RuntimeError for a broken dataset, filter or dataspace.
+    """
+    try:
+        yield
+    except MaskFileError:
+        raise  # a ValueError too, but already worded
+    except (OSError, KeyError, ValueError, RuntimeError) as exc:
+        raise MaskFileError(f"Cannot read HDF5 file {path}: {exc}") from exc
 
 
 def _extension(path: str) -> str:
@@ -80,11 +97,8 @@ def list_mask_datasets(path: str, shape: tuple[int, int]) -> list[str]:
     ``pick_dataset`` and ``read_mask(dataset=None)`` use the same list.
     """
     shape = (int(shape[0]), int(shape[1]))
-    try:
-        with h5py.File(path, "r") as f:
-            return _candidates(f, shape)
-    except OSError as exc:
-        raise MaskFileError(f"Cannot read HDF5 file {path}: {exc}") from exc
+    with _hdf5_errors(path), h5py.File(path, "r") as f:
+        return _candidates(f, shape)
 
 
 def pick_dataset(f: h5py.File, shape: tuple[int, int], dataset: str | None) -> str:
@@ -114,15 +128,16 @@ def read_hdf5_mask(
 ) -> tuple[np.ndarray, bool]:
     """``read_mask`` on an open HDF5 file, so a caller can read and inspect one handle."""
     shape = (int(shape[0]), int(shape[1]))
-    dataset = pick_dataset(f, shape, dataset)
-    obj = f.get(dataset)
-    if not isinstance(obj, h5py.Dataset):
-        raise MaskFileError(f"No dataset {dataset!r} in {f.filename}")
-    source = f"{f.filename}:{dataset}"
-    if obj.shape is None:  # a null dataspace (h5py.Empty) holds no array
-        raise MaskFileError(f"Dataset {dataset!r} in {f.filename} has no data")
-    _check_shape(obj.shape, shape, source)  # before decoding the whole dataset
-    return _to_keep(np.asarray(obj[()]), shape, source)
+    with _hdf5_errors(f.filename):
+        dataset = pick_dataset(f, shape, dataset)
+        obj = f.get(dataset)
+        if not isinstance(obj, h5py.Dataset):
+            raise MaskFileError(f"No dataset {dataset!r} in {f.filename}")
+        source = f"{f.filename}:{dataset}"
+        if obj.shape is None:  # a null dataspace (h5py.Empty) holds no array
+            raise MaskFileError(f"Dataset {dataset!r} in {f.filename} has no data")
+        _check_shape(obj.shape, shape, source)  # before decoding the whole dataset
+        return _to_keep(np.asarray(obj[()]), shape, source)
 
 
 def _read_tiff(path: str, shape: tuple[int, int]) -> np.ndarray:
@@ -170,11 +185,8 @@ def read_mask(
     shape = (int(shape[0]), int(shape[1]))
     if _extension(path) in TIFF_EXTENSIONS:
         return _to_keep(_read_tiff(path, shape), shape, path)
-    try:
-        with h5py.File(path, "r") as f:
-            return read_hdf5_mask(f, shape, dataset)
-    except OSError as exc:
-        raise MaskFileError(f"Cannot read HDF5 file {path}: {exc}") from exc
+    with _hdf5_errors(path), h5py.File(path, "r") as f:
+        return read_hdf5_mask(f, shape, dataset)
 
 
 def _check_shape(found: tuple[int, ...], shape: tuple[int, int], source: str) -> bool:
