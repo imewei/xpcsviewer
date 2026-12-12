@@ -1297,6 +1297,8 @@ class SimpleMaskWindow(QMainWindow):
         )
         roi.addScaleHandle([0, 0], [1, 1])
         roi.addScaleHandle([1, 1], [0, 0])
+        # A preview shows the region it was made from: moving or resizing drops it.
+        roi.sigRegionChangeFinished.connect(self._drop_preview)
         # Not a "roi_" label: it is no drawing and must not count as pending.
         self.image_view.add_item(roi, label=_OUTLIER_REGION)
 

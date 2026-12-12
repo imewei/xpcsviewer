@@ -1037,3 +1037,33 @@ def test_outliers_apply_that_would_leave_no_valid_pixel_is_refused(
     assert "every pixel" in w.status_bar.currentMessage()
     assert w._preview is not None  # still previewed, nothing applied
     assert w.kernel.mask.all()
+
+
+def test_outliers_moving_the_region_drops_the_preview(mask_window):
+    w = mask_window
+    img = np.full((16, 16), 11.0) + (np.arange(256) % 3 - 1).reshape(16, 16)
+    img[1, 13] = 1000.0  # inside the first region
+    img[8, 2] = 1000.0  # inside the region it is moved to
+    w.load_from_viewer(img, {**GEOMETRY, "bcx": 7.5, "bcy": 7.5})
+    w.mask_tabs.setCurrentIndex(TAB_OUTLIERS)
+    w.combo_outlier_target.setCurrentText("Boxes")
+    w.combo_outlier_method.setCurrentText("MAD")
+    w.spin_outlier_num.setValue(8)
+    w.btn_outlier_region.setChecked(True)
+    roi = w.image_view.roi_items["outlier_region"]
+    roi.setPos((8.0, 0.0))
+    roi.setSize((8.0, 8.0))
+    w.btn_preview_outliers.click()
+    assert w._preview is not None
+    assert "flagged 1" in w.status_bar.currentMessage()
+
+    roi.setPos((0.0, 8.0))  # the region now covers (8, 2) instead of (1, 13)
+    assert w._preview is None
+    assert not w.btn_apply_outliers.isEnabled()
+    assert w._on_apply_outliers() is False
+    assert w.kernel.mask.all()
+
+    w.btn_preview_outliers.click()
+    w.btn_apply_outliers.click()
+    assert not w.kernel.mask[8, 2]
+    assert w.kernel.mask[1, 13]
