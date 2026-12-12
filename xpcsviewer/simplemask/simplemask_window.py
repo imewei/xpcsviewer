@@ -71,6 +71,7 @@ from xpcsviewer.simplemask.reader.formats import HDF5_SUFFIXES
 from xpcsviewer.simplemask.roi_geometry import pixel_centre
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 from xpcsviewer.simplemask.ui.simplemask_ui import (
+    MASK_TABS,
     OUTLIER_DEFAULT_NUM,
     THRESHOLD_LIMIT,
     setup_ui,
@@ -81,6 +82,7 @@ from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
 
 logger = logging.getLogger(__name__)
 
+_TAB_PIXELS = MASK_TABS.index("Pixel list")
 _OUTLIER_REGION = "outlier_region"  # image_view label of the box-grid rectangle
 
 
@@ -460,9 +462,11 @@ class SimpleMaskWindow(QMainWindow):
 
         logger.debug(f"Mask action: {action}")
         self._set_preview(None)
-        previous_mask = self.kernel.mask
+        history = self.kernel.mask_kernel
+        revision = None if history is None else history.revision
         self.kernel.mask_action(action)
-        if not np.array_equal(previous_mask, self.kernel.mask):
+        # not an array comparison: blemish sources and group labels are state too
+        if history is not None and history.revision != revision:
             self.mark_unsaved()
 
         if action == "reset":
@@ -973,6 +977,10 @@ class SimpleMaskWindow(QMainWindow):
                 )
                 return False
         return True
+
+    def pixel_list_active(self) -> bool:
+        """True while the Pixel list tab is the one shown."""
+        return self.mask_tabs.currentIndex() == _TAB_PIXELS
 
     def _ready_for_edit(self) -> bool:
         if self._raw_file_worker is not None:
@@ -2091,6 +2099,19 @@ class SimpleMaskWindow(QMainWindow):
         self._refresh_partition_controls()
         self._refresh_display()
 
+    def _preview_mask(self) -> np.ndarray | None:
+        """The current preview's keep-mask, if it can be drawn over the mask."""
+        preview = None if self._preview is None else self._preview[1]
+        if (
+            isinstance(preview, np.ndarray)
+            and preview.dtype == bool
+            and self.kernel is not None
+            and self.kernel.mask is not None
+            and preview.shape == self.kernel.mask.shape
+        ):
+            return preview
+        return None
+
     def _refresh_display(self) -> None:
         """Refresh display with optional overlays (mask, Q-map, or partition)."""
         if self._detector_image is None:
@@ -2104,9 +2125,19 @@ class SimpleMaskWindow(QMainWindow):
                 and self.kernel is not None
                 and self.kernel.mask is not None
             ):
-                display = self._create_masked_display(display, self.kernel.mask)
+                preview = self._preview_mask()
+                display = (
+                    self._create_masked_display(display, self.kernel.mask)
+                    if preview is None
+                    else self._create_preview_display(
+                        display, self.kernel.mask, preview
+                    )
+                )
                 self.image_view.setImage(
-                    display, autoLevels=False, autoRange=False, levels=(0, 1)
+                    ensure_numpy(display),
+                    autoLevels=False,
+                    autoRange=False,
+                    levels=(0, 1),
                 )
             else:
                 self.image_view.setImage(display, autoLevels=True, autoRange=False)
@@ -2142,12 +2173,8 @@ class SimpleMaskWindow(QMainWindow):
             and self.kernel is not None
             and self.kernel.mask is not None
         ):
-            preview = None if self._preview is None else self._preview[1]
-            if (
-                isinstance(preview, np.ndarray)
-                and preview.dtype == bool
-                and preview.shape == self.kernel.mask.shape
-            ):
+            preview = self._preview_mask()
+            if preview is not None:
                 display_image = self._create_preview_display(
                     log_image, self.kernel.mask, preview
                 )

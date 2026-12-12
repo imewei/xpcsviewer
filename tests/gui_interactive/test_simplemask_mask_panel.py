@@ -4,11 +4,12 @@ import h5py
 import numpy as np
 import pytest
 import tifffile
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
 from xpcsviewer.simplemask import SimpleMaskWindow
 from xpcsviewer.simplemask.area_mask import EmptyMaskError
+from xpcsviewer.simplemask.ui.simplemask_ui import MASK_TABS
 from xpcsviewer.utils.atomic_publish import file_identity
 
 GEOMETRY = {
@@ -1272,3 +1273,36 @@ def test_dataset_chooser_returns_the_item_only_when_accepted(
     monkeypatch.setattr(QInputDialog, "getItem", get_item)
     assert mask_window._choose_dataset(["/a", "/b"]) == expected
     assert shown == [(["/a", "/b"], False)]  # a dataset must be one of the list
+
+
+def test_pixel_list_tab_can_be_queried(mask_window):
+    mask_window.mask_tabs.setCurrentIndex(MASK_TABS.index("Pixel list"))
+    assert mask_window.pixel_list_active()
+    mask_window.mask_tabs.setCurrentIndex(MASK_TABS.index("Files"))
+    assert not mask_window.pixel_list_active()
+
+
+def test_raw_masked_channel_shows_the_preview(mask_window):
+    combo = mask_window.raw_frame_display
+    with QSignalBlocker(combo):
+        combo.setCurrentIndex(combo.findData("masked"))
+    mask_window._raw_preview_image = np.full((4, 4), 5.0)
+    mask_window.spin_threshold_low.setValue(2.0)
+    mask_window.chk_threshold_low.setChecked(True)
+    mask_window.btn_preview_threshold.click()  # excludes pixel (0, 0), value 1
+    assert mask_window.has_pending_edits()
+    assert mask_window.image_view.image[0, 0].tolist() == [1.0, 0.0, 0.0]
+
+
+def test_side_only_history_steps_are_unsaved_changes(
+    mask_window, tmp_path, monkeypatch
+):
+    path = tmp_path / "blemish.h5"  # excludes nothing: only the provenance changes
+    with h5py.File(path, "w") as f:
+        f["mask"] = np.ones((4, 4), np.uint8)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(path), ""))
+    mask_window.btn_load_blemish.click()
+    for action in ("undo", "redo", "reset"):
+        mask_window.mark_saved()
+        mask_window._on_mask_action(action)
+        assert mask_window.has_unsaved_changes(), action
