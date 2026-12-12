@@ -1314,3 +1314,15 @@ def test_threshold_apply_reports_zero_nonfinite_pixels(mask_window):
     mask_window.btn_preview_threshold.click()
     mask_window.btn_apply_threshold.click()
     assert "0 non-finite" in mask_window.status_bar.currentMessage()
+
+
+def test_outlier_search_that_flags_everything_still_reports_its_counts(mask_window):
+    w = mask_window
+    w.combo_outlier_target.setCurrentText("Rings")
+    w.combo_outlier_method.setCurrentText("MAD")
+    w.spin_outlier_num.setValue(1)
+    w.spin_outlier_cutoff.setValue(0.1)  # no value of 1..16 equals the median
+    w.btn_preview_outliers.click()
+    message = w.status_bar.currentMessage()
+    assert "exclude every pixel" in message and "16" in message
+    assert not w.btn_apply_outliers.isEnabled()

@@ -229,3 +229,20 @@ def test_a_deep_alias_does_not_hide_a_shallow_one(tmp_path):
         f["a/b/c/link"] = h5py.ExternalLink("other.h5", "/group")  # too deep
         f["z"] = h5py.ExternalLink("other.h5", "/group")
     assert list_mask_datasets(path, (2, 3)) == ["/z/sub/mask_data"]
+
+
+def test_a_short_hard_link_to_a_deep_group_is_listed(tmp_path):
+    path = str(tmp_path / "m.h5")
+    with h5py.File(path, "w") as f:
+        f["a/b/c/d/e/data"] = np.ones((2, 3), np.uint8)  # beyond the depth limit
+        f["short"] = f["a/b/c/d/e"]  # the same group at depth one
+    assert list_mask_datasets(path, (2, 3)) == ["/short/data"]
+
+
+def test_percentiles_across_both_float_extremes_do_not_overflow():
+    top = np.finfo(np.float64).max
+    values = top * np.array([[-1, 0.6, 0.61, 0.62, 0.63, 0.64, 0.65, 0.66, 0.67, 0.68]])
+    report = ring_outliers(
+        np.array([0.1]), np.ones((1, 10), int), values, "percentile", 3
+    )
+    assert (report.degenerate, report.flagged) == (0, 1)

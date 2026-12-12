@@ -94,45 +94,28 @@ def _candidates(f: h5py.File, shape: tuple[int, int]) -> list[str]:
         except (OSError, RuntimeError):  # a link loop, or a target that is not HDF5
             return None
 
-    def members(group: h5py.Group) -> tuple[list[str], list[str]]:
-        """Names of the usable datasets and of the soft or external links."""
-        names: list[str] = []
-        links: list[str] = []
-
-        # only names are collected: h5py turns an error raised inside a visitor
-        # into SystemError
-        def on_object(name: str, obj: object) -> None:
-            if usable(obj):
-                names.append(name)
-
-        def on_link(name: str, link: object) -> None:
-            if isinstance(link, h5py.SoftLink | h5py.ExternalLink):
-                links.append(name)
-
-        group.visititems(on_object)
-        group.visititems_links(on_link)
-        return names, links
+    def is_alias(group: h5py.Group, name: str) -> bool:
+        link = group.get(name, getlink=True)
+        return isinstance(link, h5py.SoftLink | h5py.ExternalLink)
 
     # preferred paths first, so that theirs is the name kept for a linked mask
     for path in _PREFERRED:
         add(path, lookup(f, path))
-    # visititems does not follow soft or external links, so every group reached
-    # through one is walked in turn, shallowest route first: a group reached twice
-    # keeps the depth allowance of its shortest path
+    # Every group once, shallowest route first, so it keeps the depth allowance of
+    # its shortest path. (visititems keeps one name per object, not the shortest,
+    # and does not follow soft or external links.)
     order = itertools.count()  # ties in depth: discovery order, never the groups
     queue = [(0, next(order), "", f["/"])]
-    seen: list[h5py.Group] = []
+    seen: set[h5py.Group] = set()  # hashed by file and object number
     while queue:
         _depth, _order, prefix, group = heapq.heappop(queue)
         if group in seen:
             continue
-        seen.append(group)
-        names, links = members(group)
-        for name in names:
-            add(f"{prefix}/{name}", group[name])
-        for name in links:
-            path = f"{prefix}/{name}"
+        seen.add(group)
+        # real names before aliases, so a mask keeps its own name
+        for name in sorted(group, key=lambda n: (is_alias(group, n), n)):
             obj = lookup(group, name)
+            path = f"{prefix}/{name}"
             if not isinstance(obj, h5py.Group):
                 add(path, obj)
             elif path.count("/") < _MAX_DEPTH:

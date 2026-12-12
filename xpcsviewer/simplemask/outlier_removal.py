@@ -138,7 +138,8 @@ def _percentile_stats(
     values: np.ndarray, cutoff: float, percentile: tuple[float, float], eps: float
 ) -> tuple[float, float, np.ndarray, bool]:
     """``(reference, threshold, outlier, degenerate)`` for one region."""
-    low, high = np.percentile(values, percentile)
+    # halved first, as in _median: interpolating subtracts two values
+    low, high = 2.0 * np.percentile(values * 0.5, percentile)
     clipped = values[(values >= low) & (values <= high)]
     if clipped.size == 0:  # no value inside the bounds: the spread is undefined
         reference = _mean(values)

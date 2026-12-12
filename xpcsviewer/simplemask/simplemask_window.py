@@ -1420,7 +1420,11 @@ class SimpleMaskWindow(QMainWindow):
                 msg = f"{self._outlier_summary(report)}; nothing to apply"
                 raise ValueError(msg)
             assert kernel.mask_kernel is not None
-            return kernel.mask_kernel.combined_with("mask_outlier")
+            combined = kernel.mask_kernel.combined_with("mask_outlier")
+            if not combined.any():
+                msg = f"{self._outlier_summary(report)}; this would exclude every pixel"
+                raise ValueError(msg)
+            return combined
 
         stored = self._store_preview("outliers", "Outliers", evaluate)
         if found:
