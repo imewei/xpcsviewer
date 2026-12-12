@@ -142,6 +142,17 @@ def test_group_labels_follow_undo():
     assert ma.current_group_labels() is None
 
 
+def test_group_labels_follow_redo_and_reset():
+    ma = MaskAssemble((2, 3), np.ones((2, 3)))
+    _draw(ma, [(1, 2)], L1)
+    _draw(ma, [(0, 0)], L2)
+    ma.redo_undo("undo")
+    ma.redo_undo("redo")
+    assert np.array_equal(ma.current_group_labels(), L2)
+    ma.redo_undo("reset")
+    assert ma.current_group_labels() is None
+
+
 def test_new_labels_under_identical_mask_push_state():
     ma = MaskAssemble((2, 3), np.ones((2, 3)))
     _draw(ma, [(1, 2)], L1)

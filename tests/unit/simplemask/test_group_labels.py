@@ -109,3 +109,16 @@ def test_labels_and_layer_are_one_history_state(kernel4):
         ptr + 1,
         rev + 1,
     )
+
+
+def test_no_shapes_give_an_empty_int32_array():
+    labels = label_inclusive_groups([])
+    assert labels.dtype == np.int32 and labels.shape == (0, 0)
+
+
+def test_touching_but_not_overlapping_shapes_stay_separate_groups():
+    a = np.zeros((1, 6), bool)
+    a[0, 0:3] = True
+    b = np.zeros((1, 6), bool)
+    b[0, 3:6] = True  # shares an edge with a, no pixel
+    assert label_inclusive_groups([a, b]).tolist() == [[1, 1, 1, 2, 2, 2]]

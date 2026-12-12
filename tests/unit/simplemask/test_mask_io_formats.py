@@ -13,10 +13,9 @@ from xpcsviewer.utils.export_guard import ExportCollisionError
 
 SHAPE = (2, 3)
 VALUES = np.array([[0, 1, 2], [3, 0, 1]], np.uint8)
+ASYMMETRIC = np.array([[1, 1, 0], [0, 1, 1]], np.uint8)  # zeros at (0, 2), (1, 0)
 KEEP = [[False, True, True], [True, False, True]]
 
-# write_mask is imported inside the two tests that call it: it did not exist before
-# the writer was added, and a top-level import would stop the reader tests collecting.
 POSIX_ONLY = pytest.mark.skipif(
     os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permission checks"
 )
@@ -158,12 +157,12 @@ def test_maskfile_evaluate_takes_tiff_and_single_dataset_without_key(tmp_path):
     from xpcsviewer.simplemask.area_mask import MaskFile
 
     tif = tmp_path / "m.tif"
-    PIL.Image.fromarray(VALUES).save(tif)
-    h5 = _h5(tmp_path / "m.h5", anything=VALUES)
+    PIL.Image.fromarray(ASYMMETRIC).save(tif)
+    h5 = _h5(tmp_path / "m.h5", anything=ASYMMETRIC)
     for path in (str(tif), h5):
         mask = MaskFile(shape=SHAPE)
         assert mask.evaluate(fname=path) is True
-        assert mask.zero_loc.tolist() == [[0, 1], [0, 1]]
+        assert mask.zero_loc.tolist() == [[0, 1], [2, 0]]  # rows, then columns
 
 
 def test_maskfile_evaluate_refuses_ambiguous_file_and_clears_zero_loc(tmp_path):
@@ -638,3 +637,25 @@ def test_a_refused_load_does_not_keep_the_previous_transposed_flag(kernel4, tmp_
     write_mask(str(tmp_path / "bad.tif"), np.ones((3, 5), bool), "tiff")
     assert kernel4.load_mask(str(tmp_path / "bad.tif"), None) is False
     assert kernel4.last_load_transposed is False
+
+
+def test_square_asymmetric_mask_is_taken_as_written(tmp_path):
+    keep = np.ones((4, 4), np.uint8)
+    keep[0, 1] = 0  # (row 0, col 1); its transpose (1, 0) stays valid
+    PIL.Image.fromarray(keep).save(tmp_path / "m.tif")
+    for path in (str(tmp_path / "m.tif"), _h5(tmp_path / "m.h5", mask=keep)):
+        result = read_mask(path, (4, 4))
+        assert result.transposed is False
+        assert not result.keep[0, 1] and result.keep[1, 0]
+
+
+def test_negative_values_are_masked(tmp_path):
+    data = np.array([[-1, 1, 2], [3, 0, 1]], np.int8)
+    keep, _ = read_mask(_h5(tmp_path / "m.h5", mask=data), SHAPE)
+    assert keep.tolist() == [[False, True, True], [True, False, True]]
+
+
+def test_write_mask_refuses_an_unknown_format(tmp_path):
+    with pytest.raises(ValueError, match="Unknown mask format"):
+        mask_io.write_mask(str(tmp_path / "m.x"), np.ones((2, 2), bool), "bad")  # type: ignore[arg-type]
+    assert list(tmp_path.iterdir()) == []

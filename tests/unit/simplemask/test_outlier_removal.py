@@ -323,3 +323,79 @@ def test_report_arrays_are_read_only():
 def test_report_validates_its_shapes(curve, zero_loc, examined, degenerate):
     with pytest.raises(ValueError):
         OutlierReport(curve, zero_loc, examined, degenerate)
+
+
+def test_box_masked_pixels_are_not_eligible():
+    mask = np.ones((4, 4), bool)
+    mask[1, 1] = False
+    img = _ck((4, 4))
+    img[1, 1] = 1000.0  # hot, but already excluded
+    rep = box_outliers(img, mask, 4, "mad", 3.0)
+    assert rep.flagged == 0 and rep.examined == 1
+    unmasked = img.copy()
+    unmasked[1, 1] = np.nan  # not eligible either: same statistics
+    same = box_outliers(unmasked, np.ones((4, 4), bool), 4, "mad", 3.0)
+    np.testing.assert_array_equal(rep.curve, same.curve)
+
+
+def test_box_wholly_masked_is_not_examined():
+    mask = np.ones((4, 4), bool)
+    mask[:2, :2] = False
+    rep = box_outliers(_ck((4, 4)), mask, 2, "mad", 3.0)
+    assert rep.examined == 3
+
+
+def test_ring_labels_map_to_q_and_label_zero_is_ignored():
+    labels = np.zeros((6, 6), int)
+    labels[:2], labels[2:4], labels[4] = 1, 2, 3  # row 5 stays outside every ring
+    img = _bg((6, 6))
+    img[2, 1] = 1000.0  # in ring 2
+    img[5, 2] = 1000.0  # label 0
+    rep = ring_outliers(np.array([1.0, 2.0, 3.0]), labels, img, "mad", 3.0)
+    assert rep.zero_loc.tolist() == [[2], [1]]
+    assert rep.examined == 3
+    assert rep.curve[0].tolist() == [1.0, 2.0, 3.0]  # q of rings 1, 2, 3
+    assert rep.curve[3].tolist() == [12.0, 1000.0, 12.0]  # no label-0 value
+
+
+def _exclude(kernel, *pixels):
+    zero_loc = np.array(pixels).T
+    kernel.preview_layer("mask_list", zero_loc=zero_loc)
+    kernel.apply_layer("mask_list")
+
+
+@pytest.mark.parametrize("kind", ["rings", "boxes"])
+def test_find_outliers_skips_applied_exclusions(kernel_hot, kind):
+    kernel_hot.detector_image[6, 1] = 1000.0  # a second hot pixel
+    _exclude(kernel_hot, (3, 3))
+    num = 1 if kind == "rings" else 8
+    rep = kernel_hot.find_outliers(kind, num=num, method="mad", cutoff=3.0)
+    assert rep.zero_loc.tolist() == [[6], [1]]  # not (3, 3)
+    _exclude(kernel_hot, (6, 1))
+    rep = kernel_hot.find_outliers(kind, num=num, method="mad", cutoff=3.0)
+    assert rep.flagged == 0 and rep.curve[3, 0] < 100  # no excluded value left
+
+
+def test_find_outliers_region_limits_the_boxes(kernel_hot):
+    kernel_hot.detector_image[6, 6] = 1000.0
+    region = np.zeros((8, 8), bool)
+    region[:4, :4] = True
+    inside = kernel_hot.find_outliers(
+        "boxes", num=4, method="mad", cutoff=3.0, region=region
+    )
+    assert inside.zero_loc.tolist() == [[3], [3]]
+    region = np.zeros((8, 8), bool)
+    region[4:, 4:] = True
+    outside = kernel_hot.find_outliers(
+        "boxes", num=4, method="mad", cutoff=3.0, region=region
+    )
+    assert outside.zero_loc.tolist() == [[6], [6]]
+
+
+@pytest.mark.parametrize(
+    ("kind", "num", "message"),
+    [("lines", 4, "kind"), ("rings", 0, "positive integer"), ("boxes", 1.5, "integer")],
+)
+def test_find_outliers_refuses_bad_kind_and_num(kernel_hot, kind, num, message):
+    with pytest.raises(ValueError, match=message):
+        kernel_hot.find_outliers(kind, num=num, method="mad", cutoff=3.0)

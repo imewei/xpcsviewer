@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import tifffile
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFileDialog, QMessageBox
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
 from xpcsviewer.simplemask import SimpleMaskWindow
 from xpcsviewer.simplemask.area_mask import EmptyMaskError
@@ -1223,3 +1223,54 @@ def test_bounds_enabled_at_their_start_values_exclude_nothing_for_any_dtype(
     w.chk_threshold_high.setChecked(True)
     w.btn_preview_threshold.click()
     assert "0 more pixel(s) excluded" in w.status_bar.currentMessage()
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("Apply and continue", "apply"),
+        ("Continue without applying", "continue"),
+        ("Cancel", "cancel"),
+    ],
+)
+def test_pending_edit_prompt_maps_each_button(
+    mask_window, monkeypatch, label, expected
+):
+    # The real dialog is built; only the modal loop is replaced by a click. The
+    # headless short-circuit reads the environment at call time, so defeating it
+    # does not change the platform plugin that is already running.
+    monkeypatch.delenv("XPCSVIEWER_TEST_MODE", raising=False)
+    monkeypatch.setenv("QT_QPA_PLATFORM", "xcb")
+    clicked = []
+
+    def click(box):
+        wanted = [b for b in box.buttons() if b.text().replace("&", "") == label]
+        assert len(wanted) == 1
+        clicked.append(wanted[0])
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", click)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: clicked[0])
+    assert mask_window._ask_pending_choice("save") == expected
+
+
+def test_pending_edit_prompt_is_skipped_headless(mask_window, monkeypatch):
+    monkeypatch.setattr(
+        QMessageBox, "exec", lambda box: pytest.fail("the modal must not open")
+    )
+    assert mask_window._ask_pending_choice("save") == "continue"
+
+
+@pytest.mark.parametrize(("accepted", "expected"), [(False, None), (True, "/b")])
+def test_dataset_chooser_returns_the_item_only_when_accepted(
+    mask_window, monkeypatch, accepted, expected
+):
+    shown = []
+
+    def get_item(parent, title, label, items, current, editable):
+        shown.append((items, editable))
+        return "/b", accepted
+
+    monkeypatch.setattr(QInputDialog, "getItem", get_item)
+    assert mask_window._choose_dataset(["/a", "/b"]) == expected
+    assert shown == [(["/a", "/b"], False)]  # a dataset must be one of the list

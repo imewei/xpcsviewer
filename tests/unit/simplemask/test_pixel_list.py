@@ -1,4 +1,5 @@
 import json
+import re
 
 import numpy as np
 import pytest
@@ -140,31 +141,34 @@ def test_json_honours_row_col_and_one_based(tmp_path):
 
 def test_json_wrong_shape_or_values_rejected(tmp_path):
     p = tmp_path / "p.json"
+    layout = 'JSON must be {"Bad pixels"'
+    pair = '"Pixel" must be a list of two numbers'
     bodies = (
-        {"x": []},
-        [],
-        {"Bad pixels": {}},
-        {"Bad pixels": [[1, 2]]},
-        {"Bad pixels": [{"Pixel": [1]}]},
-        {"Bad pixels": [{"Pixel": [1, 2, 3]}]},
-        {"Bad pixels": [{"Pixel": "12"}]},
-        {"Bad pixels": [{"Pixel": [1.5, 2]}]},
-        {"Bad pixels": [{"Pixel": [None, 2]}]},  # json null
-        {"Bad pixels": [{"Pixel": [1, True]}]},  # bool is not a coordinate
-        {"Bad pixels": [{"Pixel": [[1], 2]}]},
-        {"Bad pixels": [{"Pixel": [{"a": 1}, 2]}]},
-        {"Bad pixels": [{"Pixel": ["1", 2]}]},  # a string is not a JSON number
+        ({"x": []}, layout),
+        ([], layout),
+        ({"Bad pixels": {}}, layout),
+        ({"Bad pixels": [[1, 2]]}, pair),
+        ({"Bad pixels": [{"Pixel": [1]}]}, pair),
+        ({"Bad pixels": [{"Pixel": [1, 2, 3]}]}, pair),
+        ({"Bad pixels": [{"Pixel": "12"}]}, pair),
+        ({"Bad pixels": [{"Pixel": [1.5, 2]}]}, "not an integer: '1.5'"),
+        ({"Bad pixels": [{"Pixel": [None, 2]}]}, "not a number: None"),  # json null
+        ({"Bad pixels": [{"Pixel": [1, True]}]}, "not a number: True"),  # not a bool
+        ({"Bad pixels": [{"Pixel": [[1], 2]}]}, "not a number: [1]"),
+        ({"Bad pixels": [{"Pixel": [{"a": 1}, 2]}]}, "not a number: {'a': 1}"),
+        ({"Bad pixels": [{"Pixel": ["1", 2]}]}, "not a number: '1'"),  # not a number
     )
-    for body in bodies:
+    for body, message in bodies:
         p.write_text(json.dumps(body))
-        with pytest.raises(PixelListError):
+        with pytest.raises(PixelListError, match=re.escape(message)):
             load_pixel_file(str(p), SHAPE)
 
 
-def test_json_nonfinite_literal_rejected(tmp_path):
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
+def test_json_nonfinite_literal_rejected(tmp_path, literal):
     p = tmp_path / "p.json"
-    p.write_text('{"Bad pixels": [{"Pixel": [NaN, 2]}]}')
-    with pytest.raises(PixelListError, match="finite"):
+    p.write_text('{"Bad pixels": [{"Pixel": [%s, 2]}]}' % literal)
+    with pytest.raises(PixelListError, match="not finite"):
         load_pixel_file(str(p), SHAPE)
 
 
