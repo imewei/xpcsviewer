@@ -879,3 +879,19 @@ def test_save_partition_apply_choice_aborts_with_recompute_message(
     w.btn_save_partition.click()
     assert dialogs == [] and not (tmp_path / "p.h5").exists()
     assert "compute the partition again" in w.status_bar.currentMessage()
+
+
+def test_draw_mode_combo_sets_shape_mode_and_eraser_stays_erase(mask_window):
+    w = mask_window
+    assert [w.combo_draw_mode.itemData(i) for i in range(2)] == [
+        "exclusive",
+        "inclusive",
+    ]
+    w._on_tool_selected("rectangle")
+    w.combo_draw_mode.setCurrentIndex(1)
+    w._on_tool_selected("circle")
+    w._on_eraser_selected()
+    modes = [
+        r.sl_mode for k, r in w.kernel.hdl.roi_items.items() if k.startswith("roi_")
+    ]
+    assert modes == ["exclusive", "inclusive", "erase"]

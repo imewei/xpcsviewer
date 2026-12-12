@@ -34,6 +34,7 @@ from xpcsviewer.simplemask.partition_file import (
 )
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI, LineROI
 from xpcsviewer.simplemask.qmap import compute_qmap, validate_geometry_values
+from xpcsviewer.simplemask.rasterize import label_inclusive_groups
 from xpcsviewer.simplemask.reader.io_utils import file_ids, with_real_paths
 from xpcsviewer.simplemask.roi_geometry import (
     pixel_centre,
@@ -944,8 +945,9 @@ class SimpleMaskKernel:
         return np.logical_and(~exclusive, keep_inclusive)
 
     def drawing_groups(self, drawn: list[tuple[str, np.ndarray]]) -> np.ndarray | None:
-        """Group labels committed with ``drawn`` (none until the group tools exist)."""
-        return None
+        """Group labels of the inclusive shapes in ``drawn`` (None if there are none)."""
+        inclusive = [filled for mode, filled in drawn if mode == "inclusive"]
+        return label_inclusive_groups(inclusive) if inclusive else None
 
     def commit_drawing(self, drawn: list[tuple[str, np.ndarray]]) -> np.ndarray:
         """Apply ``drawn`` as the draw layer in one history state; ROIs stay.
@@ -955,6 +957,15 @@ class SimpleMaskKernel:
         """
         self.preview_layer("mask_draw", arr=~self.drawing_layer(drawn))
         return self.apply_layer("mask_draw", group_labels=self.drawing_groups(drawn))
+
+    def group_labels(self) -> np.ndarray | None:
+        """Copy of the stored group labels: int32 of detector shape, 0 = no group.
+
+        Raw labels, not combined with the mask (a group the mask removes keeps
+        its label). None when no group has been applied.
+        """
+        labels = self.mask_kernel.current_group_labels() if self.mask_kernel else None
+        return None if labels is None else labels.copy()
 
     def clear_drawings(self) -> None:
         """Remove the pending drawing ROIs."""

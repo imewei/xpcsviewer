@@ -418,6 +418,16 @@ def _setup_toolbar(window) -> None:
         window.tool_actions[tool_key] = action
         toolbar.addAction(action)
 
+    # Mode of the next shape drawn with the five shape tools (Eraser is always "erase")
+    window.combo_draw_mode = QComboBox()
+    window.combo_draw_mode.addItem("Exclude", "exclusive")
+    window.combo_draw_mode.addItem("Include", "inclusive")
+    window.combo_draw_mode.setToolTip(
+        "Exclude masks the shape; Include keeps only the shapes drawn "
+        "(each separate shape becomes a group)"
+    )
+    toolbar.addWidget(window.combo_draw_mode)
+
     toolbar.addSeparator()
 
     # Eraser action

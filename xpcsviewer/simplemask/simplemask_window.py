@@ -117,6 +117,7 @@ class SimpleMaskWindow(QMainWindow):
     image_view: ImageViewROI
     info_label: QLabel
     tool_actions: dict[str, QAction]
+    combo_draw_mode: QComboBox
     toolbar: QToolBar
     splitter: QSplitter
     left_panel: QWidget
@@ -318,12 +319,13 @@ class SimpleMaskWindow(QMainWindow):
             return
 
         self._current_tool = tool_key
-        color = get_tool_color(tool.default_mode)
+        mode = self.combo_draw_mode.currentData()
+        color = get_tool_color(mode)
 
         # Add ROI to the view
         roi = self.kernel.add_drawing(
             sl_type=tool.tool_type,
-            sl_mode=tool.default_mode,
+            sl_mode=mode,
             color=color,
         )
 
