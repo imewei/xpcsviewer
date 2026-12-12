@@ -318,7 +318,9 @@ class MaskThreshold(MaskBase):
         if low_enable:
             mask = mask * (data >= low)
         if high_enable:
-            mask = mask * (data < high)
+            # nothing lies above the largest float: there the bound includes it
+            top = high >= np.finfo(np.float64).max
+            mask = mask * (data <= high if top else data < high)
         mask = backend.logical_not(mask)
 
         # Convert to NumPy at I/O boundary

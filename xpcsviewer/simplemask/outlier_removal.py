@@ -122,8 +122,12 @@ def _percentile_stats(
     if clipped.size == 0:  # no value inside the bounds: the spread is undefined
         reference = float(values.mean())
         return reference, reference, np.zeros(values.shape, dtype=bool), True
+    mean = float(clipped.mean())
+    deviation = clipped - mean
+    # scaled, because squaring a deviation above 1e154 overflows
+    scale = float(np.abs(deviation).max()) or 1.0
     return _spread_stats(
-        values, float(clipped.mean()), float(clipped.std()), cutoff, eps
+        values, mean, scale * float((deviation / scale).std()), cutoff, eps
     )
 
 
@@ -144,13 +148,23 @@ def _region_stats(
     eps: float,
 ) -> tuple[float, float, np.ndarray, bool]:
     # float64 statistics: in float32 the std of a constant tile is not zero.
+    # Integers are shifted to their minimum first: float64 merges neighbours above
+    # 2**53, and every statistic here is shift-invariant.
+    offset = 0.0
+    if values.dtype.kind in "iu":
+        low = values.min()
+        values, offset = values - low, float(low)
     values = values.astype(np.float64, copy=False)
     if values.min() == values.max():  # exactly constant: no spread to compare with
         reference = float(values[0])
-        return reference, reference, np.zeros(values.shape, dtype=bool), True
-    if method == "mad":
-        return _mad_stats(values, cutoff, eps)
-    return _percentile_stats(values, cutoff, percentile, eps)
+        flags = np.zeros(values.shape, dtype=bool)
+        result = reference, reference, flags, True
+    elif method == "mad":
+        result = _mad_stats(values, cutoff, eps)
+    else:
+        result = _percentile_stats(values, cutoff, percentile, eps)
+    reference, threshold, outlier, degenerate = result
+    return reference + offset, threshold + offset, outlier, degenerate
 
 
 def _report(

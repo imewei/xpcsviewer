@@ -84,12 +84,29 @@ def _candidates(f: h5py.File, shape: tuple[int, int]) -> list[str]:
         if usable(obj) and name.count("/") < _MAX_DEPTH:
             found.append("/" + name)
 
+    links: list[str] = []
+
+    def visit_link(name: str, link: object) -> None:
+        if isinstance(link, h5py.SoftLink | h5py.ExternalLink):
+            if name.count("/") < _MAX_DEPTH:
+                links.append(name)
+
     f.visititems(visit)
     # visititems does not follow soft or external links; a mask linked in at a
     # preferred path (as ``mask`` always could be) must still be found.
     for path in _PREFERRED:
         if path not in found and usable(f.get(path)):
             found.append(path)
+    f.visititems_links(visit_link)
+    # resolved after the visit: h5py turns an error raised inside it into SystemError
+    for name in links:
+        try:
+            obj = f.get(name)  # None for a dangling link
+        except (OSError, RuntimeError):  # a link loop, or a target that is not HDF5
+            continue
+        # an alias of a listed dataset is not a second choice
+        if usable(obj) and all(obj != f[path] for path in found):
+            found.append("/" + name)
     preferred = [p for p in _PREFERRED if p in found]
     return preferred + sorted(set(found) - set(preferred))
 

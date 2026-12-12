@@ -313,7 +313,7 @@ class SimpleMaskKernel:
         if seed is not None:
             seed = np.asarray(seed)
             if seed.shape == shape:
-                base_mask = seed != 0
+                base_mask = np.isfinite(seed) & (seed > 0)
             else:
                 logger.warning(
                     f"Ignoring the file's mask: its shape {seed.shape} differs "
@@ -555,6 +555,9 @@ class SimpleMaskKernel:
             report = box_outliers(
                 image, self.mask, int(num), method, cutoff, region=region
             )
+            if not report.examined:  # eligible pixels, but none inside the region
+                msg = "no eligible pixel in the region"
+                raise ValueError(msg)
         self.mask_kernel.evaluate("mask_outlier", zero_loc=report.zero_loc)
         return report
 
@@ -714,7 +717,11 @@ class SimpleMaskKernel:
             else:
                 # shortcut: a directory the user cannot write keeps the in-place
                 # write; upgrade if such a save must also survive a failure.
-                if os.path.realpath(save_name) != target:
+                # checked again here: the permission checks above took time
+                if os.path.realpath(save_name) != target or (
+                    confirmed_identity is not None
+                    and file_identity(target) != confirmed_identity
+                ):
                     raise FileExistsError(
                         errno.EEXIST,
                         "file changed after you confirmed replacing it",
