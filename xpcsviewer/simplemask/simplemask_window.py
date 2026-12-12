@@ -1129,10 +1129,9 @@ class SimpleMaskWindow(QMainWindow):
             nonfinite = int(
                 np.count_nonzero(~np.isfinite(image) & before & ~kernel.mask)
             )
-            if nonfinite:
-                self.status_bar.showMessage(
-                    f"Applied threshold to mask; {nonfinite} non-finite pixel(s) excluded"
-                )
+            self.status_bar.showMessage(
+                f"Applied threshold to mask; {nonfinite} non-finite pixel(s) excluded"
+            )
         return applied
 
     # Pixel list

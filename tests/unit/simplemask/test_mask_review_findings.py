@@ -9,7 +9,7 @@ import pytest
 from xpcsviewer.simplemask import simplemask_kernel
 from xpcsviewer.simplemask.area_mask import MaskThreshold
 from xpcsviewer.simplemask.mask_io import list_mask_datasets, read_mask
-from xpcsviewer.simplemask.outlier_removal import box_outliers
+from xpcsviewer.simplemask.outlier_removal import box_outliers, ring_outliers
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 from xpcsviewer.utils.atomic_publish import file_identity
 
@@ -111,3 +111,79 @@ def test_box_search_of_a_region_without_eligible_pixels_is_refused():
     kernel = _kernel(image)
     with pytest.raises(ValueError, match="no eligible pixel"):
         kernel.find_outliers("boxes", num=2, method="mad", cutoff=3, region=region)
+
+
+def test_in_place_save_never_writes_a_file_swapped_in_late(tmp_path, monkeypatch):
+    destination = tmp_path / "m.h5"
+    destination.write_bytes(b"confirmed")
+    confirmed = file_identity(destination)
+    other = tmp_path / "other"
+    other.write_bytes(b"someone else's file")
+    access = os.access
+    write_mask = simplemask_kernel.mask_io.write_mask
+
+    def swap_then_write(target, *args):  # after every check, before the write
+        os.replace(other, destination)
+        write_mask(target, *args)
+
+    monkeypatch.setattr(
+        simplemask_kernel.os,
+        "access",
+        lambda path, mode: str(path) != str(tmp_path) and access(path, mode),
+    )
+    monkeypatch.setattr(simplemask_kernel.mask_io, "write_mask", swap_then_write)
+    with pytest.raises(FileExistsError, match="changed"):
+        _kernel(np.ones((4, 4))).save_mask(
+            str(destination), confirmed_identity=confirmed
+        )
+    assert destination.read_bytes() == b"someone else's file"
+
+
+def test_signed_integers_spanning_the_whole_range_keep_their_spread():
+    values = np.array([[np.iinfo(np.int64).min, -1, 0, 1, 2]], np.int64)
+    # rings, because boxes examine only values above 0
+    report = ring_outliers(np.array([0.1]), np.ones((1, 5), int), values, "mad", 3)
+    assert (report.degenerate, report.flagged) == (0, 1)
+
+
+def test_statistics_near_the_largest_float_do_not_overflow():
+    values = np.array([[1.0, 1.01, 1.02, 1.03, 1.04, 1.7]]) * 1e308
+    report = box_outliers(values, np.ones((1, 6), bool), 6, "percentile", 3)
+    assert (report.degenerate, report.flagged) == (0, 1)
+    assert np.isfinite(report.curve).all()
+
+
+def test_high_bound_at_the_largest_float_still_excludes_float32_infinity():
+    top = np.finfo(np.float32).max
+    worker = MaskThreshold((1, 3))
+    worker.evaluate(
+        saxs_lin=np.array([[1.0, top, np.inf]], np.float32),
+        high=float(np.finfo(np.float64).max),  # as the spin box returns it
+        low_enable=False,
+    )
+    assert worker.zero_loc[1].tolist() == [2]
+
+
+def test_a_link_loop_at_a_preferred_path_does_not_hide_other_masks(tmp_path):
+    path = str(tmp_path / "m.h5")
+    with h5py.File(path, "w") as f:
+        f["mask"] = h5py.SoftLink("/mask")
+        f["valid"] = np.ones((2, 3), np.uint8)
+    assert list_mask_datasets(path, (2, 3)) == ["/valid"]
+
+
+def test_masks_under_linked_groups_are_listed(tmp_path):
+    keep = np.ones((2, 3), np.uint8)
+    with h5py.File(tmp_path / "inner.h5", "w") as f:
+        f["deep"] = keep
+    with h5py.File(tmp_path / "other.h5", "w") as f:
+        f["group/nested"] = keep
+        f["group/further"] = h5py.ExternalLink("inner.h5", "/deep")
+        f["group/back"] = h5py.SoftLink("/group")  # a group loop
+    path = str(tmp_path / "m.h5")
+    with h5py.File(path, "w") as f:
+        f["external"] = h5py.ExternalLink("other.h5", "/group")
+    assert list_mask_datasets(path, (2, 3)) == [
+        "/external/further",
+        "/external/nested",
+    ]

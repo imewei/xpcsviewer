@@ -717,17 +717,28 @@ class SimpleMaskKernel:
             else:
                 # shortcut: a directory the user cannot write keeps the in-place
                 # write; upgrade if such a save must also survive a failure.
-                # checked again here: the permission checks above took time
-                if os.path.realpath(save_name) != target or (
-                    confirmed_identity is not None
-                    and file_identity(target) != confirmed_identity
-                ):
+                # Opened once, without truncating, and checked on the handle: a
+                # file swapped in from here on is never written.
+                with open(target, "r+b") as handle:
+                    opened = os.fstat(handle.fileno())
+                    identity = (opened.st_dev, opened.st_ino, opened.st_mtime_ns)
+                    if os.path.realpath(save_name) != target or (
+                        confirmed_identity is not None
+                        and identity != confirmed_identity
+                    ):
+                        raise FileExistsError(
+                            errno.EEXIST,
+                            "file changed after you confirmed replacing it",
+                            save_name,
+                        )
+                    handle.truncate(0)
+                    mask_io.write_mask(handle, keep, fmt)
+                if not os.path.samestat(os.stat(save_name), opened):
                     raise FileExistsError(
                         errno.EEXIST,
-                        "file changed after you confirmed replacing it",
+                        "file changed while the mask was written",
                         save_name,
                     )
-                mask_io.write_mask(target, keep, fmt)
         except ExportCollisionError:
             raise  # a ValueError, but not a failed write
         except (OSError, RuntimeError, ValueError, TypeError) as e:

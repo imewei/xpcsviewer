@@ -113,6 +113,17 @@ def _spread_stats(
     )
 
 
+def _safe_scale(values: np.ndarray) -> float:
+    """1, or the largest magnitude where sums or squares of ``values`` overflow."""
+    largest = float(np.abs(values).max())
+    return largest if largest > 1e150 else 1.0
+
+
+def _mean(values: np.ndarray) -> float:
+    scale = _safe_scale(values)
+    return scale * float((values / scale).mean())
+
+
 def _percentile_stats(
     values: np.ndarray, cutoff: float, percentile: tuple[float, float], eps: float
 ) -> tuple[float, float, np.ndarray, bool]:
@@ -122,12 +133,8 @@ def _percentile_stats(
     if clipped.size == 0:  # no value inside the bounds: the spread is undefined
         reference = float(values.mean())
         return reference, reference, np.zeros(values.shape, dtype=bool), True
-    mean = float(clipped.mean())
-    deviation = clipped - mean
-    # scaled, because squaring a deviation above 1e154 overflows
-    scale = float(np.abs(deviation).max()) or 1.0
     return _spread_stats(
-        values, mean, scale * float((deviation / scale).std()), cutoff, eps
+        values, float(clipped.mean()), float(clipped.std()), cutoff, eps
     )
 
 
@@ -148,13 +155,21 @@ def _region_stats(
     eps: float,
 ) -> tuple[float, float, np.ndarray, bool]:
     # float64 statistics: in float32 the std of a constant tile is not zero.
-    # Integers are shifted to their minimum first: float64 merges neighbours above
+    # Integers are shifted to a central value first: float64 merges neighbours above
     # 2**53, and every statistic here is shift-invariant.
     offset = 0.0
     if values.dtype.kind in "iu":
-        low = values.min()
-        values, offset = values - low, float(low)
+        center = np.partition(values, values.size // 2)[values.size // 2]
+        raw, middle = values.astype(np.uint64), center.astype(np.uint64)
+        # modulo 2**64 each one-sided difference is exact, whatever the sign or span
+        above = (raw - middle).astype(np.float64)
+        below = (middle - raw).astype(np.float64)
+        values = np.where(values >= center, above, -below)
+        offset = float(center)
     values = values.astype(np.float64, copy=False)
+    scale = _safe_scale(values)
+    if scale != 1.0:  # every statistic here scales with the values
+        values, eps = values / scale, eps / scale
     if values.min() == values.max():  # exactly constant: no spread to compare with
         reference = float(values[0])
         flags = np.zeros(values.shape, dtype=bool)
@@ -164,7 +179,7 @@ def _region_stats(
     else:
         result = _percentile_stats(values, cutoff, percentile, eps)
     reference, threshold, outlier, degenerate = result
-    return reference + offset, threshold + offset, outlier, degenerate
+    return reference * scale + offset, threshold * scale + offset, outlier, degenerate
 
 
 def _report(
@@ -251,7 +266,7 @@ def ring_outliers(
                     reference,
                     threshold,
                     float(values.max()),
-                    float(values.mean()),
+                    _mean(values),
                 )
             )
         flagged.append(flat[start:stop][outlier])
@@ -354,7 +369,7 @@ def box_outliers(
                         reference,
                         threshold,
                         float(values.max()),
-                        float(values.mean()),
+                        _mean(values),
                     )
                 )
             examined += 1

@@ -1306,3 +1306,11 @@ def test_side_only_history_steps_are_unsaved_changes(
         mask_window.mark_saved()
         mask_window._on_mask_action(action)
         assert mask_window.has_unsaved_changes(), action
+
+
+def test_threshold_apply_reports_zero_nonfinite_pixels(mask_window):
+    mask_window.spin_threshold_low.setValue(2.0)
+    mask_window.chk_threshold_low.setChecked(True)
+    mask_window.btn_preview_threshold.click()
+    mask_window.btn_apply_threshold.click()
+    assert "0 non-finite" in mask_window.status_bar.currentMessage()

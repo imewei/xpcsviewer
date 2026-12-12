@@ -15,9 +15,9 @@ import math
 import os
 import re
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from decimal import Decimal
-from typing import Literal, NamedTuple
+from typing import BinaryIO, Literal, NamedTuple
 
 import h5py
 import numpy as np
@@ -80,33 +80,57 @@ def _candidates(f: h5py.File, shape: tuple[int, int]) -> list[str]:
             and obj.dtype.kind in "biuf"
         )
 
-    def visit(name: str, obj: object) -> None:
-        if usable(obj) and name.count("/") < _MAX_DEPTH:
-            found.append("/" + name)
+    def add(path: str, obj: object) -> None:
+        # an alias of a listed dataset is not a second choice
+        if usable(obj) and path.count("/") <= _MAX_DEPTH:
+            if all(obj != f[listed] for listed in found):
+                found.append(path)
 
-    links: list[str] = []
+    def lookup(group: h5py.Group, name: str) -> object:
+        try:
+            return group.get(name)  # None for a dangling link
+        except (OSError, RuntimeError):  # a link loop, or a target that is not HDF5
+            return None
 
-    def visit_link(name: str, link: object) -> None:
-        if isinstance(link, h5py.SoftLink | h5py.ExternalLink):
-            if name.count("/") < _MAX_DEPTH:
+    def members(group: h5py.Group) -> tuple[list[str], list[str]]:
+        """Names of the usable datasets and of the soft or external links."""
+        names: list[str] = []
+        links: list[str] = []
+
+        # only names are collected: h5py turns an error raised inside a visitor
+        # into SystemError
+        def on_object(name: str, obj: object) -> None:
+            if usable(obj):
+                names.append(name)
+
+        def on_link(name: str, link: object) -> None:
+            if isinstance(link, h5py.SoftLink | h5py.ExternalLink):
                 links.append(name)
 
-    f.visititems(visit)
-    # visititems does not follow soft or external links; a mask linked in at a
-    # preferred path (as ``mask`` always could be) must still be found.
+        group.visititems(on_object)
+        group.visititems_links(on_link)
+        return names, links
+
+    # preferred paths first, so that theirs is the name kept for a linked mask
     for path in _PREFERRED:
-        if path not in found and usable(f.get(path)):
-            found.append(path)
-    f.visititems_links(visit_link)
-    # resolved after the visit: h5py turns an error raised inside it into SystemError
-    for name in links:
-        try:
-            obj = f.get(name)  # None for a dangling link
-        except (OSError, RuntimeError):  # a link loop, or a target that is not HDF5
-            continue
-        # an alias of a listed dataset is not a second choice
-        if usable(obj) and all(obj != f[path] for path in found):
-            found.append("/" + name)
+        add(path, lookup(f, path))
+    # visititems does not follow soft or external links, so every group reached
+    # through one is walked in turn (the list grows while it is being read)
+    root = f["/"]
+    groups = [("", root)]
+    seen = [root]
+    for prefix, group in groups:
+        names, links = members(group)
+        for name in names:
+            add(f"{prefix}/{name}", group[name])
+        for name in links:
+            path = f"{prefix}/{name}"
+            obj = lookup(group, name)
+            if not isinstance(obj, h5py.Group):
+                add(path, obj)
+            elif path.count("/") < _MAX_DEPTH and obj not in seen:
+                seen.append(obj)
+                groups.append((path, obj))
     preferred = [p for p in _PREFERRED if p in found]
     return preferred + sorted(set(found) - set(preferred))
 
@@ -241,7 +265,9 @@ def _to_keep(data: np.ndarray, shape: tuple[int, int], source: str) -> MaskRead:
     return MaskRead(keep.T if transposed else keep, transposed)
 
 
-def write_mask(path: str, keep: np.ndarray, fmt: Literal["hdf5", "tiff"]) -> None:
+def write_mask(
+    path: str | BinaryIO, keep: np.ndarray, fmt: Literal["hdf5", "tiff"]
+) -> None:
     """Write ``keep`` (True = valid) as an HDF5 ``/mask`` or an LZW TIFF, 1 = valid.
 
     Writes only to ``path``: normally the temporary file ``publish_file`` hands
@@ -259,8 +285,8 @@ def write_mask(path: str, keep: np.ndarray, fmt: Literal["hdf5", "tiff"]) -> Non
     elif fmt == "tiff":
         # An open handle: tifffile would otherwise judge the format by the
         # temporary name's extension.
-        with open(path, "wb") as handle:
-            tifffile.imwrite(handle, data, compression="lzw")
+        with open(path, "wb") if isinstance(path, str) else nullcontext(path) as out:
+            tifffile.imwrite(out, data, compression="lzw")
     else:
         raise ValueError(f"Unknown mask format {fmt!r}; use 'hdf5' or 'tiff'")
 
