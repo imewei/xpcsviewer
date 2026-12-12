@@ -673,6 +673,8 @@ class SimpleMaskKernel:
         attrs: dict[str, Any] = {
             "partition_options": _options_json(self._partition_options),
             "geometry_source": json.dumps(self.geometry_source(), sort_keys=True),
+            # Any blemish change drops the partition, so these match the saved mask.
+            "blemish_sources": json.dumps(list(self.blemish_sources())),
         }
         if "source_frames" in self.metadata:
             attrs["source_frames"] = json.dumps(self.metadata["source_frames"])

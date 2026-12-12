@@ -478,6 +478,8 @@ class SimpleMaskWindow(QMainWindow):
         if self.kernel is None or self.kernel.mask is None:
             self.status_bar.showMessage("No mask to save")
             return
+        if not self.resolve_pending_edits("save the mask"):
+            return
 
         choice = self._choose_destination(
             "Save Mask",
@@ -578,6 +580,8 @@ class SimpleMaskWindow(QMainWindow):
     def _on_save_partition(self) -> None:
         """Save the partition as a standalone Q-map file."""
         if self.kernel is None:
+            return
+        if not self.resolve_pending_edits("save the partition", uses_partition=True):
             return
         choice = self._choose_destination("Save Partition", "qmap.h5")
         if choice is None:
@@ -858,6 +862,68 @@ class SimpleMaskWindow(QMainWindow):
         return self._preview is not None or (
             self.kernel is not None and bool(self.kernel.drawable_masks())
         )
+
+    def _ask_pending_choice(
+        self, action: str
+    ) -> Literal["apply", "continue", "cancel"]:
+        """Ask what to do with unapplied edits before ``action``.
+
+        Headless runs (the ``closeEvent`` condition) never open the modal and
+        answer ``"continue"``.
+        """
+        if (
+            os.environ.get("XPCSVIEWER_TEST_MODE") == "1"
+            or os.environ.get("QT_QPA_PLATFORM") == "offscreen"
+        ):
+            return "continue"
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Unapplied Mask Edits")
+        box.setText(f"The mask has edits that are not applied yet.\n\nTo {action}:")
+        apply_btn = box.addButton(
+            "Apply and continue", QMessageBox.ButtonRole.AcceptRole
+        )
+        continue_btn = box.addButton(
+            "Continue without applying", QMessageBox.ButtonRole.DestructiveRole
+        )
+        cancel_btn = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(apply_btn)
+        box.setEscapeButton(cancel_btn)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is apply_btn:
+            return "apply"
+        return "continue" if clicked is continue_btn else "cancel"
+
+    def _apply_pending_edits(self) -> bool:
+        """Apply what ``has_pending_edits`` counts, read from the same state."""
+        # The handler is named after the preview's tab, so a new tab needs no entry here.
+        if (
+            self._preview is not None
+            and not getattr(self, f"_on_apply_{self._preview[0]}")()
+        ):
+            return False
+        return not self.kernel.drawable_masks() or self._on_apply_drawing()
+
+    def resolve_pending_edits(
+        self, action: str, *, uses_partition: bool = False
+    ) -> bool:
+        """Ask about unapplied edits before ``action``; False means do not proceed."""
+        if not self.has_pending_edits():
+            return True
+        choice = self._ask_pending_choice(action)
+        if choice == "cancel":
+            return False
+        if choice == "apply":
+            had_partition = self.kernel.new_partition is not None
+            if not self._apply_pending_edits():
+                return False
+            if uses_partition and had_partition and self.kernel.new_partition is None:
+                self.status_bar.showMessage(
+                    "Mask changed: compute the partition again before exporting"
+                )
+                return False
+        return True
 
     def pixel_list_active(self) -> bool:
         """True while the Pixel list tab is the one shown."""
@@ -1725,6 +1791,8 @@ class SimpleMaskWindow(QMainWindow):
         if self.kernel.qmap is None:
             self.status_bar.showMessage("Generate Q-map first")
             return
+        if not self.resolve_pending_edits("compute the partition"):
+            return
 
         # Get binning parameters from spinboxes
         dq_num = self.spin_dq_num.value()
@@ -2165,6 +2233,8 @@ class SimpleMaskWindow(QMainWindow):
     def export_mask_to_viewer(self) -> None:
         """Emit current mask via mask_exported signal."""
         if self.kernel is not None and self.kernel.mask is not None:
+            if not self.resolve_pending_edits("export the mask"):
+                return
             mask = self.kernel.mask
             if not isinstance(mask, np.ndarray) or mask.ndim != 2:
                 logger.warning(
@@ -2186,6 +2256,10 @@ class SimpleMaskWindow(QMainWindow):
     def export_partition_to_viewer(self) -> None:
         """Emit current partition via qmap_exported signal."""
         if self.kernel is not None and self.kernel.new_partition is not None:
+            if not self.resolve_pending_edits(
+                "export the partition", uses_partition=True
+            ):
+                return
             partition = self.kernel.new_partition
             if not isinstance(partition, dict):
                 logger.warning(  # type: ignore[unreachable]

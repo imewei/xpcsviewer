@@ -725,3 +725,157 @@ def test_parameter_row_that_matches_no_pixel_is_reported(mask_window):
     assert "row 1" in w.status_bar.currentMessage()
     assert "no pixel" in w.status_bar.currentMessage()
     assert not w.btn_apply_parameter.isEnabled()
+
+
+# --- Task 7: pending-edit prompt ---
+
+PENDING = "_ask_pending_choice"
+
+
+def _pending(w):
+    _preview_threshold(w)
+    assert w.has_pending_edits()
+    return w
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        "btn_compute_partition",
+        "action_apply_viewer",
+        "btn_export_partition",
+        "btn_save_partition",
+        "action_save_mask",
+    ],
+)
+def test_cancel_leaves_state(mask_window, monkeypatch, trigger, qtbot):
+    w = _pending(mask_window)
+    monkeypatch.setattr(w, PENDING, lambda action: "cancel", raising=False)
+    dialogs = []
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *a, **k: (dialogs.append(a), ("", ""))[1],
+    )
+    partition, mask = w.kernel.new_partition, w.kernel.mask.copy()
+    exported = []
+    w.qmap_exported.connect(exported.append)
+    w.mask_exported.connect(exported.append)
+    if trigger.startswith("action"):
+        getattr(w, trigger).trigger()
+    else:
+        getattr(w, trigger).click()
+    assert w.kernel.new_partition is partition and np.array_equal(w.kernel.mask, mask)
+    assert exported == [] and dialogs == []
+    assert w.has_pending_edits() and w.btn_apply_threshold.isEnabled()
+
+
+def test_apply_and_continue_applies_then_computes(mask_window, monkeypatch):
+    w = _pending(mask_window)
+    monkeypatch.setattr(w, PENDING, lambda action: "apply", raising=False)
+    w.btn_compute_partition.click()
+    assert w.kernel.mask.sum() == 13 and w.kernel.new_partition is not None
+
+
+def test_continue_without_applying_proceeds_and_keeps_the_preview(
+    mask_window, monkeypatch
+):
+    w = _pending(mask_window)
+    monkeypatch.setattr(w, PENDING, lambda action: "continue", raising=False)
+    w.btn_compute_partition.click()
+    assert w.kernel.mask.all() and w.has_pending_edits()
+
+
+def test_apply_before_export_aborts_with_recompute_message(
+    mask_window, monkeypatch, qtbot
+):
+    w = _pending(mask_window)
+    monkeypatch.setattr(w, PENDING, lambda action: "apply", raising=False)
+    with qtbot.assertNotEmitted(w.qmap_exported):
+        w.btn_export_partition.click()
+    assert (
+        w.kernel.new_partition is None
+        and "compute the partition again" in w.status_bar.currentMessage()
+    )
+
+
+def test_refused_apply_cancels_the_action_and_keeps_the_partition(
+    mask_window, monkeypatch
+):
+    w = _pending(mask_window)
+    partition = w.kernel.new_partition
+    monkeypatch.setattr(w, PENDING, lambda action: "apply", raising=False)
+    monkeypatch.setattr(w, "_on_apply_threshold", lambda: False)  # a refused Apply
+    assert w.resolve_pending_edits("compute the partition") is False
+    w.btn_compute_partition.click()
+    assert (
+        w.kernel.new_partition is partition
+        and w.kernel.mask.all()
+        and w.has_pending_edits()
+    )
+
+
+def test_stale_enabled_button_does_not_stop_a_pending_drawing(mask_window, monkeypatch):
+    w = mask_window
+    w.kernel.add_drawing("Rectangle", "exclusive")
+    w.btn_apply_threshold.setEnabled(True)  # stale: no threshold preview is current
+    ran = []
+    monkeypatch.setattr(
+        w, "_on_apply_threshold", lambda: ran.append("threshold") or False
+    )
+    monkeypatch.setattr(w, "_on_apply_drawing", lambda: ran.append("drawing") or True)
+    assert w._apply_pending_edits() is True
+    assert ran == ["drawing"]  # the dispatch reads the preview state, not the button
+
+
+def test_stale_disabled_button_does_not_hide_a_current_preview(mask_window):
+    w = _pending(mask_window)
+    w.btn_apply_threshold.setEnabled(False)  # stale the other way
+    assert w._apply_pending_edits() is True and w.kernel.mask.sum() == 13
+
+
+def test_offscreen_default_is_continue_without_dialog(mask_window):
+    w = _pending(mask_window)  # nothing patched: the short-circuit answers
+    assert w._ask_pending_choice("compute the partition") == "continue"
+    w.btn_compute_partition.click()
+    assert w.has_pending_edits() and w.kernel.new_partition is not None
+
+
+def test_drawn_roi_counts_as_pending(mask_window):
+    assert not mask_window.has_pending_edits()
+    mask_window.kernel.add_drawing("Rectangle", "exclusive")
+    assert mask_window.has_pending_edits()
+
+
+def test_save_mask_with_a_pending_preview_prompts_before_the_dialog(
+    mask_window, monkeypatch, tmp_path
+):
+    w = _pending(mask_window)
+    asked = []
+    monkeypatch.setattr(
+        w, PENDING, lambda action: asked.append(action) or "cancel", raising=False
+    )
+    dialogs = []
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *a, **k: (dialogs.append(a), (str(tmp_path / "m.h5"), ""))[1],
+    )
+    w.action_save_mask.trigger()
+    assert len(asked) == 1 and dialogs == [] and not (tmp_path / "m.h5").exists()
+
+
+def test_save_partition_apply_choice_aborts_with_recompute_message(
+    mask_window, monkeypatch, tmp_path
+):
+    w = _pending(mask_window)
+    monkeypatch.setattr(w, PENDING, lambda action: "apply", raising=False)
+    dialogs = []
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *a, **k: (dialogs.append(a), (str(tmp_path / "p.h5"), ""))[1],
+    )
+    w.btn_save_partition.click()
+    assert dialogs == [] and not (tmp_path / "p.h5").exists()
+    assert "compute the partition again" in w.status_bar.currentMessage()

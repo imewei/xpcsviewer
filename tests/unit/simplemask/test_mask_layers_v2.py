@@ -1,8 +1,11 @@
+import json
+
 import h5py
 import numpy as np
 import pytest
 
 from xpcsviewer.simplemask.area_mask import EmptyMaskError, MaskAssemble, MaskList
+from xpcsviewer.simplemask.partition_file import read_partition_file
 
 
 def _blemish_file(tmp_path, name="b.h5", zeros=((0, 1),)):
@@ -366,3 +369,19 @@ def test_commit_drawing_is_one_history_state(kernel4):
     assert kernel4.mask_kernel.mask_ptr == ptr + 1
     assert kernel4.mask_kernel.revision == rev + 1
     assert not kernel4.mask[1, 1]
+
+
+# --- Task 7: blemish sources in the saved partition ---
+
+
+def test_saved_partition_records_blemish_sources(kernel4_with_blemish, tmp_path):
+    kernel4_with_blemish.compute_partition(**PARTITION)
+    kernel4_with_blemish.save_partition(str(tmp_path / "p.h5"))
+    attrs = read_partition_file(tmp_path / "p.h5").attrs
+    assert json.loads(attrs["blemish_sources"]) == ["b.h5:/qmap/mask"]
+
+
+def test_no_blemish_records_empty_list(kernel4, tmp_path):
+    kernel4.compute_partition(**PARTITION)
+    kernel4.save_partition(str(tmp_path / "p.h5"))
+    assert read_partition_file(tmp_path / "p.h5").attrs["blemish_sources"] == "[]"

@@ -210,7 +210,12 @@ Saved Partition File
 
 In the editor, press **Save Partition...** (under Compute Partition; it is
 enabled exactly when **Export to Viewer** is, that is, while the partition is
-fresh). Choose the file name; ``.h5`` is appended when the name has no
+fresh). If the mask has edits that are not applied (a current preview or drawn
+regions), the editor first asks whether to apply them, continue without them
+or cancel. Applying them changes the mask and so discards the partition: the
+save is then abandoned with the message "Mask changed: compute the partition
+again before exporting". Compute Partition, Export to Viewer and Save Mask ask
+the same question. Choose the file name; ``.h5`` is appended when the name has no
 ``.h5``/``.hdf5`` suffix. If the final name already exists the editor asks once
 whether to replace it; a file that appears or changes after the question is
 never overwritten. A name that is an input is refused, and the dialog does not
@@ -288,7 +293,9 @@ Group attributes: ``content_sha256``, ``layout_version`` (1),
 ``xpcsviewer_artifact`` (``"partition"``), ``version``, ``partition_options``
 (JSON), ``stype``, ``swing_angle_horizontal``, ``swing_angle_vertical``,
 ``mask_source`` (``"applied"``), ``geometry_source`` (JSON: per geometry key
-``"file"``, ``"user"`` or ``"fit"``), and the frame provenance of an averaged
+``"file"``, ``"user"`` or ``"fit"``), ``blemish_sources`` (JSON list of the
+source label of each blemish file applied, in load order; ``[]`` when none),
+and the frame provenance of an averaged
 image. ``source_frames`` is JSON ``{"begin", "end", "total"}``: the zero-based,
 half-open range averaged (``end - begin`` frames) and ``total``, the frames in
 the stack, with ``0 <= begin < end <= total``. It is absent for a single 2-D
