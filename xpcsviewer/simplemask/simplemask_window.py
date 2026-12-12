@@ -12,6 +12,7 @@ from typing import Any, Literal, cast
 from uuid import uuid4
 
 import numpy as np
+import pyqtgraph as pg
 from numpy.typing import NDArray
 
 from xpcsviewer.backends._conversions import ensure_numpy
@@ -57,6 +58,7 @@ from xpcsviewer.simplemask.mask_io import (
     parse_pixel_text,
     read_mask,
 )
+from xpcsviewer.simplemask.outlier_removal import OutlierReport
 from xpcsviewer.simplemask.partition_file import PartitionUnavailableError
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI
 from xpcsviewer.simplemask.raw_file_worker import (
@@ -66,8 +68,13 @@ from xpcsviewer.simplemask.raw_file_worker import (
     RawFramePreviewWorker,
 )
 from xpcsviewer.simplemask.reader.formats import HDF5_SUFFIXES
+from xpcsviewer.simplemask.roi_geometry import pixel_centre
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
-from xpcsviewer.simplemask.ui.simplemask_ui import THRESHOLD_LIMIT, setup_ui
+from xpcsviewer.simplemask.ui.simplemask_ui import (
+    OUTLIER_DEFAULT_NUM,
+    THRESHOLD_LIMIT,
+    setup_ui,
+)
 from xpcsviewer.simplemask.utils import PartitionValidationError
 from xpcsviewer.utils.atomic_publish import FileIdentity, file_identity
 from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
@@ -75,6 +82,7 @@ from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
 logger = logging.getLogger(__name__)
 
 _TAB_PIXELS = 2  # index of "Pixel list" in the mask tabs
+_OUTLIER_REGION = "outlier_region"  # image_view label of the box-grid rectangle
 
 
 def _is_raw_file(filename: str) -> bool:
@@ -154,6 +162,13 @@ class SimpleMaskWindow(QMainWindow):
     table_parameter: QtWidgets.QTableWidget
     btn_add_parameter_row: QPushButton
     btn_remove_parameter_row: QPushButton
+    combo_outlier_target: QComboBox
+    combo_outlier_method: QComboBox
+    label_outlier_num: QLabel
+    spin_outlier_num: QSpinBox
+    spin_outlier_cutoff: QDoubleSpinBox
+    btn_outlier_region: QPushButton
+    plot_outliers: pg.PlotWidget
 
     # SpinBoxes
     spin_bcx: QDoubleSpinBox
@@ -814,6 +829,7 @@ class SimpleMaskWindow(QMainWindow):
             ("threshold", self._on_preview_threshold, self._on_apply_threshold),
             ("pixels", self._on_preview_pixels, self._on_apply_pixels),
             ("parameter", self._on_preview_parameter, self._on_apply_parameter),
+            ("outliers", self._on_preview_outliers, self._on_apply_outliers),
         ):
             getattr(self, f"btn_preview_{tab}").clicked.connect(preview)
             getattr(self, f"btn_apply_{tab}").clicked.connect(apply)
@@ -826,6 +842,10 @@ class SimpleMaskWindow(QMainWindow):
         self.btn_pixels_load.clicked.connect(self._on_load_pixel_file)
         self.btn_add_parameter_row.clicked.connect(self._on_add_parameter_row)
         self.btn_remove_parameter_row.clicked.connect(self._on_remove_parameter_row)
+        self.combo_outlier_target.currentTextChanged.connect(
+            self._on_outlier_target_changed
+        )
+        self.btn_outlier_region.toggled.connect(self._on_outlier_region_toggled)
         # A preview shows the inputs it was made from: any edit drops it.
         for signal in (
             self.chk_threshold_low.toggled,
@@ -835,6 +855,9 @@ class SimpleMaskWindow(QMainWindow):
             self.text_pixels.textChanged,
             self.chk_pixels_row_col.toggled,
             self.chk_pixels_one_based.toggled,
+            self.combo_outlier_method.currentIndexChanged,
+            self.spin_outlier_num.valueChanged,
+            self.spin_outlier_cutoff.valueChanged,
         ):
             signal.connect(self._drop_preview)
 
@@ -849,6 +872,7 @@ class SimpleMaskWindow(QMainWindow):
         self._sync_apply_buttons()
         if value is None:
             self.label_pixels_count.clear()
+            self.plot_outliers.clear()
         if had_preview or value is not None:
             self._refresh_display()
 
@@ -1239,6 +1263,115 @@ class SimpleMaskWindow(QMainWindow):
 
     def _on_apply_parameter(self) -> bool:
         return self._apply_preview("parameter", "parameter mask", "mask_parameter")
+
+    # Outliers
+
+    def _on_outlier_target_changed(self, target: str) -> None:
+        boxes = target == "Boxes"
+        self.label_outlier_num.setText("Box size (px)" if boxes else "Rings")
+        self.btn_outlier_region.setEnabled(boxes)
+        if not boxes:
+            self.btn_outlier_region.setChecked(False)
+        self.spin_outlier_num.setValue(OUTLIER_DEFAULT_NUM[target])
+        self._drop_preview()
+
+    def _on_outlier_region_toggled(self, checked: bool) -> None:
+        """Show (checked) or remove the rectangle that limits the box grid."""
+        self._drop_preview()
+        if not checked:
+            self.image_view.remove_item(_OUTLIER_REGION)
+            return
+        kernel = self.kernel
+        if kernel is None or kernel.shape is None or not self._ready_for_edit():
+            self.btn_outlier_region.setChecked(False)
+            return
+        rows, cols = kernel.shape
+        item = self.image_view.imageItem
+        # The middle half of the image, to be moved and resized.
+        x0, y0 = pixel_centre(item, cols / 4, rows / 4)
+        x1, y1 = pixel_centre(item, 3 * cols / 4, 3 * rows / 4)
+        roi = pg.RectROI(
+            (x0, y0),
+            (x1 - x0, y1 - y0),
+            pen=pg.mkPen("c", width=2, style=QtCore.Qt.PenStyle.DashLine),
+        )
+        roi.addScaleHandle([0, 0], [1, 1])
+        roi.addScaleHandle([1, 1], [0, 0])
+        # Not a "roi_" label: it is no drawing and must not count as pending.
+        self.image_view.add_item(roi, label=_OUTLIER_REGION)
+
+    @staticmethod
+    def _outlier_summary(report: OutlierReport) -> str:
+        text = (
+            f"examined {report.examined}, degenerate {report.degenerate}, "
+            f"flagged {report.flagged}"
+        )
+        if report.degenerate:
+            text += " (a degenerate region has zero spread and flags nothing)"
+        return text
+
+    def _plot_outliers(self, report: OutlierReport, boxes: bool) -> None:
+        plot = self.plot_outliers
+        plot.clear()
+        unit = (self.kernel.qmap_unit or {}).get("q", "") if self.kernel else ""
+        plot.setLabel("bottom", "box rank" if boxes else f"q ({unit})")
+        x, reference, threshold, maximum, _mean = report.curve
+        if x.size:
+            for y, name, color in (
+                (reference, "reference", "b"),
+                (threshold, "threshold", "g"),
+                (maximum, "maximum", "r"),
+            ):
+                plot.plot(x, y, pen=color, name=name)
+
+    def _on_preview_outliers(self) -> None:
+        if not self._ready_for_edit():
+            return
+        kernel = self.kernel
+        assert kernel is not None
+        boxes = self.combo_outlier_target.currentText() == "Boxes"
+        region = None
+        if boxes and self.btn_outlier_region.isChecked():
+            region = kernel.roi_region(_OUTLIER_REGION)
+            if region is None or not region.any():
+                self._set_preview(None)
+                self.status_bar.showMessage(
+                    "Outliers: the region covers no pixel; move it over the image"
+                )
+                return
+        found: list[OutlierReport] = []
+
+        def evaluate() -> np.ndarray:
+            report = kernel.find_outliers(
+                "boxes" if boxes else "rings",
+                num=self.spin_outlier_num.value(),
+                method="mad"
+                if self.combo_outlier_method.currentText() == "MAD"
+                else "percentile",
+                cutoff=self.spin_outlier_cutoff.value(),
+                region=region,
+            )
+            found.append(report)
+            if report.flagged == 0:  # an empty layer is reported, never applied
+                msg = f"{self._outlier_summary(report)}; nothing to apply"
+                raise ValueError(msg)
+            assert kernel.mask_kernel is not None
+            return kernel.mask_kernel.combined_with("mask_outlier")
+
+        stored = self._store_preview("outliers", "Outliers", evaluate)
+        if found:
+            self._plot_outliers(found[0], boxes)
+        if stored:
+            self.status_bar.showMessage(
+                f"Outliers preview: {self._outlier_summary(found[0])}; flagged pixels "
+                "show red; Apply keeps them, Discard drops them"
+            )
+
+    def _on_apply_outliers(self) -> bool:
+        applied = self._apply_preview("outliers", "outliers", "mask_outlier")
+        if applied:
+            self.btn_outlier_region.setChecked(False)  # removes the rectangle
+        return applied
 
     def _on_open_raw_file(self) -> None:
         """Choose an HDF5 detector file and its averaging range."""
@@ -2173,6 +2306,7 @@ class SimpleMaskWindow(QMainWindow):
             self._reset_image_controls()
             self._init_threshold_controls(detector_image)
             self.image_view.remove_rois()
+            self.btn_outlier_region.setChecked(False)  # its ROI went with the rest
 
             # Display the image
             self._display_image(detector_image)

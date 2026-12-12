@@ -895,3 +895,145 @@ def test_draw_mode_combo_sets_shape_mode_and_eraser_stays_erase(mask_window):
         r.sl_mode for k, r in w.kernel.hdl.roi_items.items() if k.startswith("roi_")
     ]
     assert modes == ["exclusive", "inclusive", "erase"]
+
+
+def _hot_image(w):
+    img = np.full((8, 8), 11.0) + (np.arange(64) % 3 - 1).reshape(8, 8)
+    img[3, 3] = 1000.0
+    w.load_from_viewer(img, {**GEOMETRY, "bcx": 3.5, "bcy": 3.5})
+    w.mask_tabs.setCurrentIndex(TAB_OUTLIERS)
+    w.combo_outlier_target.setCurrentText("Rings")
+    w.combo_outlier_method.setCurrentText("MAD")
+    w.spin_outlier_num.setValue(1)
+    w.spin_outlier_cutoff.setValue(3.0)
+
+
+def test_outliers_tab_reports_counts_and_apply_masks(mask_window):
+    w = mask_window
+    _hot_image(w)
+    w.btn_preview_outliers.click()
+    message = w.status_bar.currentMessage()
+    assert "examined 1" in message
+    assert "degenerate 0" in message
+    assert "flagged 1" in message
+    w.btn_apply_outliers.click()
+    assert not w.kernel.mask[3, 3]
+    assert w.kernel.mask.sum() == 63
+
+
+def test_outliers_apply_handler_returns_a_bool(mask_window):
+    w = mask_window
+    assert w._on_apply_outliers() is False  # no preview yet
+    _hot_image(w)
+    w.btn_preview_outliers.click()
+    assert w._on_apply_outliers() is True
+    assert not w.kernel.mask[3, 3]
+
+
+def test_pending_outlier_preview_is_applied_by_the_prompt(mask_window, monkeypatch):
+    w = mask_window
+    _hot_image(w)
+    w.btn_preview_outliers.click()
+    monkeypatch.setattr(w, "_ask_pending_choice", lambda action: "apply")
+    assert w.resolve_pending_edits("save the mask") is True
+    assert not w.kernel.mask[3, 3]
+    assert not w.has_pending_edits()
+
+
+def test_outliers_buttons_follow_the_preview(mask_window):
+    w = mask_window
+    _hot_image(w)
+    assert not w.btn_apply_outliers.isEnabled()
+    w.btn_preview_outliers.click()
+    assert w.btn_apply_outliers.isEnabled()
+    w.btn_discard_outliers.click()
+    assert not w.btn_apply_outliers.isEnabled()
+    assert w.kernel.mask.all()
+
+
+def test_outliers_changing_an_input_drops_the_preview(mask_window):
+    w = mask_window
+    _hot_image(w)
+    w.btn_preview_outliers.click()
+    assert w._preview is not None
+    w.spin_outlier_cutoff.setValue(4.0)
+    assert w._preview is None
+
+
+def test_outliers_nothing_flagged_is_reported_and_not_previewed(mask_window):
+    w = mask_window
+    w.load_from_viewer(np.full((8, 8), 5.0), {**GEOMETRY, "bcx": 3.5, "bcy": 3.5})
+    w.mask_tabs.setCurrentIndex(TAB_OUTLIERS)
+    w.combo_outlier_method.setCurrentText("MAD")
+    w.spin_outlier_num.setValue(1)
+    w.btn_preview_outliers.click()
+    message = w.status_bar.currentMessage()
+    assert "degenerate 1" in message
+    assert "flagged 0" in message
+    assert w._preview is None
+    assert w._on_apply_outliers() is False
+
+
+def test_outliers_refused_without_a_qmap_geometry(mask_window):
+    w = mask_window
+    _hot_image(w)
+    w.kernel.set_geometry_pending(True)
+    w.btn_preview_outliers.click()
+    assert "geometry" in w.status_bar.currentMessage()
+    assert w._preview is None
+
+
+def test_outliers_boxes_use_a_region_and_apply_removes_it(mask_window):
+    w = mask_window
+    _hot_image(w)
+    w.combo_outlier_target.setCurrentText("Boxes")
+    assert w.spin_outlier_num.value() == 32
+    assert w.btn_outlier_region.isEnabled()
+    w.combo_outlier_target.setCurrentText("Rings")
+    assert not w.btn_outlier_region.isEnabled()
+    assert w.spin_outlier_num.value() == 180
+    w.combo_outlier_target.setCurrentText("Boxes")
+    w.spin_outlier_num.setValue(8)
+    w.btn_outlier_region.setChecked(True)
+    assert "outlier_region" in w.image_view.roi_items
+    # no drawing is pending because of the region rectangle
+    assert not w.kernel.drawable_masks()
+    roi = w.image_view.roi_items["outlier_region"]
+    roi.setPos((0.0, 0.0))
+    roi.setSize((8.0, 8.0))
+    w.btn_preview_outliers.click()
+    assert "flagged 1" in w.status_bar.currentMessage()
+    w.btn_apply_outliers.click()
+    assert not w.kernel.mask[3, 3]
+    assert "outlier_region" not in w.image_view.roi_items
+    assert not w.btn_outlier_region.isChecked()
+
+
+def test_outliers_region_outside_the_image_is_refused(mask_window):
+    w = mask_window
+    _hot_image(w)
+    w.combo_outlier_target.setCurrentText("Boxes")
+    w.btn_outlier_region.setChecked(True)
+    roi = w.image_view.roi_items["outlier_region"]
+    roi.setPos((100.0, 100.0))
+    roi.setSize((5.0, 5.0))
+    w.btn_preview_outliers.click()
+    assert "region" in w.status_bar.currentMessage()
+    assert w._preview is None
+
+
+def test_outliers_apply_that_would_leave_no_valid_pixel_is_refused(
+    mask_window, monkeypatch
+):
+    w = mask_window
+    _hot_image(w)
+    w.btn_preview_outliers.click()
+
+    def refuse(*args, **kwargs):
+        raise EmptyMaskError("would exclude every pixel")
+
+    monkeypatch.setattr(w.kernel, "apply_layer", refuse)
+    assert w._on_apply_outliers() is False
+    assert "every pixel" in w.status_bar.currentMessage()
+    assert w._preview is not None  # still previewed, nothing applied
+    assert w.kernel.mask.all()

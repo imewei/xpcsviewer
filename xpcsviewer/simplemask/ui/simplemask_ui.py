@@ -3,6 +3,8 @@
 This module provides the setupUi function for SimpleMaskWindow layout.
 """
 
+import pyqtgraph as pg
+
 # Qt imports via compatibility layer
 from xpcsviewer.gui.qt_compat import (
     QAction,
@@ -48,6 +50,9 @@ THRESHOLD_PRESETS = (
 MASK_TABS = ("Files", "Threshold", "Pixel list", "Parameter", "Outliers")
 # Wide enough for any preset; the window widens it to cover the image's range.
 THRESHOLD_LIMIT = 1e12
+
+# Outlier tab: ring count / box edge in pixels (the tab's count spinbox).
+OUTLIER_DEFAULT_NUM = {"Rings": 180, "Boxes": 32}
 
 
 def setup_ui(window) -> None:
@@ -387,12 +392,41 @@ def _build_mask_tabs(window) -> QTabWidget:
     parameter.addStretch()
 
     outliers = QVBoxLayout(pages["Outliers"])
+    form = QFormLayout()
+    window.combo_outlier_target = QComboBox()
+    window.combo_outlier_target.addItems(["Rings", "Boxes"])
+    window.combo_outlier_method = QComboBox()
+    window.combo_outlier_method.addItems(["Percentile", "MAD"])
+    window.label_outlier_num = QLabel("Rings")
+    window.spin_outlier_num = QSpinBox()
+    window.spin_outlier_num.setRange(1, 1_000_000)
+    window.spin_outlier_num.setValue(OUTLIER_DEFAULT_NUM["Rings"])
+    window.spin_outlier_cutoff = QDoubleSpinBox()
+    window.spin_outlier_cutoff.setRange(0.1, 1000.0)
+    window.spin_outlier_cutoff.setDecimals(2)
+    window.spin_outlier_cutoff.setSingleStep(0.5)
+    window.spin_outlier_cutoff.setValue(3.0)
+    window.spin_outlier_cutoff.setToolTip(
+        "Flag pixels this many spreads from the centre"
+    )
+    form.addRow("Target", window.combo_outlier_target)
+    form.addRow("Method", window.combo_outlier_method)
+    form.addRow(window.label_outlier_num, window.spin_outlier_num)
+    form.addRow("Cutoff", window.spin_outlier_cutoff)
+    outliers.addLayout(form)
+    window.btn_outlier_region = QPushButton("Draw Region")
+    window.btn_outlier_region.setCheckable(True)
+    window.btn_outlier_region.setEnabled(False)  # Boxes only
+    window.btn_outlier_region.setToolTip(
+        "Boxes only: limit the box grid to a rectangle (removed on Apply)"
+    )
+    outliers.addWidget(window.btn_outlier_region)
     outliers.addLayout(_action_row(window, "outliers"))
-    # Not wired yet: a button that does nothing must not look usable.
-    for action in ("preview", "discard"):
-        button = getattr(window, f"btn_{action}_outliers")
-        button.setEnabled(False)
-        button.setToolTip("Outlier removal is not available yet")
+    window.plot_outliers = pg.PlotWidget()
+    window.plot_outliers.setMaximumHeight(140)
+    window.plot_outliers.setLogMode(y=True)
+    window.plot_outliers.addLegend(offset=(5, 5))
+    outliers.addWidget(window.plot_outliers)
     outliers.addStretch()
     return tabs
 

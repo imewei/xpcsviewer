@@ -1,0 +1,319 @@
+# Copyright © UChicago Argonne LLC
+# See LICENSE-APACHE-2.0 for details (Apache License 2.0).
+#
+# Ported from pySimpleMask 56245b4 `src/pysimplemask/core/outlier_removal.py`;
+# modified for xpcsviewer.
+"""Outlier detection in q rings and in adjacent boxes (Qt-free).
+
+Two statistics, as in pySimpleMask:
+
+* ``"percentile"``: the region's values are clipped to the ``percentile`` range;
+  a pixel is flagged when ``|x - mean_clipped| >= cutoff * std_clipped``
+  (population standard deviation of the clipped values).
+* ``"mad"``: a pixel is flagged when ``|x - median| >= cutoff * MAD`` with the raw
+  median absolute deviation (no 1.4826 scaling).
+
+A region whose spread (clipped std or MAD) is below ``eps`` flags nothing. This
+includes a non-constant region such as ``[1, 1, 1, 100]`` (median 1, MAD 0); it
+is pySimpleMask's rule, kept for parity. Such regions are counted in
+``OutlierReport.degenerate`` so that the skipped regions are visible.
+
+Statistics use eligible pixels only: finite values in the ring or box (rings:
+label > 0; boxes: valid in the mask and strictly positive).
+"""
+
+from dataclasses import dataclass
+from typing import Literal
+
+import numpy as np
+
+Method = Literal["percentile", "mad"]
+
+#: Row order of ``OutlierReport.curve``.
+CURVE_ROWS = ("x", "reference", "threshold", "maximum", "mean")
+
+
+@dataclass(frozen=True, eq=False)
+class OutlierReport:
+    """Result of an outlier search.
+
+    Attributes:
+        curve: ``(5, k)`` rows ``[x, reference, threshold, maximum, mean]``, one
+            column per examined region whose reference is positive. ``x`` is q in
+            the q-map's unit for rings and the box rank (0-based, raster order
+            among the examined boxes) for boxes; the other rows are image counts.
+        zero_loc: ``(2, M)`` integer ``[rows, cols]`` of the flagged pixels.
+        examined: Regions with at least one eligible pixel.
+        degenerate: Examined regions with zero spread, where nothing is flagged.
+    """
+
+    curve: np.ndarray
+    zero_loc: np.ndarray
+    examined: int
+    degenerate: int
+
+    @property
+    def flagged(self) -> int:
+        """Number of flagged pixels."""
+        return int(self.zero_loc.shape[1])
+
+
+def _validate(
+    method: str, cutoff: float, percentile: tuple[float, float], eps: float
+) -> None:
+    if method not in ("percentile", "mad"):
+        msg = f"method must be 'percentile' or 'mad', got {method!r}"
+        raise ValueError(msg)
+    if not (np.isfinite(cutoff) and cutoff > 0):
+        msg = f"cutoff must be a positive finite number, got {cutoff!r}"
+        raise ValueError(msg)
+    low, high = percentile
+    if not 0 <= low < high <= 100:
+        msg = f"percentile must satisfy 0 <= low < high <= 100, got {percentile!r}"
+        raise ValueError(msg)
+    if not (np.isfinite(eps) and eps >= 0):
+        msg = f"eps must be a non-negative finite number, got {eps!r}"
+        raise ValueError(msg)
+
+
+def _percentile_stats(
+    values: np.ndarray, cutoff: float, percentile: tuple[float, float], eps: float
+) -> tuple[float, float, np.ndarray, bool]:
+    """``(reference, threshold, outlier, degenerate)`` for one region."""
+    low, high = np.percentile(values, percentile)
+    clipped = values[(values >= low) & (values <= high)]
+    if clipped.size == 0:  # no value inside the bounds: the spread is undefined
+        reference = float(values.mean())
+        return reference, reference, np.zeros(values.shape, dtype=bool), True
+    reference = float(clipped.mean())
+    spread = float(clipped.std())
+    if spread < eps:
+        return reference, reference, np.zeros(values.shape, dtype=bool), True
+    return (
+        reference,
+        reference + cutoff * spread,
+        np.abs(values - reference) >= cutoff * spread,
+        False,
+    )
+
+
+def _mad_stats(
+    values: np.ndarray, cutoff: float, eps: float
+) -> tuple[float, float, np.ndarray, bool]:
+    """``(reference, threshold, outlier, degenerate)`` for one region."""
+    reference = float(np.median(values))
+    spread = float(np.median(np.abs(values - reference)))
+    if spread < eps:
+        return reference, reference, np.zeros(values.shape, dtype=bool), True
+    return (
+        reference,
+        reference + cutoff * spread,
+        np.abs(values - reference) >= cutoff * spread,
+        False,
+    )
+
+
+def _region_stats(
+    values: np.ndarray,
+    method: str,
+    cutoff: float,
+    percentile: tuple[float, float],
+    eps: float,
+) -> tuple[float, float, np.ndarray, bool]:
+    if method == "mad":
+        return _mad_stats(values, cutoff, eps)
+    return _percentile_stats(values, cutoff, percentile, eps)
+
+
+def _report(
+    columns: list[tuple[float, float, float, float, float]],
+    flagged_rows: list[np.ndarray],
+    flagged_cols: list[np.ndarray],
+    examined: int,
+    degenerate: int,
+) -> OutlierReport:
+    curve = (
+        np.array(columns, dtype=float).T if columns else np.empty((5, 0), dtype=float)
+    )
+    if flagged_rows:
+        zero_loc = np.vstack(
+            [np.concatenate(flagged_rows), np.concatenate(flagged_cols)]
+        ).astype(np.intp)
+    else:
+        zero_loc = np.empty((2, 0), dtype=np.intp)
+    return OutlierReport(curve, zero_loc, examined, degenerate)
+
+
+def ring_outliers(
+    qlist: np.ndarray,
+    labels: np.ndarray,
+    image: np.ndarray,
+    method: Method,
+    cutoff: float,
+    percentile: tuple[float, float] = (5, 95),
+    eps: float = 1e-16,
+) -> OutlierReport:
+    """Find outliers inside each q ring.
+
+    Args:
+        qlist: q value of ring ``i`` at index ``i - 1``.
+        labels: Ring label of every pixel (``0`` = outside every ring).
+        image: Detector counts, same shape as ``labels``.
+        method: ``"percentile"`` or ``"mad"``.
+        cutoff: Multiple of the spread beyond which a pixel is flagged.
+        percentile: Clip range of the ``"percentile"`` method.
+        eps: Spread below which a ring flags nothing.
+
+    Returns:
+        The report. Rings without an eligible pixel (``labels > 0`` and a finite
+        value) are not examined. Columns whose reference is ``<= 0`` are left out
+        of ``curve``, their flagged pixels are still reported.
+
+    Raises:
+        ValueError: invalid parameters, mismatched shapes, or a label with no
+            entry in ``qlist``.
+    """
+    _validate(method, cutoff, percentile, eps)
+    labels = np.asarray(labels)
+    image = np.asarray(image)
+    qlist = np.asarray(qlist, dtype=float)
+    if labels.shape != image.shape:
+        msg = f"labels shape {labels.shape} does not match image {image.shape}"
+        raise ValueError(msg)
+    eligible = (labels > 0) & np.isfinite(image)
+    flat = np.flatnonzero(eligible)
+    ring = labels.ravel()[flat].astype(np.int64)
+    if ring.size and ring.max() > qlist.size:
+        msg = f"label {int(ring.max())} has no q value (qlist has {qlist.size})"
+        raise ValueError(msg)
+
+    order = np.argsort(ring, kind="stable")
+    flat, ring = flat[order], ring[order]
+    values_all = image.ravel()[flat]
+    starts = np.flatnonzero(np.r_[True, ring[1:] != ring[:-1]]) if ring.size else ()
+    stops = [*starts[1:], ring.size] if ring.size else ()
+
+    columns: list[tuple[float, float, float, float, float]] = []
+    flagged: list[np.ndarray] = []
+    degenerate = 0
+    for start, stop in zip(starts, stops, strict=True):
+        values = values_all[start:stop]
+        reference, threshold, outlier, is_degenerate = _region_stats(
+            values, method, cutoff, percentile, eps
+        )
+        degenerate += is_degenerate
+        if reference > 0:
+            columns.append(
+                (
+                    float(qlist[ring[start] - 1]),
+                    reference,
+                    threshold,
+                    float(values.max()),
+                    float(values.mean()),
+                )
+            )
+        flagged.append(flat[start:stop][outlier])
+    flagged_flat = np.sort(np.concatenate(flagged)) if flagged else flat[:0]
+    rows, cols = np.unravel_index(flagged_flat, image.shape)
+    return _report(
+        columns,
+        [rows] if rows.size else [],
+        [cols] if cols.size else [],
+        len(starts),
+        degenerate,
+    )
+
+
+def box_outliers(
+    image: np.ndarray,
+    mask: np.ndarray,
+    box_size: int,
+    method: Method,
+    cutoff: float,
+    percentile: tuple[float, float] = (5, 95),
+    eps: float = 1e-16,
+    region: np.ndarray | None = None,
+) -> OutlierReport:
+    """Find outliers inside adjacent ``box_size`` x ``box_size`` boxes.
+
+    The grid covers the whole image, or the bounding box of ``region``, starting
+    at its corner; edge boxes are clipped to the covered area.
+
+    Args:
+        image: Detector counts.
+        mask: Valid pixels (True = valid), same shape as ``image``.
+        box_size: Box edge in pixels.
+        method: ``"percentile"`` or ``"mad"``.
+        cutoff: Multiple of the spread beyond which a pixel is flagged.
+        percentile: Clip range of the ``"percentile"`` method.
+        eps: Spread below which a box flags nothing.
+        region: Optional boolean array; only its bounding box is used.
+
+    Returns:
+        The report. A pixel is eligible when ``mask``, finite and ``> 0`` (in this
+        order, so ``+inf`` never counts); boxes without one are not examined.
+
+    Raises:
+        ValueError: invalid parameters, mismatched shapes or an empty ``region``.
+    """
+    _validate(method, cutoff, percentile, eps)
+    image = np.asarray(image)
+    mask = np.asarray(mask, dtype=bool)
+    if int(box_size) != box_size or box_size < 1:
+        msg = f"box_size must be a positive integer, got {box_size!r}"
+        raise ValueError(msg)
+    box_size = int(box_size)
+    if mask.shape != image.shape:
+        msg = f"mask shape {mask.shape} does not match image {image.shape}"
+        raise ValueError(msg)
+    row0, row1, col0, col1 = 0, image.shape[0], 0, image.shape[1]
+    if region is not None:
+        region = np.asarray(region, dtype=bool)
+        if region.shape != image.shape:
+            msg = f"region shape {region.shape} does not match image {image.shape}"
+            raise ValueError(msg)
+        rows, cols = np.nonzero(region)
+        if rows.size == 0:
+            msg = "region covers no pixel"
+            raise ValueError(msg)
+        row0, row1 = int(rows.min()), int(rows.max()) + 1
+        col0, col1 = int(cols.min()), int(cols.max()) + 1
+
+    eligible = mask & np.isfinite(image)
+    eligible &= image > 0
+
+    columns: list[tuple[float, float, float, float, float]] = []
+    flagged_rows: list[np.ndarray] = []
+    flagged_cols: list[np.ndarray] = []
+    examined = degenerate = 0
+    for r in range(row0, row1, box_size):
+        for c in range(col0, col1, box_size):
+            keep = eligible[r : min(r + box_size, row1), c : min(c + box_size, col1)]
+            if not keep.any():
+                continue
+            tile = image[r : r + keep.shape[0], c : c + keep.shape[1]]
+            values = tile[keep]
+            reference, threshold, outlier, is_degenerate = _region_stats(
+                values, method, cutoff, percentile, eps
+            )
+            degenerate += is_degenerate
+            if reference > 0:
+                columns.append(
+                    (
+                        float(examined),
+                        reference,
+                        threshold,
+                        float(values.max()),
+                        float(values.mean()),
+                    )
+                )
+            examined += 1
+            tile_rows, tile_cols = np.nonzero(keep)
+            flagged_rows.append(tile_rows[outlier] + r)
+            flagged_cols.append(tile_cols[outlier] + c)
+    report = _report(columns, flagged_rows, flagged_cols, examined, degenerate)
+    # Raster order of the boxes is not pixel order: sort for a stable result.
+    order = np.lexsort(report.zero_loc[::-1])
+    return OutlierReport(
+        report.curve, report.zero_loc[:, order], report.examined, report.degenerate
+    )

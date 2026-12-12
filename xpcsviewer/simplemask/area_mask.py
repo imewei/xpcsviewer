@@ -174,6 +174,7 @@ class MaskList(MaskBase):
             if loc.ndim != 2 or loc.shape[0] != 2:
                 msg = f"zero_loc must have shape (2, N), got {loc.shape}"
                 raise ValueError(msg)
+            # An empty array has no indices to type-check, but is stored as int too.
             if loc.size and loc.dtype.kind not in "iu":
                 msg = f"zero_loc must hold integer indices, got dtype {loc.dtype}"
                 raise ValueError(msg)
@@ -188,6 +189,8 @@ class MaskList(MaskBase):
                         f"{bad[0]}) is outside [0, {size})"
                     )
                     raise ValueError(msg)
+            # The validated copy: later edits of the caller's array cannot leak in.
+            zero_loc = loc.astype(np.intp)
         self.zero_loc = zero_loc
 
 

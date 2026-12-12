@@ -26,6 +26,11 @@ from xpcsviewer.fileIO.qmap_utils import Q_UNIT_DISPLAY
 from xpcsviewer.simplemask import mask_io
 from xpcsviewer.simplemask.area_mask import EmptyMaskError, MaskAssemble
 from xpcsviewer.simplemask.calibration import compute_center_from_ring
+from xpcsviewer.simplemask.outlier_removal import (
+    OutlierReport,
+    box_outliers,
+    ring_outliers,
+)
 from xpcsviewer.simplemask.partition_file import (
     PartitionFile,
     PartitionUnavailableError,
@@ -447,6 +452,82 @@ class SimpleMaskKernel:
             EmptyMaskError: the apply would exclude every pixel; nothing changed.
         """
         return self.mask_apply(target, **apply_kwargs).copy()
+
+    def find_outliers(
+        self,
+        kind: Literal["rings", "boxes"],
+        *,
+        num: int,
+        method: Literal["percentile", "mad"],
+        cutoff: float,
+        region: np.ndarray | None = None,
+    ) -> OutlierReport:
+        """Search the detector image for outlier pixels and stage them.
+
+        The ``mask_outlier`` worker is set to the flagged pixels; nothing is
+        applied. Applied exclusions are not eligible, so they never skew a
+        region's statistics.
+
+        Args:
+            kind: ``"rings"`` (linear q partition) or ``"boxes"`` (adjacent tiles).
+            num: Ring count for rings, box edge in pixels for boxes.
+            method: ``"percentile"`` or ``"mad"``.
+            cutoff: Multiple of the spread beyond which a pixel is flagged.
+            region: Boxes only: boolean array whose bounding box limits the grid.
+
+        Raises:
+            ValueError: no data or Q-map, geometry edits pending, no eligible
+                pixel, or invalid parameters.
+        """
+        if (
+            self.mask_kernel is None
+            or self.detector_image is None
+            or self.mask is None
+            or self.shape is None
+        ):
+            msg = "no data loaded"
+            raise ValueError(msg)
+        if self._geometry_pending:
+            msg = "geometry edits are not applied; generate the Q-map first"
+            raise ValueError(msg)
+        if kind not in ("rings", "boxes"):
+            msg = f"kind must be 'rings' or 'boxes', got {kind!r}"
+            raise ValueError(msg)
+        if int(num) != num or num < 1:
+            msg = f"num must be a positive integer, got {num!r}"
+            raise ValueError(msg)
+        image = self.detector_image
+        if kind == "rings":
+            if self.qmap is None:
+                msg = "no Q-map: generate the Q-map first"
+                raise ValueError(msg)
+            q = self.qmap["q"]
+            eligible = self.mask & np.isfinite(image) & np.isfinite(q)
+            if not eligible.any():
+                msg = "no eligible pixel (valid in the mask with a finite value and q)"
+                raise ValueError(msg)
+            pack = generate_partition("q", eligible, q, int(num), style="linear")
+            report = ring_outliers(
+                pack["v_list"], pack["partition"], image, method, cutoff
+            )
+        else:
+            if not (self.mask & np.isfinite(image) & (image > 0)).any():
+                msg = "no eligible pixel (valid in the mask with a finite value > 0)"
+                raise ValueError(msg)
+            report = box_outliers(
+                image, self.mask, int(num), method, cutoff, region=region
+            )
+        self.mask_kernel.evaluate("mask_outlier", zero_loc=report.zero_loc)
+        return report
+
+    def roi_region(self, label: str) -> np.ndarray | None:
+        """Boolean image of the pixels under the ROI ``label``; None if absent."""
+        if self.hdl is None or self.shape is None:
+            return None
+        roi = self.hdl.roi_items.get(label)
+        if roi is None:
+            return None
+        return polygon2mask(self.shape, roi_to_polygon(roi, self.hdl.imageItem))
 
     def blemish_sources(self) -> tuple[str, ...]:
         """Blemish files applied up to the current history state, in order."""
