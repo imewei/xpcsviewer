@@ -29,6 +29,11 @@ import numpy as np
 
 Method = Literal["percentile", "mad"]
 
+#: Upper bounds that keep the search responsive on the GUI thread: the box
+#: search is a Python loop over tiles, the ring search builds one partition.
+MAX_BOX_TILES = 250_000
+MAX_RINGS = 10_000
+
 #: Row order of ``OutlierReport.curve``.
 CURVE_ROWS = ("x", "reference", "threshold", "maximum", "mean")
 
@@ -260,7 +265,8 @@ def box_outliers(
         order, so ``+inf`` never counts); boxes without one are not examined.
 
     Raises:
-        ValueError: invalid parameters, mismatched shapes or an empty ``region``.
+        ValueError: invalid parameters, mismatched shapes, an empty ``region`` or
+            more than ``MAX_BOX_TILES`` boxes.
     """
     _validate(method, cutoff, percentile, eps)
     image = np.asarray(image)
@@ -284,6 +290,13 @@ def box_outliers(
             raise ValueError(msg)
         row0, row1 = int(rows.min()), int(rows.max()) + 1
         col0, col1 = int(cols.min()), int(cols.max()) + 1
+    tiles = -(-(row1 - row0) // box_size) * -(-(col1 - col0) // box_size)
+    if tiles > MAX_BOX_TILES:
+        msg = (
+            f"box_size {box_size} gives {tiles} boxes (at most {MAX_BOX_TILES}); "
+            "use a larger box or a smaller region"
+        )
+        raise ValueError(msg)
 
     eligible = mask & np.isfinite(image)
     eligible &= image > 0

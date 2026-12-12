@@ -27,6 +27,7 @@ from xpcsviewer.simplemask import mask_io
 from xpcsviewer.simplemask.area_mask import EmptyMaskError, MaskAssemble
 from xpcsviewer.simplemask.calibration import compute_center_from_ring
 from xpcsviewer.simplemask.outlier_removal import (
+    MAX_RINGS,
     OutlierReport,
     box_outliers,
     ring_outliers,
@@ -486,7 +487,8 @@ class SimpleMaskKernel:
 
         Raises:
             ValueError: no data or Q-map, geometry edits pending, no eligible
-                pixel, or invalid parameters.
+                pixel, invalid parameters, more than ``MAX_RINGS`` rings or more
+                than ``MAX_BOX_TILES`` boxes.
         """
         if (
             self.mask_kernel is None
@@ -507,6 +509,9 @@ class SimpleMaskKernel:
             raise ValueError(msg)
         image = self.detector_image
         if kind == "rings":
+            if num > MAX_RINGS:
+                msg = f"at most {MAX_RINGS} rings, got {num}"
+                raise ValueError(msg)
             if self.qmap is None:
                 msg = "no Q-map: generate the Q-map first"
                 raise ValueError(msg)

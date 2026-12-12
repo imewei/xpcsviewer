@@ -2303,6 +2303,8 @@ class SimpleMaskWindow(QMainWindow):
             self.btn_compute_partition.setEnabled(False)
             self.btn_find_beam_center.setEnabled(False)
             self._refresh_partition_controls()
+            # clear() drops the region rectangle too; the button must follow
+            self.btn_outlier_region.setChecked(False)
             self.image_view.clear()
             self.mark_saved()
             logger.info("No detector image provided, starting with empty canvas")

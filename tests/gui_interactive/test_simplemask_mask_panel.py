@@ -1014,6 +1014,38 @@ def test_outliers_boxes_use_a_region_and_apply_removes_it(mask_window):
     assert not w.btn_outlier_region.isChecked()
 
 
+def test_outliers_too_many_boxes_are_refused_in_the_status_bar(mask_window):
+    w = mask_window
+    w.load_from_viewer(
+        np.full((600, 600), 5.0), {**GEOMETRY, "bcx": 299.5, "bcy": 299.5}
+    )
+    w.mask_tabs.setCurrentIndex(TAB_OUTLIERS)
+    w.combo_outlier_target.setCurrentText("Boxes")
+    w.spin_outlier_num.setValue(1)  # 360 000 boxes
+    w.btn_preview_outliers.click()
+    message = w.status_bar.currentMessage()
+    assert "360000 boxes" in message and "at most 250000" in message
+    assert w._preview is None and w.kernel.mask.all()
+
+
+def test_outlier_count_spin_is_capped_at_the_ring_limit(mask_window):
+    w = mask_window
+    assert w.spin_outlier_num.maximum() == 10_000
+
+
+def test_outlier_region_button_is_unchecked_when_the_viewer_clears_the_image(
+    mask_window,
+):
+    w = mask_window
+    _hot_image(w)
+    w.combo_outlier_target.setCurrentText("Boxes")
+    w.btn_outlier_region.setChecked(True)
+    assert "outlier_region" in w.image_view.roi_items
+    w.load_from_viewer(None, {})
+    assert not w.btn_outlier_region.isChecked()
+    assert "outlier_region" not in w.image_view.roi_items
+
+
 def test_outliers_region_outside_the_image_is_refused(mask_window):
     w = mask_window
     _hot_image(w)

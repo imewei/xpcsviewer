@@ -185,6 +185,21 @@ def test_invalid_box_inputs_are_refused():
         box_outliers(_ck((4, 4)), np.ones((3, 3), bool), 2, "mad", 3.0)
 
 
+def test_too_many_boxes_are_refused_not_clamped():
+    ok = np.ones((600, 600), bool)
+    with pytest.raises(ValueError, match="360000 boxes.*at most 250000"):
+        box_outliers(np.full((600, 600), 5.0), ok, 1, "mad", 3.0)
+    # the limit counts the region's grid, not the image's
+    region = np.zeros((600, 600), bool)
+    region[:100, :100] = True
+    assert box_outliers(np.full((600, 600), 5.0), ok, 1, "mad", 3.0, region=region)
+
+
+def test_find_outliers_refuses_more_rings_than_the_limit(kernel_hot):
+    with pytest.raises(ValueError, match="at most 10000 rings"):
+        kernel_hot.find_outliers("rings", num=10_001, method="mad", cutoff=3.0)
+
+
 def test_find_outliers_rings_through_the_kernel(kernel_hot):
     rep = kernel_hot.find_outliers("rings", num=1, method="mad", cutoff=3.0)
     assert rep.zero_loc.tolist() == [[3], [3]]

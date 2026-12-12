@@ -33,6 +33,7 @@ from xpcsviewer.gui.theme.style_helpers import (
     set_settings_panel,
 )
 from xpcsviewer.simplemask.drawing_tools import DRAWING_TOOLS, ERASER_TOOL
+from xpcsviewer.simplemask.outlier_removal import MAX_RINGS
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI
 
 # Integer saturation values offered as the high threshold.
@@ -399,7 +400,7 @@ def _build_mask_tabs(window) -> QTabWidget:
     window.combo_outlier_method.addItems(["Percentile", "MAD"])
     window.label_outlier_num = QLabel("Rings")
     window.spin_outlier_num = QSpinBox()
-    window.spin_outlier_num.setRange(1, 1_000_000)
+    window.spin_outlier_num.setRange(1, MAX_RINGS)
     window.spin_outlier_num.setValue(OUTLIER_DEFAULT_NUM["Rings"])
     window.spin_outlier_cutoff = QDoubleSpinBox()
     window.spin_outlier_cutoff.setRange(0.1, 1000.0)
