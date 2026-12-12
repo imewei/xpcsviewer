@@ -152,7 +152,20 @@ def test_window_loads_transposed_mask_without_prompt(window, tmp_path, monkeypat
     window._on_load_mask()
     assert window.dialog_calls == []
     assert "Loaded mask" in window.status_bar.currentMessage()
+    assert window.status_bar.currentMessage().endswith(
+        ", transposed to match the detector"
+    )
     assert not window.kernel.mask[2, 7]
+
+
+def test_window_does_not_mention_transposing_a_matching_mask(
+    window, tmp_path, monkeypatch
+):
+    data = np.ones(SHAPE, dtype=np.uint8)
+    data[1, 1] = 0
+    _pick(monkeypatch, _write(tmp_path / "n.h5", data))
+    window._on_load_mask()
+    assert window.status_bar.currentMessage() == "Loaded mask from n.h5"
 
 
 def _write_typed(path, kind):

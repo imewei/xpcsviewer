@@ -199,6 +199,8 @@ class SimpleMaskKernel:
         self._source_real: tuple[str, ...] = ()
         self._source_ids: tuple[tuple[int, int], ...] = ()
         self.mask_input_ids: tuple[tuple[int, int], ...] = ()
+        # Whether the last mask/blemish file applied was an exact transpose.
+        self.last_load_transposed = False
 
         self.hdl = pg_hdl
         self.infobar = infobar
@@ -627,6 +629,7 @@ class SimpleMaskKernel:
             self.mask_apply(target, **apply_kwargs)
         except EmptyMaskError:
             return False
+        self.last_load_transposed = worker.transposed
         return True
 
     @staticmethod

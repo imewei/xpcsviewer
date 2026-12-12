@@ -781,7 +781,10 @@ class SimpleMaskWindow(QMainWindow):
         self._ensure_mask_overlay_visible()
         self._refresh_mask_display()
         what = "blemish" if blemish else "mask"
-        self.status_bar.showMessage(f"Loaded {what} from {name}")
+        note = (
+            ", transposed to match the detector" if kernel.last_load_transposed else ""
+        )
+        self.status_bar.showMessage(f"Loaded {what} from {name}{note}")
         logger.info(f"Loaded {what} from {path}")
         return True
 

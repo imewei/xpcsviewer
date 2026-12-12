@@ -208,6 +208,8 @@ class MaskFile(MaskBase):
         self.input_files: tuple[str, ...] = ()
         self.input_ids: tuple[tuple[int, int], ...] = ()
         self.inputs_complete = True
+        # True when the last successful read swapped an exact transpose back.
+        self.transposed = False
 
     def evaluate(
         self,
@@ -227,6 +229,7 @@ class MaskFile(MaskBase):
             was read; otherwise False and ``zero_loc`` is cleared.
         """
         self.zero_loc = None
+        self.transposed = False
         self.input_files, self.inputs_complete = (), True
         self.input_ids = ()
         if fname is None or not os.path.isfile(fname):
@@ -253,15 +256,16 @@ class MaskFile(MaskBase):
                     self.input_ids = tuple(
                         dict.fromkeys([*self.input_ids, *file_ids(self.input_files)])
                     )
-                    keep, _ = read_hdf5_mask(f, self.shape, key)
+                    keep, transposed = read_hdf5_mask(f, self.shape, key)
             else:
-                keep, _ = read_mask(fname, self.shape)
+                keep, transposed = read_mask(fname, self.shape)
         except Exception as exc:
             logger.error(f"Cannot read mask file: {fname}, key: {key}: {exc!r}")
             return False
 
         # Masked pixels have value <= 0
         self.zero_loc = np.array(np.nonzero(~keep))
+        self.transposed = transposed
         return True
 
 
