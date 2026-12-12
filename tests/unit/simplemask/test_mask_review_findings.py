@@ -246,3 +246,33 @@ def test_percentiles_across_both_float_extremes_do_not_overflow():
         np.array([0.1]), np.ones((1, 10), int), values, "percentile", 3
     )
     assert (report.degenerate, report.flagged) == (0, 1)
+
+
+def _ring(values, method, cutoff):
+    values = np.atleast_2d(values)
+    labels = np.ones(values.shape, int)
+    return ring_outliers(np.array([0.1]), labels, values, method, cutoff)
+
+
+@pytest.mark.parametrize("method", ["mad", "percentile"])
+@pytest.mark.parametrize("cutoff", [0.5, 3, 80, 100, 1000])
+@pytest.mark.parametrize(
+    "shape_of_ring",
+    [
+        [-1, 0.6, 0.61, 0.62, 0.63, 0.64, 0.65, 0.66, 0.67, 0.68],
+        [-1, -0.99, -0.98, 0.97, 0.98, 0.99],
+        [0.01, 0.0101, 0.0102, 0.0103, 0.0104, 1],
+    ],
+)
+def test_flags_do_not_change_near_the_float_limits(method, cutoff, shape_of_ring):
+    values = np.array(shape_of_ring, float)
+    plain = _ring(values, method, cutoff)
+    scaled = _ring(values * np.finfo(np.float64).max, method, cutoff)
+    assert scaled.zero_loc.tolist() == plain.zero_loc.tolist()
+    assert scaled.degenerate == plain.degenerate
+
+
+def test_a_subnormal_percentile_bound_is_not_rounded_to_zero():
+    values = [0, np.nextafter(0.0, 1.0), 1, 2, 3, 4, 5, 6, 7, 8, 9, 30]
+    report = _ring(np.array(values, float), "percentile", 1.6)
+    assert report.zero_loc[1].tolist() == [11]

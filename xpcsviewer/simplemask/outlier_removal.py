@@ -105,10 +105,11 @@ def _spread_stats(
     """The common tail: nothing is flagged when the spread is below ``eps``."""
     if spread < eps:
         return reference, reference, np.zeros(values.shape, dtype=bool), True
+    k = _guard(values)  # an overflowed distance must not equal an overflowed limit
     return (
         reference,
         reference + cutoff * spread,
-        np.abs(values - reference) >= cutoff * spread,
+        np.abs(values / k - reference / k) >= cutoff * (spread / k),
         False,
     )
 
@@ -129,17 +130,26 @@ def _std(values: np.ndarray) -> float:
     return scale * float((values / scale).std())
 
 
+def _guard(values: np.ndarray) -> float:
+    """A power of two to divide by near the float64 limit, else 1.
+
+    Sums and differences then stay finite, and the division is exact; ordinary
+    and subnormal values are computed with directly.
+    """
+    return 2048.0 if float(np.abs(values).max()) > 1e300 else 1.0
+
+
 def _median(values: np.ndarray) -> float:
-    # halved first: the two middle values of an even count can sum past float64
-    return 2.0 * float(np.median(values * 0.5))
+    k = _guard(values)  # the two middle values of an even count can sum past float64
+    return k * float(np.median(values / k))
 
 
 def _percentile_stats(
     values: np.ndarray, cutoff: float, percentile: tuple[float, float], eps: float
 ) -> tuple[float, float, np.ndarray, bool]:
     """``(reference, threshold, outlier, degenerate)`` for one region."""
-    # halved first, as in _median: interpolating subtracts two values
-    low, high = 2.0 * np.percentile(values * 0.5, percentile)
+    k = _guard(values)  # interpolating subtracts two values
+    low, high = k * np.percentile(values / k, percentile)
     clipped = values[(values >= low) & (values <= high)]
     if clipped.size == 0:  # no value inside the bounds: the spread is undefined
         reference = _mean(values)
@@ -152,7 +162,8 @@ def _mad_stats(
 ) -> tuple[float, float, np.ndarray, bool]:
     """``(reference, threshold, outlier, degenerate)`` for one region."""
     reference = _median(values)
-    spread = _median(np.abs(values - reference))
+    k = _guard(values)
+    spread = k * _median(np.abs(values / k - reference / k))
     return _spread_stats(values, reference, spread, cutoff, eps)
 
 
