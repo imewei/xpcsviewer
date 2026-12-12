@@ -254,3 +254,31 @@ def test_masklist_stores_a_copy_not_the_callers_array():
 def test_masklist_still_refuses_float_indices_when_not_empty():
     with pytest.raises(ValueError, match="integer"):
         MaskList((4, 4)).evaluate(zero_loc=np.array([[1.0], [2.0]]))
+
+
+def _two_float32_tiles():
+    image = np.empty((32, 64), np.float32)
+    image[:, :32] = np.float32(0.1)
+    image[:, 32:] = np.float32(1.0)
+    return image
+
+
+@pytest.mark.parametrize("method", ["percentile", "mad"])
+def test_constant_float32_tiles_are_degenerate_and_flag_nothing(method):
+    image = _two_float32_tiles()
+    labels = np.where(np.arange(64) < 32, 1, 2) * np.ones((32, 1), int)
+    rings = ring_outliers(np.array([1.0, 2.0]), labels, image, method, 1.0)
+    boxes = box_outliers(image, np.ones(image.shape, bool), 32, method, 1.0)
+    for report in (rings, boxes):
+        assert (report.examined, report.degenerate, report.flagged) == (2, 2, 0)
+
+
+def test_float32_and_float64_images_give_the_same_flags():
+    image = _bg((9, 9))
+    image[4, 7] = 100.0
+    labels = np.ones((9, 9), int)
+    for method in ("percentile", "mad"):
+        wide = ring_outliers(ONE, labels, image, method, 3.0)
+        narrow = ring_outliers(ONE, labels, image.astype(np.float32), method, 3.0)
+        assert wide.zero_loc.tolist() == narrow.zero_loc.tolist() == [[4], [7]]
+        assert wide.degenerate == narrow.degenerate == 0

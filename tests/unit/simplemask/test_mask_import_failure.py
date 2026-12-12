@@ -204,3 +204,17 @@ def test_window_reports_string_mask_failure(window, tmp_path, monkeypatch):
     window._on_load_mask()
     assert "Failed to load mask from strings.h5" in window.status_bar.currentMessage()
     assert window.dialog_calls == []
+
+
+def test_window_reports_an_undecodable_tiff_instead_of_raising(
+    window, tmp_path, monkeypatch
+):
+    from tests.unit.simplemask.test_mask_io_formats import _undecodable_tiff
+
+    path = _undecodable_tiff(tmp_path / "odd.tif", SHAPE)
+    before = window.kernel.mask.copy()
+    _pick(monkeypatch, path)
+    window._on_load_mask()  # must not raise
+    text = window.status_bar.currentMessage()
+    assert "odd.tif" in text and "failed" in text.lower()
+    np.testing.assert_array_equal(window.kernel.mask, before)

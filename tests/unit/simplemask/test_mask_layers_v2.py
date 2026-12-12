@@ -385,3 +385,32 @@ def test_no_blemish_records_empty_list(kernel4, tmp_path):
     kernel4.compute_partition(**PARTITION)
     kernel4.save_partition(str(tmp_path / "p.h5"))
     assert read_partition_file(tmp_path / "p.h5").attrs["blemish_sources"] == "[]"
+
+
+@pytest.mark.parametrize(
+    ("labels", "match"),
+    [
+        (np.array([[1, -1, 0], [0, 0, 0]], np.int32), "negative"),
+        (np.array([[1, 3, 0], [0, 0, 0]], np.int32), "contiguous"),
+        (np.array([[2, 2, 0], [0, 0, 0]], np.int32), "contiguous"),
+    ],
+)
+def test_group_labels_must_be_zero_or_contiguous_from_one(labels, match):
+    ma = MaskAssemble((2, 3), np.ones((2, 3)))
+    ma.evaluate("mask_draw", arr=np.array([[False, True, False], [False] * 3]))
+    state = (ma.mask_ptr, ma.revision, len(ma.mask_record), len(ma.side_record))
+    with pytest.raises(ValueError, match=match):
+        ma.apply("mask_draw", group_labels=labels)
+    assert (
+        ma.mask_ptr,
+        ma.revision,
+        len(ma.mask_record),
+        len(ma.side_record),
+    ) == state
+    assert ma.get_mask().all() and ma.current_group_labels() is None
+
+
+def test_valid_group_labels_with_gaps_in_position_are_accepted():
+    ma = MaskAssemble((2, 3), np.ones((2, 3)))
+    _draw(ma, [(0, 2)], np.array([[2, 0, 1], [0, 2, 0]], np.int32))
+    assert ma.current_group_labels().tolist() == [[2, 0, 1], [0, 2, 0]]

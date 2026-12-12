@@ -121,6 +121,11 @@ def _region_stats(
     percentile: tuple[float, float],
     eps: float,
 ) -> tuple[float, float, np.ndarray, bool]:
+    # float64 statistics: in float32 the std of a constant tile is not zero.
+    values = values.astype(np.float64, copy=False)
+    if values.min() == values.max():  # exactly constant: no spread to compare with
+        reference = float(values[0])
+        return reference, reference, np.zeros(values.shape, dtype=bool), True
     if method == "mad":
         return _mad_stats(values, cutoff, eps)
     return _percentile_stats(values, cutoff, percentile, eps)

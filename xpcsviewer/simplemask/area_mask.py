@@ -522,7 +522,8 @@ class MaskAssemble:
 
         Raises:
             ValueError: a blemish apply has no source, or group_labels is not an
-                int32-representable integer array of ``self.shape``.
+                int32-representable integer array of ``self.shape`` with labels
+                0 (no group) and contiguous 1..N.
             EmptyMaskError: the result would exclude every pixel. Nothing is
                 changed in that case.
         """
@@ -543,6 +544,14 @@ class MaskAssemble:
             ):
                 msg = f"group_labels must be integers within int32, got {raw.dtype}"
                 raise ValueError(msg)
+            if raw.size:
+                positive = np.unique(raw[raw > 0])
+                if raw.min() < 0:
+                    msg = "group_labels must not be negative (0 means no group)"
+                    raise ValueError(msg)
+                if not np.array_equal(positive, np.arange(1, positive.size + 1)):
+                    msg = "group_labels must be contiguous 1..N (0 means no group)"
+                    raise ValueError(msg)
             labels = raw.astype(np.int32)  # astype copies; later edits can't leak in
             labels.flags.writeable = False
 

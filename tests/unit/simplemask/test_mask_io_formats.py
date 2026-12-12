@@ -508,3 +508,115 @@ def test_in_place_fallback_rechecks_a_link_retargeted_after_the_first_resolve(
         folder.chmod(0o755)
     assert retargeted  # the fallback branch was reached
     assert first.read_bytes() == b"first" and second.read_bytes() == b"second"
+
+
+def _blemish_file(path):
+    keep = np.ones((4, 4), np.uint8)
+    keep[0, 0] = 0
+    with h5py.File(path, "w") as f:
+        f["qmap/mask"] = keep
+    return path
+
+
+def test_save_mask_refuses_a_loaded_blemish_file_without_caller_inputs(
+    kernel4, tmp_path
+):
+    blemish = _blemish_file(tmp_path / "b.h5")
+    assert kernel4.load_blemish(str(blemish), "/qmap/mask", source="b.h5:/qmap/mask")
+    before = blemish.read_bytes()
+    with pytest.raises(ExportCollisionError):
+        kernel4.save_mask(str(blemish), input_paths=())
+    assert blemish.read_bytes() == before
+
+
+def test_save_mask_still_replaces_the_loaded_mask_file(kernel4, tmp_path):
+    loaded = _blemish_file(tmp_path / "loaded.h5")
+    assert kernel4.load_mask(str(loaded), "/qmap/mask")
+    kernel4.save_mask(str(loaded), input_paths=(), replace=True)
+    with h5py.File(loaded) as f:
+        assert "version" in f.attrs
+
+
+@SYMLINKS
+def test_save_mask_refuses_a_renamed_blemish_file(kernel4, tmp_path):
+    blemish = _blemish_file(tmp_path / "b.h5")
+    assert kernel4.load_blemish(str(blemish), "/qmap/mask", source="b.h5:/qmap/mask")
+    renamed = tmp_path / "renamed.h5"
+    blemish.rename(renamed)
+    before = renamed.read_bytes()
+    with pytest.raises(ExportCollisionError):
+        kernel4.save_mask(str(renamed), input_paths=())
+    assert renamed.read_bytes() == before
+
+
+def test_save_mask_refuses_the_callers_input_identities(kernel4, tmp_path):
+    other = tmp_path / "raw.h5"
+    other.write_bytes(b"raw")
+    renamed = tmp_path / "renamed.h5"
+    ident = (other.stat().st_dev, other.stat().st_ino)
+    other.rename(renamed)
+    with pytest.raises(ExportCollisionError):
+        kernel4.save_mask(str(renamed), input_identities=[ident])
+    assert renamed.read_bytes() == b"raw"
+
+
+def test_incomplete_blemish_discovery_refuses_replacing_but_saves_a_new_name(
+    kernel4, tmp_path
+):
+    kernel4.blemish_inputs_complete = False
+    existing = tmp_path / "existing.h5"
+    existing.write_bytes(b"old")
+    with pytest.raises(FileExistsError, match="cannot all be determined"):
+        kernel4.save_mask(str(existing), replace=True)
+    with pytest.raises(FileExistsError, match="cannot all be determined"):
+        kernel4.save_mask(
+            str(existing), replace=True, confirmed_identity=file_identity(existing)
+        )
+    assert existing.read_bytes() == b"old"
+    kernel4.save_mask(str(tmp_path / "new.h5"), replace=True)
+    with h5py.File(tmp_path / "new.h5") as f:
+        assert f["mask"].shape == (4, 4)
+
+
+def _undecodable_tiff(path, shape=SHAPE):
+    """A valid single-page TIFF whose compression tag (259) is patched to 65000."""
+    import struct
+
+    tifffile.imwrite(path, np.ones(shape, np.uint8), byteorder="<")
+    raw = bytearray(path.read_bytes())
+    (ifd,) = struct.unpack_from("<I", raw, 4)
+    (count,) = struct.unpack_from("<H", raw, ifd)
+    for i in range(count):
+        entry = ifd + 2 + 12 * i
+        if struct.unpack_from("<H", raw, entry)[0] == 259:
+            struct.pack_into("<H", raw, entry + 8, 65000)
+            path.write_bytes(bytes(raw))
+            return str(path)
+    raise AssertionError("no compression tag")
+
+
+def test_undecodable_tiff_is_a_mask_file_error_naming_the_file(tmp_path):
+    path = _undecodable_tiff(tmp_path / "odd.tif")
+    with pytest.raises(MaskFileError, match="Cannot read TIFF file .*odd.tif"):
+        read_mask(path, SHAPE)
+
+
+@pytest.mark.parametrize("stored", [(1, 6, 8), (1, 8, 6)])
+def test_singleton_leading_datasets_are_offered_and_read_in_both_orientations(
+    tmp_path, stored
+):
+    data = np.ones(stored, np.uint8)
+    data[0, 0, 1] = 0
+    path = _h5(tmp_path / "m.h5", m=data)
+    assert list_mask_datasets(path, (6, 8)) == ["/m"]
+    keep, transposed = read_mask(path, (6, 8))  # the one candidate, no key
+    assert transposed == (stored == (1, 8, 6))
+    assert keep.shape == (6, 8) and int(keep.sum()) == 47
+    assert read_mask(path, (6, 8), dataset="/m")[1] == transposed
+
+
+def test_null_dataspace_dataset_is_a_mask_file_error(tmp_path):
+    with h5py.File(tmp_path / "m.h5", "w") as f:
+        f.create_dataset("e", data=h5py.Empty("f"))
+    with pytest.raises(MaskFileError, match="/e.*no data"):
+        read_mask(str(tmp_path / "m.h5"), SHAPE, dataset="/e")

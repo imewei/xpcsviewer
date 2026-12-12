@@ -47,7 +47,7 @@ def _candidates(f: h5py.File, shape: tuple[int, int]) -> list[str]:
 
     The one definition behind the chooser and ``pick_dataset``, so they agree.
     """
-    wanted = {shape, shape[::-1], (1, *shape)}
+    wanted = {shape, shape[::-1], (1, *shape), (1, *shape[::-1])}
     found: list[str] = []
 
     def usable(obj: object) -> bool:
@@ -74,7 +74,7 @@ def _candidates(f: h5py.File, shape: tuple[int, int]) -> list[str]:
 def list_mask_datasets(path: str, shape: tuple[int, int]) -> list[str]:
     """HDF5 datasets that can hold a mask of ``shape``, preferred paths first.
 
-    Candidates have shape (H, W), (W, H) or (1, H, W) and lie at most
+    Candidates have shape (H, W), (W, H), (1, H, W) or (1, W, H) and lie at most
     ``_MAX_DEPTH`` levels deep. Datasets of a dtype ``read_mask`` refuses (bytes,
     strings, complex, objects) are left out, so a chooser never offers one.
     ``pick_dataset`` and ``read_mask(dataset=None)`` use the same list.
@@ -119,6 +119,8 @@ def read_hdf5_mask(
     if not isinstance(obj, h5py.Dataset):
         raise MaskFileError(f"No dataset {dataset!r} in {f.filename}")
     source = f"{f.filename}:{dataset}"
+    if obj.shape is None:  # a null dataspace (h5py.Empty) holds no array
+        raise MaskFileError(f"Dataset {dataset!r} in {f.filename} has no data")
     _check_shape(obj.shape, shape, source)  # before decoding the whole dataset
     return _to_keep(np.asarray(obj[()]), shape, source)
 
@@ -140,7 +142,17 @@ def _read_tiff(path: str, shape: tuple[int, int]) -> np.ndarray:
                 )
             _check_shape(page.shape, shape, path)  # before decoding the page
             return page.asarray()
-    except (OSError, RuntimeError, tifffile.TiffFileError) as exc:
+    except MaskFileError:
+        raise  # a ValueError too, but already worded
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        NotImplementedError,
+        KeyError,
+        ImportError,  # a codec that is not installed
+        tifffile.TiffFileError,
+    ) as exc:
         raise MaskFileError(f"Cannot read TIFF file {path}: {exc}") from exc
 
 
@@ -248,15 +260,31 @@ def _token_to_int(token: str) -> int:
     if not _NUMBER.fullmatch(token):
         raise PixelListError(f"not a number: {token!r}")
     # Exact on the typed digits: float("2.9999999999999999") is 3.0.
-    exact = Decimal(token)
-    if exact != exact.to_integral_value():
+    try:
+        exact = Decimal(token)
+        integral = exact == exact.to_integral_value()
+    except ArithmeticError:  # an exponent Decimal cannot hold
+        raise PixelListError(f"exponent out of range: {token!r}") from None
+    if not integral:
         raise PixelListError(f"not an integer: {token!r}")
-    return int(exact)  # the float is finite, so the exponent is below ~308
+    # finite float: |value| < 1.8e308, or a zero coefficient (int is then 0)
+    return int(exact)
+
+
+class _FloatToken(str):
+    """A JSON float as typed, so it is judged like a text token, not as a float."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return str(self)
 
 
 def _json_to_int(raw: object) -> int:
     # bool is an int subclass but not a coordinate; a JSON int stays a Python
     # int (float(10**400) overflows) and goes straight to the bounds test.
+    if isinstance(raw, _FloatToken):
+        return _token_to_int(str(raw))
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         raise PixelListError(f"not a number: {raw!r}")
     return raw if isinstance(raw, int) else _float_to_int(raw, repr(raw))
@@ -327,7 +355,7 @@ def _parse_pixel_json(
     text: str, shape: tuple[int, int], row_col: bool, one_based: bool
 ) -> np.ndarray:
     try:
-        data = json.loads(text)
+        data = json.loads(text, parse_float=_FloatToken)
     except (ValueError, RecursionError) as exc:  # RecursionError: 100k nested "["
         raise PixelListError(f"invalid JSON: {exc}") from exc
     entries = data.get("Bad pixels") if isinstance(data, dict) else None
@@ -340,7 +368,7 @@ def _parse_pixel_json(
         if not isinstance(pixel, list) or len(pixel) != 2:
             raise PixelListError(f'"Pixel" must be a list of two numbers: {entry!r}')
         values.extend(_json_to_int(v) for v in pixel)
-        typed.extend(repr(v) for v in pixel)
+        typed.extend(str(v) for v in pixel)
     return _pairs_to_array(values, shape, row_col, one_based, typed)
 
 

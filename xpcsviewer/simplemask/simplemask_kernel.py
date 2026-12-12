@@ -589,8 +589,12 @@ class SimpleMaskKernel:
         *,
         replace: bool = True,
         confirmed_identity: FileIdentity | None = None,
+        input_identities: Iterable[tuple[int, int]] = (),
     ) -> None:
         """Save the mask (True = valid) as HDF5 or TIFF, atomically.
+
+        The loaded blemish files are protected here too (path and inode), but the
+        loaded mask file may be replaced.
 
         Args:
             save_name: Output file path
@@ -599,6 +603,8 @@ class SimpleMaskKernel:
             replace: Replace an existing file (default: every caller overwrites)
             confirmed_identity: Identity of the file the user confirmed replacing;
                 a file that was deleted, changed or re-linked since is not written
+            input_identities: Device and inode of further inputs the caller read
+                (the raw loader's files), protected whatever they were renamed to
 
         The mask is staged beside the target and published by ``publish_file``,
         so a failed save leaves the previous file as it was. A link is followed
@@ -608,7 +614,9 @@ class SimpleMaskKernel:
         Raises:
             ExportCollisionError: ``save_name`` is one of the input files.
             FileExistsError: the file exists and ``replace`` is False, or it
-                changed after ``confirmed_identity`` was taken.
+                changed after ``confirmed_identity`` was taken, or ``replace`` is
+                set over an existing file while the loaded blemish files cannot
+                all be listed.
             OSError: the file cannot be written, or is read-only
                 (``PermissionError``).
         """
@@ -616,8 +624,27 @@ class SimpleMaskKernel:
             logger.warning("No mask to save")
             return
 
-        input_paths = tuple(input_paths)  # a generator is used up by its first reader
-        save_name = self._claim_output(save_name, "mask", input_paths)
+        input_paths = (*input_paths, *self.blemish_inputs)  # a generator is used up
+        ids = (
+            *self.source_identities(),
+            *input_identities,
+            *self.blemish_input_ids,
+        )
+        save_name = self._claim_output(save_name, "mask", input_paths, ids)
+        if not self.blemish_inputs_complete:
+            # as save_partition does for the loaded masks: an existing destination
+            # might be one of the unlisted files, a new name is published unreplaced
+            if replace and os.path.lexists(save_name):
+                raise FileExistsError(
+                    f"{save_name}: not replaced, because the files the loaded "
+                    "blemish was read from cannot all be determined; choose a new "
+                    "file name"
+                )
+            if confirmed_identity is not None:
+                raise FileExistsError(
+                    f"{save_name} changed after you confirmed replacing it"
+                )
+            replace = False
         keep = self.mask
         inputs = self._protected_inputs(input_paths)
 

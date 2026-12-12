@@ -231,3 +231,40 @@ def test_utf8_bom_file_is_read(tmp_path):
     p = tmp_path / "p.csv"
     p.write_bytes(b"\xef\xbb\xbf3,1\n0,2\n")
     assert load_pixel_file(str(p), SHAPE).tolist() == [[1, 2], [3, 0]]
+
+
+def _json_pixel(tmp_path, token):
+    p = tmp_path / "p.json"
+    p.write_text('{"Bad pixels": [{"Pixel": [%s, 1]}]}' % token)
+    return load_pixel_file(str(p), SHAPE)
+
+
+def test_json_float_tokens_are_checked_as_typed_not_as_floats(tmp_path):
+    with pytest.raises(PixelListError, match="not an integer: '2.9999999999999999'"):
+        _json_pixel(tmp_path, "2.9999999999999999")
+    assert _json_pixel(tmp_path, "3.0").tolist() == [[1], [3]]
+    assert _json_pixel(tmp_path, "1e0").tolist() == [[1], [1]]
+    assert _json_pixel(tmp_path, "3").tolist() == [[1], [3]]
+
+
+def test_json_outside_message_echoes_the_typed_token(tmp_path):
+    with pytest.raises(PixelListError, match=r"\(x=9\.0, y=1\) is outside"):
+        _json_pixel(tmp_path, "9.0")
+
+
+def test_json_underscore_number_is_invalid_json(tmp_path):
+    with pytest.raises(PixelListError, match="invalid JSON"):
+        _json_pixel(tmp_path, "1_0")
+
+
+@pytest.mark.parametrize("token", ["0e99999999999999999999", "1e-99999999999999999999"])
+def test_unevaluable_exponents_are_refused_not_raised(tmp_path, token):
+    with pytest.raises(PixelListError, match="exponent out of range"):
+        parse_pixel_text(f"{token} 1", SHAPE)
+    with pytest.raises(PixelListError, match="exponent out of range"):
+        _json_pixel(tmp_path, token)
+
+
+def test_zero_with_a_large_but_evaluable_exponent_still_works(tmp_path):
+    assert parse_pixel_text("0e-99999999999 1", SHAPE).tolist() == [[1], [0]]
+    assert _json_pixel(tmp_path, "0e-99999999999").tolist() == [[1], [0]]
