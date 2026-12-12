@@ -22,6 +22,7 @@ Statistics use eligible pixels only: finite values in the ring or box (rings:
 label > 0; boxes: valid in the mask and strictly positive).
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -139,17 +140,30 @@ def _guard(values: np.ndarray) -> float:
     return 2048.0 if float(np.abs(values).max()) > 1e300 else 1.0
 
 
+def _without_overflow(
+    statistic: Callable[[np.ndarray], np.ndarray], values: np.ndarray
+) -> np.ndarray:
+    """``statistic(values)``, recomputed on scaled values only where it overflowed.
+
+    For statistics that add or subtract two values (median, percentile), which
+    can pass float64 near its limit.
+    """
+    with np.errstate(over="ignore", invalid="ignore"):
+        direct = statistic(values)
+    if np.isfinite(direct).all():
+        return direct
+    return np.where(np.isfinite(direct), direct, 2048.0 * statistic(values / 2048.0))
+
+
 def _median(values: np.ndarray) -> float:
-    k = _guard(values)  # the two middle values of an even count can sum past float64
-    return k * float(np.median(values / k))
+    return float(_without_overflow(np.median, values))
 
 
 def _percentile_stats(
     values: np.ndarray, cutoff: float, percentile: tuple[float, float], eps: float
 ) -> tuple[float, float, np.ndarray, bool]:
     """``(reference, threshold, outlier, degenerate)`` for one region."""
-    k = _guard(values)  # interpolating subtracts two values
-    low, high = k * np.percentile(values / k, percentile)
+    low, high = _without_overflow(lambda v: np.percentile(v, percentile), values)
     clipped = values[(values >= low) & (values <= high)]
     if clipped.size == 0:  # no value inside the bounds: the spread is undefined
         reference = _mean(values)

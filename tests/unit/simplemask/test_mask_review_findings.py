@@ -272,7 +272,8 @@ def test_flags_do_not_change_near_the_float_limits(method, cutoff, shape_of_ring
     assert scaled.degenerate == plain.degenerate
 
 
-def test_a_subnormal_percentile_bound_is_not_rounded_to_zero():
-    values = [0, np.nextafter(0.0, 1.0), 1, 2, 3, 4, 5, 6, 7, 8, 9, 30]
+@pytest.mark.parametrize("top", [30, np.finfo(np.float64).max])
+def test_a_subnormal_percentile_bound_is_not_rounded_to_zero(top):
+    values = [0, np.nextafter(0.0, 1.0), 1, 2, 3, 4, 5, 6, 7, 8, 9, top]
     report = _ring(np.array(values, float), "percentile", 1.6)
     assert report.zero_loc[1].tolist() == [11]
