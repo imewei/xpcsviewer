@@ -99,6 +99,20 @@ def _validate(
         raise ValueError(msg)
 
 
+def _spread_stats(
+    values: np.ndarray, reference: float, spread: float, cutoff: float, eps: float
+) -> tuple[float, float, np.ndarray, bool]:
+    """The common tail: nothing is flagged when the spread is below ``eps``."""
+    if spread < eps:
+        return reference, reference, np.zeros(values.shape, dtype=bool), True
+    return (
+        reference,
+        reference + cutoff * spread,
+        np.abs(values - reference) >= cutoff * spread,
+        False,
+    )
+
+
 def _percentile_stats(
     values: np.ndarray, cutoff: float, percentile: tuple[float, float], eps: float
 ) -> tuple[float, float, np.ndarray, bool]:
@@ -108,15 +122,8 @@ def _percentile_stats(
     if clipped.size == 0:  # no value inside the bounds: the spread is undefined
         reference = float(values.mean())
         return reference, reference, np.zeros(values.shape, dtype=bool), True
-    reference = float(clipped.mean())
-    spread = float(clipped.std())
-    if spread < eps:
-        return reference, reference, np.zeros(values.shape, dtype=bool), True
-    return (
-        reference,
-        reference + cutoff * spread,
-        np.abs(values - reference) >= cutoff * spread,
-        False,
+    return _spread_stats(
+        values, float(clipped.mean()), float(clipped.std()), cutoff, eps
     )
 
 
@@ -126,14 +133,7 @@ def _mad_stats(
     """``(reference, threshold, outlier, degenerate)`` for one region."""
     reference = float(np.median(values))
     spread = float(np.median(np.abs(values - reference)))
-    if spread < eps:
-        return reference, reference, np.zeros(values.shape, dtype=bool), True
-    return (
-        reference,
-        reference + cutoff * spread,
-        np.abs(values - reference) >= cutoff * spread,
-        False,
-    )
+    return _spread_stats(values, reference, spread, cutoff, eps)
 
 
 def _region_stats(

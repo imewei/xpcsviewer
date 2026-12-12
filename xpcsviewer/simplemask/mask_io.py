@@ -253,15 +253,6 @@ class PixelListError(ValueError):
     """A pixel list is malformed or names a pixel outside the detector."""
 
 
-def _float_to_int(value: float, shown: str) -> int:
-    # Order matters: round(inf) raises OverflowError and round(nan) ValueError.
-    if not math.isfinite(value):
-        raise PixelListError(f"not finite: {shown}")
-    if not value.is_integer():
-        raise PixelListError(f"not an integer: {shown}")
-    return int(value)
-
-
 # ASCII only: float() also takes "1_0" and non-ASCII digits, which are not typed
 # coordinates.
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
@@ -270,7 +261,7 @@ _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
 def _token_to_int(token: str) -> int:
     try:
         value = float(token)
-    except (TypeError, ValueError, OverflowError):
+    except ValueError:
         raise PixelListError(f"not a number: {token!r}") from None
     if not math.isfinite(value):  # first, so "1e999" says "not finite"
         raise PixelListError(f"not finite: {token!r}")
@@ -304,7 +295,11 @@ def _json_to_int(raw: object) -> int:
         return _token_to_int(str(raw))
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         raise PixelListError(f"not a number: {raw!r}")
-    return raw if isinstance(raw, int) else _float_to_int(raw, repr(raw))
+    if isinstance(raw, float):
+        # parse_float keeps every JSON float as a _FloatToken, so only the NaN,
+        # Infinity and -Infinity constants arrive as a plain float.
+        raise PixelListError(f"not finite: {raw!r}")
+    return raw
 
 
 def _pairs_to_array(

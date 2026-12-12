@@ -1082,7 +1082,7 @@ class SimpleMaskKernel:
         if drawn is None:
             drawn = self.drawable_masks()
         keep = self.drawing_layer(drawn)
-        self.hdl.remove_rois(filter_str="roi_")
+        self.clear_drawings()
         return keep
 
     def drawing_layer(self, drawn: list[tuple[str, np.ndarray]]) -> np.ndarray:

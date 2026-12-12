@@ -504,7 +504,7 @@ def test_pixel_file_reads_back_in_the_chosen_convention(
 def test_add_pixels_follows_the_checkboxes(mask_window):
     w = mask_window
     w.mask_tabs.setCurrentIndex(TAB_PIXELS)
-    assert w.pixel_list_active()
+    assert w.mask_tabs.currentIndex() == TAB_PIXELS
     w.chk_pixels_row_col.setChecked(True)
     w.chk_pixels_one_based.setChecked(True)
     w.add_pixels(np.array([[3, 1]]))  # col 3, row 1
@@ -513,7 +513,7 @@ def test_add_pixels_follows_the_checkboxes(mask_window):
     w.btn_apply_pixels.click()
     assert not w.kernel.mask[1, 3] and w.kernel.mask.sum() == 15
     w.mask_tabs.setCurrentIndex(TAB_FILES)
-    assert not w.pixel_list_active()
+    assert w.mask_tabs.currentIndex() != TAB_PIXELS
 
 
 def test_edit_after_preview_drops_it(mask_window):
@@ -1166,13 +1166,6 @@ def test_refused_pending_drawing_says_what_was_applied_and_cancelled(
     assert "threshold" in message and "already applied" in message
     assert "cancelled" in message
     assert int(w.kernel.mask.sum()) == 13  # the threshold state is in the history
-
-
-def test_pixel_tab_index_is_looked_up_by_name():
-    from xpcsviewer.simplemask import simplemask_window
-    from xpcsviewer.simplemask.ui.simplemask_ui import MASK_TABS
-
-    assert simplemask_window._TAB_PIXELS == MASK_TABS.index("Pixel list")
 
 
 def test_chooser_does_not_apply_a_mask_to_replacement_data_of_the_same_shape(

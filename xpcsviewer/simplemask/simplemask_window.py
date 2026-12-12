@@ -71,7 +71,6 @@ from xpcsviewer.simplemask.reader.formats import HDF5_SUFFIXES
 from xpcsviewer.simplemask.roi_geometry import pixel_centre
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 from xpcsviewer.simplemask.ui.simplemask_ui import (
-    MASK_TABS,
     OUTLIER_DEFAULT_NUM,
     THRESHOLD_LIMIT,
     setup_ui,
@@ -82,7 +81,6 @@ from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
 
 logger = logging.getLogger(__name__)
 
-_TAB_PIXELS = MASK_TABS.index("Pixel list")
 _OUTLIER_REGION = "outlier_region"  # image_view label of the box-grid rectangle
 
 
@@ -843,14 +841,13 @@ class SimpleMaskWindow(QMainWindow):
         self.mask_tabs.currentChanged.connect(lambda _index: self._set_preview(None))
         self.btn_import_mask.clicked.connect(self._on_load_mask)
         self.btn_load_blemish.clicked.connect(self._on_load_blemish)
-        for tab, preview, apply in (
-            ("threshold", self._on_preview_threshold, self._on_apply_threshold),
-            ("pixels", self._on_preview_pixels, self._on_apply_pixels),
-            ("parameter", self._on_preview_parameter, self._on_apply_parameter),
-            ("outliers", self._on_preview_outliers, self._on_apply_outliers),
-        ):
-            getattr(self, f"btn_preview_{tab}").clicked.connect(preview)
-            getattr(self, f"btn_apply_{tab}").clicked.connect(apply)
+        for tab in self._PREVIEW_TABS:
+            getattr(self, f"btn_preview_{tab}").clicked.connect(
+                getattr(self, f"_on_preview_{tab}")
+            )
+            getattr(self, f"btn_apply_{tab}").clicked.connect(
+                getattr(self, f"_on_apply_{tab}")
+            )
             getattr(self, f"btn_discard_{tab}").clicked.connect(
                 lambda _checked=False: self._set_preview(None)
             )
@@ -976,10 +973,6 @@ class SimpleMaskWindow(QMainWindow):
                 )
                 return False
         return True
-
-    def pixel_list_active(self) -> bool:
-        """True while the Pixel list tab is the one shown."""
-        return self.mask_tabs.currentIndex() == _TAB_PIXELS
 
     def _ready_for_edit(self) -> bool:
         if self._raw_file_worker is not None:
