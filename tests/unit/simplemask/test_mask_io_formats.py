@@ -474,3 +474,37 @@ def test_new_name_in_an_unwritable_directory_is_refused_and_creates_nothing(
         assert list(folder.iterdir()) == []
     finally:
         folder.chmod(0o755)
+
+
+@POSIX_ONLY
+@SYMLINKS
+def test_in_place_fallback_rechecks_a_link_retargeted_after_the_first_resolve(
+    kernel4, tmp_path, monkeypatch
+):
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    first, second = folder / "first.h5", folder / "second.h5"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    folder.chmod(0o555)  # files stay writable: the in-place fallback applies
+    link = tmp_path / "link.h5"
+    link.symlink_to(first)
+    real_access = os.access
+    retargeted = []
+
+    def access_then_retarget(path, mode, *args, **kwargs):
+        result = real_access(path, mode, *args, **kwargs)
+        if str(path) == str(folder) and not retargeted:  # the directory check
+            retargeted.append(path)
+            link.unlink()
+            link.symlink_to(second)
+        return result
+
+    monkeypatch.setattr(os, "access", access_then_retarget)
+    try:
+        with pytest.raises(FileExistsError, match="changed after"):
+            kernel4.save_mask(str(link), replace=True)
+    finally:
+        folder.chmod(0o755)
+    assert retargeted  # the fallback branch was reached
+    assert first.read_bytes() == b"first" and second.read_bytes() == b"second"

@@ -1,4 +1,8 @@
-"""Mask file input for SimpleMask: HDF5 datasets and single-page TIFF images.
+"""Mask file input and output for SimpleMask: HDF5 datasets and single-page TIFFs.
+
+``write_mask`` writes only the path it is given: ``publish_file``'s temporary
+file, or the destination itself when ``save_mask`` falls back to an in-place
+write in a folder the user cannot write to.
 
 Replaces the HDF5-only loader ported from pySimpleMask (``MaskFile`` in
 ``area_mask.py``); the TIFF path uses ``tifffile`` as pySimpleMask does via

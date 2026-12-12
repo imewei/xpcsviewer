@@ -205,6 +205,11 @@ class SimpleMaskKernel:
         self._source_real: tuple[str, ...] = ()
         self._source_ids: tuple[tuple[int, int], ...] = ()
         self.mask_input_ids: tuple[tuple[int, int], ...] = ()
+        # The blemish files among them: a mask save must not replace those either
+        # (the mask file itself may be replaced).
+        self.blemish_inputs: tuple[str, ...] = ()
+        self.blemish_inputs_complete = True
+        self.blemish_input_ids: tuple[tuple[int, int], ...] = ()
         # Whether the last mask/blemish file applied was an exact transpose.
         self.last_load_transposed = False
 
@@ -257,6 +262,8 @@ class SimpleMaskKernel:
         self._geometry_source = {}
         self.mask_inputs, self.mask_inputs_complete = (), True
         self.mask_input_ids = ()
+        self.blemish_inputs, self.blemish_inputs_complete = (), True
+        self.blemish_input_ids = ()
         self._source_real = ()
         self._source_ids = ()
 
@@ -705,6 +712,16 @@ class SimpleMaskKernel:
         self.mask_input_ids = tuple(
             dict.fromkeys([*self.mask_input_ids, *worker.input_ids])
         )
+        if target == "mask_blemish":
+            self.blemish_inputs = tuple(
+                dict.fromkeys([*self.blemish_inputs, *worker.input_files])
+            )
+            self.blemish_inputs_complete = (
+                self.blemish_inputs_complete and worker.inputs_complete
+            )
+            self.blemish_input_ids = tuple(
+                dict.fromkeys([*self.blemish_input_ids, *worker.input_ids])
+            )
         if not loaded:
             return False
         try:

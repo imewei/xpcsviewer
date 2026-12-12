@@ -141,7 +141,8 @@ def test_window_loads_sole_nondefault_dataset(window, tmp_path, monkeypatch):
     _pick(monkeypatch, _write(tmp_path / "o.h5", data, "other"))
     window._on_load_mask()
     assert window.dialog_calls == []
-    assert "Loaded mask" in window.status_bar.currentMessage()
+    # the user did not choose this dataset, so the status names it
+    assert window.status_bar.currentMessage() == "Loaded mask from o.h5:/other"
     assert not window.kernel.mask[1, 1]
 
 
@@ -165,7 +166,7 @@ def test_window_does_not_mention_transposing_a_matching_mask(
     data[1, 1] = 0
     _pick(monkeypatch, _write(tmp_path / "n.h5", data))
     window._on_load_mask()
-    assert window.status_bar.currentMessage() == "Loaded mask from n.h5"
+    assert window.status_bar.currentMessage() == "Loaded mask from n.h5:/mask"
 
 
 def _write_typed(path, kind):

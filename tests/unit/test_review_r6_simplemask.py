@@ -569,8 +569,9 @@ WRITE_MODES = re.compile(r"[wax+]")
 # (module path relative to the package, function) -> reason it is not gated
 UNGATED_WRITES: dict[tuple[str, str], str] = {
     ("mask_io.py", "write_mask"): (
-        "writes only the temporary file publish_file hands it; save_mask "
-        "claims the destination first"
+        "writes only the path it is given: the temporary file publish_file "
+        "hands it, or the destination itself on save_mask's in-place fallback "
+        "(unwritable folder); save_mask claims the destination first either way"
     ),
     ("partition_file.py", "_write"): (
         "writes the staging file publish_file hands over; publish_file claims "

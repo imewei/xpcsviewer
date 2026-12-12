@@ -71,6 +71,7 @@ from xpcsviewer.simplemask.reader.formats import HDF5_SUFFIXES
 from xpcsviewer.simplemask.roi_geometry import pixel_centre
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 from xpcsviewer.simplemask.ui.simplemask_ui import (
+    MASK_TABS,
     OUTLIER_DEFAULT_NUM,
     THRESHOLD_LIMIT,
     setup_ui,
@@ -81,7 +82,7 @@ from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
 
 logger = logging.getLogger(__name__)
 
-_TAB_PIXELS = 2  # index of "Pixel list" in the mask tabs
+_TAB_PIXELS = MASK_TABS.index("Pixel list")
 _OUTLIER_REGION = "outlier_region"  # image_view label of the box-grid rectangle
 
 
@@ -635,6 +636,8 @@ class SimpleMaskWindow(QMainWindow):
             unlisted.append("raw input")
         if what == "partition" and self.kernel and not self.kernel.mask_inputs_complete:
             unlisted.append("loaded mask")
+        elif what == "mask" and self.kernel and not self.kernel.blemish_inputs_complete:
+            unlisted.append("loaded blemish")
         if not unlisted:
             return False
         self._report_failed_save(
@@ -651,15 +654,20 @@ class SimpleMaskWindow(QMainWindow):
 
     def _export_guard(self, inputs: list[str], *, masks: bool = False) -> ExportGuard:
         """A guard over ``inputs`` and the inodes of the installed source and the raw
-        loader's files (a rename); ``masks`` adds the loaded mask files' inodes (a
-        partition is built from them; a saved mask may replace the one it was loaded
-        from)."""
+        loader's and the loaded blemish files (a rename); ``masks`` adds the loaded
+        mask files' inodes (a partition is built from them; a saved mask may
+        replace the mask file it was loaded from, but not a blemish file)."""
         if not self.kernel:
             return ExportGuard(inputs)
         if masks:
             return ExportGuard(inputs, self._partition_identities())
         return ExportGuard(
-            inputs, (*self.kernel.source_identities(), *self._raw_input_ids)
+            inputs,
+            (
+                *self.kernel.source_identities(),
+                *self._raw_input_ids,
+                *self.kernel.blemish_input_ids,
+            ),
         )
 
     def _partition_identities(self) -> tuple[tuple[int, int], ...]:
@@ -679,6 +687,7 @@ class SimpleMaskWindow(QMainWindow):
         paths += self._raw_input_paths
         if self.kernel:
             paths += self.kernel.source_inputs()
+            paths += self.kernel.blemish_inputs
         vk = getattr(self.parent_viewer, "vk", None)
         if vk is not None:
             paths += [os.path.join(vk.path, name) for name in vk.target.copy()]
@@ -753,6 +762,7 @@ class SimpleMaskWindow(QMainWindow):
         name = Path(path).name
         extension = os.path.splitext(path)[1].lower()
         dataset: str | None = None
+        auto_picked = False
         if extension in H5_EXTENSIONS:
             try:
                 candidates = list_mask_datasets(path, kernel.shape)
@@ -762,11 +772,8 @@ class SimpleMaskWindow(QMainWindow):
                 return self._report_import_failure(
                     name, self._import_failure_reason(path, None)
                 )
-            dataset = (
-                candidates[0]
-                if len(candidates) == 1
-                else self._choose_dataset(candidates)
-            )
+            auto_picked = len(candidates) == 1
+            dataset = candidates[0] if auto_picked else self._choose_dataset(candidates)
             if dataset is None:
                 self.status_bar.showMessage(f"Import of {name} cancelled")
                 return False
@@ -776,6 +783,9 @@ class SimpleMaskWindow(QMainWindow):
                 or self.kernel is not kernel
                 or kernel.mask_kernel is None
             ):
+                self.status_bar.showMessage(
+                    f"Import of {name} abandoned: the data changed while you chose"
+                )
                 return False
 
         before = kernel.mask_kernel.revision
@@ -805,7 +815,9 @@ class SimpleMaskWindow(QMainWindow):
         note = (
             ", transposed to match the detector" if kernel.last_load_transposed else ""
         )
-        self.status_bar.showMessage(f"Loaded {what} from {name}{note}")
+        # a dataset the user did not choose is named, so a wrong pick shows
+        shown = f"{name}:{dataset}" if auto_picked else name
+        self.status_bar.showMessage(f"Loaded {what} from {shown}{note}")
         logger.info(f"Loaded {what} from {path}")
         return True
 
@@ -923,13 +935,21 @@ class SimpleMaskWindow(QMainWindow):
 
     def _apply_pending_edits(self) -> bool:
         """Apply what ``has_pending_edits`` counts, read from the same state."""
-        # The handler is named after the preview's tab, so a new tab needs no entry here.
-        if (
-            self._preview is not None
-            and not getattr(self, f"_on_apply_{self._preview[0]}")()
-        ):
-            return False
-        return not self.kernel.drawable_masks() or self._on_apply_drawing()
+        applied = None
+        if self._preview is not None:
+            # The handler is named after the preview's tab, so a new tab needs no
+            # entry here.
+            applied = self._preview[0]
+            if not getattr(self, f"_on_apply_{applied}")():
+                return False
+        if not self.kernel.drawable_masks() or self._on_apply_drawing():
+            return True
+        if applied is not None:  # the first apply stays in the history
+            self.status_bar.showMessage(
+                f"{self.status_bar.currentMessage()}. The {applied} edit was "
+                "already applied; the action was cancelled."
+            )
+        return False
 
     def resolve_pending_edits(
         self, action: str, *, uses_partition: bool = False
@@ -1031,13 +1051,31 @@ class SimpleMaskWindow(QMainWindow):
         low, high = (
             (float(finite.min()), float(finite.max())) if finite.size else (0.0, 0.0)
         )
-        for check, spin, value in (
-            (self.chk_threshold_low, self.spin_threshold_low, low),
-            (self.chk_threshold_high, self.spin_threshold_high, high),
+        for check, spin, value, up in (
+            (self.chk_threshold_low, self.spin_threshold_low, low, False),
+            (self.chk_threshold_high, self.spin_threshold_high, high, True),
         ):
             check.setChecked(False)
-            spin.setRange(min(-THRESHOLD_LIMIT, low), max(THRESHOLD_LIMIT, high))
-            spin.setValue(value)
+            spin.setRange(
+                min(-THRESHOLD_LIMIT, low - 1.0), max(THRESHOLD_LIMIT, high + 1.0)
+            )
+            self._set_spin_beyond(spin, value, up)
+
+    @staticmethod
+    def _set_spin_beyond(spin: QtWidgets.QDoubleSpinBox, x: float, up: bool) -> None:
+        """Set ``spin`` to a value at or below ``x`` (``up`` False: the ``>= low``
+        rule keeps ``x``), or strictly above it (``up`` True: ``< high`` keeps ``x``).
+
+        The spinbox rounds to its decimals, which could land on the wrong side.
+        """
+        step = 10.0 ** -spin.decimals()
+        spin.setValue(x)
+        value = spin.value()
+        if up and value <= x:
+            value = max(value + step, float(np.nextafter(x, np.inf)))
+        elif not up and value > x:
+            value = min(value - step, float(np.nextafter(x, -np.inf)))
+        spin.setValue(value)
 
     def _on_preview_threshold(self) -> None:
         if not self._ready_for_edit():
@@ -1057,15 +1095,16 @@ class SimpleMaskWindow(QMainWindow):
         )
 
     def _on_apply_threshold(self) -> bool:
+        kernel = self.kernel
+        image = None if kernel is None else kernel.detector_image
+        before = None if kernel is None or kernel.mask is None else kernel.mask.copy()
         applied = self._apply_preview("threshold", "threshold", "mask_threshold")
-        image = None if self.kernel is None else self.kernel.detector_image
-        if applied and image is not None:
-            # NaN and inf fail every comparison, so an enabled bound excludes them.
-            bounded = (
-                self.chk_threshold_low.isChecked()
-                or self.chk_threshold_high.isChecked()
+        if applied and image is not None and before is not None:
+            # NaN fails every comparison, so an enabled bound excludes it; count the
+            # non-finite pixels this Apply took from the valid ones.
+            nonfinite = int(
+                np.count_nonzero(~np.isfinite(image) & before & ~kernel.mask)
             )
-            nonfinite = int(np.count_nonzero(~np.isfinite(image))) if bounded else 0
             if nonfinite:
                 self.status_bar.showMessage(
                     f"Applied threshold to mask; {nonfinite} non-finite pixel(s) excluded"
@@ -1309,7 +1348,7 @@ class SimpleMaskWindow(QMainWindow):
             f"flagged {report.flagged}"
         )
         if report.degenerate:
-            text += " (a degenerate region has zero spread and flags nothing)"
+            text += " (a degenerate region has no usable spread and flags nothing)"
         return text
 
     def _plot_outliers(self, report: OutlierReport, boxes: bool) -> None:

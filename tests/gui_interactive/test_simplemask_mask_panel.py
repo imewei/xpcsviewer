@@ -619,7 +619,11 @@ def test_all_zero_import_says_it_would_exclude_every_pixel(
 def test_threshold_controls_start_at_the_image_range_and_presets_fit(mask_window):
     w = mask_window
     assert not w.chk_threshold_low.isChecked() and not w.chk_threshold_high.isChecked()
-    assert (w.spin_threshold_low.value(), w.spin_threshold_high.value()) == (1.0, 16.0)
+    # high is one spinbox step above the maximum, so I < high keeps it
+    assert (w.spin_threshold_low.value(), w.spin_threshold_high.value()) == (
+        1.0,
+        16.000001,
+    )
     index = w.combo_threshold_preset.findText("uint32 (4294967295)")
     w.combo_threshold_preset.setCurrentIndex(index)
     assert w.spin_threshold_high.value() == 4294967295.0
@@ -674,7 +678,8 @@ def test_nonfinite_pixels_are_reported_on_threshold_apply(qtbot):
     image = np.arange(1.0, 17.0).reshape(4, 4)
     image[3, 3] = np.nan
     w.load_from_viewer(image, dict(GEOMETRY))
-    assert (w.spin_threshold_low.value(), w.spin_threshold_high.value()) == (1.0, 15.0)
+    assert w.spin_threshold_low.value() == 1.0
+    assert 15.0 < w.spin_threshold_high.value() <= 15.00001  # one step above the max
     _preview_threshold(w, low=2.0)
     w.btn_apply_threshold.click()
     assert "1 non-finite" in w.status_bar.currentMessage()
@@ -1067,3 +1072,72 @@ def test_outliers_moving_the_region_drops_the_preview(mask_window):
     w.btn_apply_outliers.click()
     assert not w.kernel.mask[8, 2]
     assert w.kernel.mask[1, 13]
+
+
+def test_threshold_bounds_enabled_at_their_start_values_exclude_nothing(qtbot):
+    w = SimpleMaskWindow()
+    qtbot.addWidget(w)
+    image = np.linspace(0.1234567, 0.9876543, 16).reshape(4, 4)
+    w.load_from_viewer(image, dict(GEOMETRY))
+    assert w.spin_threshold_low.value() <= image.min()  # floored, not rounded up
+    assert w.spin_threshold_high.value() > image.max()  # I < high keeps the maximum
+    w.mask_tabs.setCurrentIndex(TAB_THRESHOLD)
+    w.chk_threshold_low.setChecked(True)
+    w.chk_threshold_high.setChecked(True)
+    w.btn_preview_threshold.click()
+    assert "0 more pixel(s) excluded" in w.status_bar.currentMessage()
+
+
+def test_nonfinite_count_ignores_pixels_that_were_already_excluded(qtbot):
+    w = SimpleMaskWindow()
+    qtbot.addWidget(w)
+    image = np.arange(1.0, 17.0).reshape(4, 4)
+    image[3, 3] = np.nan
+    image[0, 0] = np.inf
+    w.load_from_viewer(image, dict(GEOMETRY))
+    _preview_pixels(w, "0 0")  # x=0, y=0: the inf pixel
+    w.btn_apply_pixels.click()
+    _preview_threshold(w, low=2.0)
+    w.btn_apply_threshold.click()
+    assert "1 non-finite" in w.status_bar.currentMessage()
+
+
+def test_chooser_recheck_abort_says_so(mask_window, tmp_path, monkeypatch):
+    w = mask_window
+    _open_file(monkeypatch, _two_datasets(tmp_path / "two.h5"))
+
+    def choose_while_loading(paths):
+        w._raw_file_worker = object()  # a raw load started behind the modal
+        return "/b"
+
+    monkeypatch.setattr(w, "_choose_dataset", choose_while_loading)
+    before = _revision(w)
+    w.mask_tabs.setCurrentIndex(TAB_FILES)
+    w.btn_import_mask.click()
+    w._raw_file_worker = None
+    assert _revision(w) == before
+    assert "two.h5" in w.status_bar.currentMessage()
+    assert "changed" in w.status_bar.currentMessage()
+
+
+def test_refused_pending_drawing_says_what_was_applied_and_cancelled(
+    mask_window, monkeypatch
+):
+    w = mask_window
+    _preview_threshold(w, low=4.0)  # excludes the three pixels below 4
+    roi = w.kernel.add_drawing("Rectangle", "exclusive")
+    roi.setPos((0.0, 0.0))
+    roi.setSize((4.0, 4.0))  # covers every remaining pixel
+    monkeypatch.setattr(w, "_ask_pending_choice", lambda action: "apply")
+    assert w.resolve_pending_edits("save the mask") is False
+    message = w.status_bar.currentMessage()
+    assert "threshold" in message and "already applied" in message
+    assert "cancelled" in message
+    assert int(w.kernel.mask.sum()) == 13  # the threshold state is in the history
+
+
+def test_pixel_tab_index_is_looked_up_by_name():
+    from xpcsviewer.simplemask import simplemask_window
+    from xpcsviewer.simplemask.ui.simplemask_ui import MASK_TABS
+
+    assert simplemask_window._TAB_PIXELS == MASK_TABS.index("Pixel list")
