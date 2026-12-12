@@ -335,7 +335,7 @@ def _build_mask_tabs(window) -> QTabWidget:
     files = QVBoxLayout(pages["Files"])
     window.btn_import_mask = QPushButton("Import Mask...")
     window.btn_import_mask.setToolTip(
-        "Apply a mask from an HDF5 or TIFF file (nonzero = valid)"
+        "Apply a mask from an HDF5 or TIFF file (> 0 = valid)"
     )
     window.btn_load_blemish = QPushButton("Load Blemish...")
     window.btn_load_blemish.setToolTip(
@@ -545,13 +545,13 @@ def _setup_menubar(window) -> None:
     # Save Mask action
     window.action_save_mask = QAction("&Save Mask...", window)
     window.action_save_mask.setShortcut(QKeySequence.StandardKey.Save)
-    window.action_save_mask.setToolTip("Save mask to HDF5 file (Ctrl+S)")
+    window.action_save_mask.setToolTip("Save mask to an HDF5 or TIFF file (Ctrl+S)")
     file_menu.addAction(window.action_save_mask)
 
     # Load Mask action
     window.action_load_mask = QAction("&Load Mask...", window)
     window.action_load_mask.setShortcut(QKeySequence.StandardKey.Open)
-    window.action_load_mask.setToolTip("Load mask from HDF5 file (Ctrl+O)")
+    window.action_load_mask.setToolTip("Load mask from an HDF5 or TIFF file (Ctrl+O)")
     file_menu.addAction(window.action_load_mask)
 
     # Open Raw File action

@@ -82,14 +82,14 @@ Save Mask
 ---------
 
 1. Click **File > Save Mask...** (``Ctrl+S``)
-2. Choose a location and filename (HDF5 format)
+2. Choose a location and filename (HDF5 ``.h5``/``.hdf5`` or TIFF ``.tif``/``.tiff``)
 3. The mask is saved with shape information and version metadata
 
 Load Mask
 ---------
 
 1. Click **File > Load Mask...** (``Ctrl+O``)
-2. Select a mask file (HDF5 format)
+2. Select a mask file (HDF5 or TIFF; see *Mask file layouts* in the tutorial)
 3. The mask dimensions are validated against the current detector shape
 4. If dimensions match, the mask is loaded and displayed
 

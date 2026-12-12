@@ -4,9 +4,8 @@
 file, or the destination itself when ``save_mask`` falls back to an in-place
 write in a folder the user cannot write to.
 
-Replaces the HDF5-only loader ported from pySimpleMask (``MaskFile`` in
-``area_mask.py``); the TIFF path uses ``tifffile`` as pySimpleMask does via
-scikit-image.
+Backs ``MaskFile`` in ``area_mask.py`` (HDF5 and TIFF); the TIFF path uses
+``tifffile`` as pySimpleMask does via scikit-image.
 
 Polarity: a pixel value ``> 0`` is valid (kept), ``<= 0`` is masked.
 """

@@ -11,7 +11,7 @@ XPCS analysis.
    - Load detector data with geometry metadata
    - Inspect and visualize the Q-map
    - Create and modify masks programmatically
-   - Save and load masks in HDF5 format
+   - Save and load masks in HDF5 or TIFF format
    - Compute Q-phi partitions for correlation analysis
    - Validate Q-map data with the schema system
 
@@ -164,8 +164,8 @@ infinity) are excluded too, because they fail every comparison; the status bar
 reports how many of them the Apply newly excluded. The bounds start at the
 finite image minimum (rounded down to the spin box precision) and the first value
 above the maximum that survives the spin box rounding and, for a float32 image,
-the narrowing to float32, so enabling a bound at its start value excludes
-nothing.
+the narrowing to float32, so enabling a bound at its start value excludes no
+finite pixel.
 
 **Pixel list.** Pixels are typed or loaded as pairs of integers. By default a
 pair is ``x y``, that is ``column row``, counted from zero. *row, col order*
@@ -184,7 +184,7 @@ byte order mark. A file may be ``.txt`` or ``.csv`` (same syntax) or ``.json`` a
 ``version`` belong to the file root, not to ``/mask``. A TIFF holds one LZW-compressed ``uint8`` page with the same
 values. *Reading* accepts a single-page TIFF (not a ``MINISWHITE`` one, where 0
 is white and the polarity would be inverted), or an HDF5 file with a dataset of
-shape ``(H, W)``, ``(W, H)`` or ``(1, H, W)`` at most five levels deep, of
+shape ``(H, W)``, ``(W, H)``, ``(1, H, W)`` or ``(1, W, H)`` at most five levels deep, of
 type bool, integer or float (a float dataset must be finite). The paths
 ``/qmap/mask``, ``/xpcs/qmap/mask`` and ``/mask`` are listed first; when the
 file has several candidates the editor asks which dataset to use, and nothing
@@ -234,7 +234,7 @@ Q-map, and when no pixel is eligible.
 Step 5 -- Save and Load Masks
 -------------------------------
 
-Masks are saved to HDF5 files for reuse across sessions and scripts:
+Masks are saved to HDF5 or TIFF files for reuse across sessions and scripts:
 
 .. code-block:: python
 
@@ -313,7 +313,8 @@ the same question. Choose the file name; ``.h5`` is appended when the name has n
 whether to replace it; a file that appears or changes after the question is
 never overwritten. A name that is an input is refused, and the dialog does not
 start on an input it can identify: the raw file and its metadata sidecar, files they link to
-(external links, external storage), every mask loaded with **Load Mask**,
+(external links, external storage), every mask loaded with **Load Mask**, every blemish
+file loaded with **Load Blemish**,
 and the files open in the Viewer. When the raw data, a metadata field or a loaded mask
 is an HDF5 virtual dataset, or reaches data through links or external storage
 that cannot be resolved, so that its source files cannot all be listed, an

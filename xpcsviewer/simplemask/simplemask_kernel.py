@@ -730,10 +730,10 @@ class SimpleMaskKernel:
             raise
 
     def load_mask(self, fname: str, key: str | None = "mask") -> bool:
-        """Load mask from HDF5 file.
+        """Load mask from an HDF5 or TIFF file.
 
         Args:
-            fname: Path to HDF5 file
+            fname: Path to the mask file (.h5/.hdf5/.hdf or .tif/.tiff)
             key: Dataset key for mask data; None for a TIFF file, or to take an
                 HDF5 file's only candidate
 

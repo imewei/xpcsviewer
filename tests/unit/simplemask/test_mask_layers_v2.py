@@ -215,7 +215,7 @@ def test_revision_moves_on_undo_redo_reset_only_when_state_changes():
     assert ma.revision == r4
 
 
-# --- Task 4: kernel preview/apply, drawing commit, partition blemish ---
+# --- kernel preview/apply, drawing commit, partition blemish ---
 
 PARTITION = dict(dq_num=2, sq_num=2, dp_num=1, sp_num=1)
 LOW4 = dict(low=4.0, high=1e9, low_enable=True, high_enable=False)  # excludes 1, 2, 3
@@ -382,7 +382,7 @@ def test_commit_drawing_is_one_history_state(kernel4):
     assert not kernel4.mask[1, 1]
 
 
-# --- Task 7: blemish sources in the saved partition ---
+# --- blemish sources in the saved partition ---
 
 
 def test_saved_partition_records_blemish_sources(kernel4_with_blemish, tmp_path):

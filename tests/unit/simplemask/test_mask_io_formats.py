@@ -400,8 +400,7 @@ def test_generator_inputs_reach_the_claim_and_the_publisher(
         published.append(tuple(kwargs["input_paths"]))
         return real(*args, **kwargs)
 
-    # raising=False: the kernel has no `publish_file` name before the rewrite
-    monkeypatch.setattr(simplemask_kernel, "publish_file", spy, raising=False)
+    monkeypatch.setattr(simplemask_kernel, "publish_file", spy)
     kernel4.save_mask(str(tmp_path / "m.h5"), input_paths=(p for p in [str(raw)]))
     assert published == [(str(raw),)]  # the generator was not used up by the claim
     with pytest.raises(ExportCollisionError):

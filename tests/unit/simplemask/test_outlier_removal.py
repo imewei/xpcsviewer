@@ -141,7 +141,7 @@ def test_percentile_hand_computed():
 
 
 def test_percentile_clip_without_a_value_is_reported_not_flagged():
-    # two values [1, 100]: the 5-95% bounds (1.05, 99.05) keep neither
+    # two values [1, 100]: the 5-95% bounds (5.95, 95.05) keep neither
     rep = ring_outliers(
         ONE, np.ones((1, 2), int), np.array([[1.0, 100.0]]), "percentile", 3.0
     )

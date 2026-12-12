@@ -732,7 +732,7 @@ def test_parameter_row_that_matches_no_pixel_is_reported(mask_window):
     assert not w.btn_apply_parameter.isEnabled()
 
 
-# --- Task 7: pending-edit prompt ---
+# --- pending-edit prompt: apply, continue or cancel before an action ---
 
 PENDING = "_ask_pending_choice"
 
@@ -755,7 +755,7 @@ def _pending(w):
 )
 def test_cancel_leaves_state(mask_window, monkeypatch, trigger, qtbot):
     w = _pending(mask_window)
-    monkeypatch.setattr(w, PENDING, lambda action: "cancel", raising=False)
+    monkeypatch.setattr(w, PENDING, lambda action: "cancel")
     dialogs = []
     monkeypatch.setattr(
         QFileDialog,
@@ -777,7 +777,7 @@ def test_cancel_leaves_state(mask_window, monkeypatch, trigger, qtbot):
 
 def test_apply_and_continue_applies_then_computes(mask_window, monkeypatch):
     w = _pending(mask_window)
-    monkeypatch.setattr(w, PENDING, lambda action: "apply", raising=False)
+    monkeypatch.setattr(w, PENDING, lambda action: "apply")
     w.btn_compute_partition.click()
     assert w.kernel.mask.sum() == 13 and w.kernel.new_partition is not None
 
@@ -786,7 +786,7 @@ def test_continue_without_applying_proceeds_and_keeps_the_preview(
     mask_window, monkeypatch
 ):
     w = _pending(mask_window)
-    monkeypatch.setattr(w, PENDING, lambda action: "continue", raising=False)
+    monkeypatch.setattr(w, PENDING, lambda action: "continue")
     w.btn_compute_partition.click()
     assert w.kernel.mask.all() and w.has_pending_edits()
 
@@ -795,7 +795,7 @@ def test_apply_before_export_aborts_with_recompute_message(
     mask_window, monkeypatch, qtbot
 ):
     w = _pending(mask_window)
-    monkeypatch.setattr(w, PENDING, lambda action: "apply", raising=False)
+    monkeypatch.setattr(w, PENDING, lambda action: "apply")
     with qtbot.assertNotEmitted(w.qmap_exported):
         w.btn_export_partition.click()
     assert (
@@ -809,7 +809,7 @@ def test_refused_apply_cancels_the_action_and_keeps_the_partition(
 ):
     w = _pending(mask_window)
     partition = w.kernel.new_partition
-    monkeypatch.setattr(w, PENDING, lambda action: "apply", raising=False)
+    monkeypatch.setattr(w, PENDING, lambda action: "apply")
     monkeypatch.setattr(w, "_on_apply_threshold", lambda: False)  # a refused Apply
     assert w.resolve_pending_edits("compute the partition") is False
     w.btn_compute_partition.click()
@@ -857,9 +857,7 @@ def test_save_mask_with_a_pending_preview_prompts_before_the_dialog(
 ):
     w = _pending(mask_window)
     asked = []
-    monkeypatch.setattr(
-        w, PENDING, lambda action: asked.append(action) or "cancel", raising=False
-    )
+    monkeypatch.setattr(w, PENDING, lambda action: asked.append(action) or "cancel")
     dialogs = []
     monkeypatch.setattr(
         QFileDialog,
@@ -874,7 +872,7 @@ def test_save_partition_apply_choice_aborts_with_recompute_message(
     mask_window, monkeypatch, tmp_path
 ):
     w = _pending(mask_window)
-    monkeypatch.setattr(w, PENDING, lambda action: "apply", raising=False)
+    monkeypatch.setattr(w, PENDING, lambda action: "apply")
     dialogs = []
     monkeypatch.setattr(
         QFileDialog,
