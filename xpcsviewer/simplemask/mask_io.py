@@ -7,6 +7,8 @@ scikit-image.
 Polarity: a pixel value ``> 0`` is valid (kept), ``<= 0`` is masked.
 """
 
+import json
+import math
 import os
 from typing import Literal
 
@@ -173,3 +175,131 @@ def write_mask(path: str, keep: np.ndarray, fmt: Literal["hdf5", "tiff"]) -> Non
             tifffile.imwrite(handle, data, compression="lzw")
     else:
         raise ValueError(f"Unknown mask format {fmt!r}; use 'hdf5' or 'tiff'")
+
+
+class PixelListError(ValueError):
+    """A pixel list is malformed or names a pixel outside the detector."""
+
+
+def _float_to_int(value: float, shown: str) -> int:
+    # Order matters: round(inf) raises OverflowError and round(nan) ValueError.
+    if not math.isfinite(value):
+        raise PixelListError(f"not finite: {shown}")
+    if not value.is_integer():
+        raise PixelListError(f"not an integer: {shown}")
+    return int(value)
+
+
+def _token_to_int(token: str) -> int:
+    try:
+        value = float(token)
+    except (TypeError, ValueError, OverflowError):
+        raise PixelListError(f"not a number: {token!r}") from None
+    return _float_to_int(value, repr(token))
+
+
+def _json_to_int(raw: object) -> int:
+    # bool is an int subclass but not a coordinate; a JSON int stays a Python
+    # int (float(10**400) overflows) and goes straight to the bounds test.
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise PixelListError(f"not a number: {raw!r}")
+    return raw if isinstance(raw, int) else _float_to_int(raw, repr(raw))
+
+
+def _pairs_to_array(
+    values: list[int],
+    shape: tuple[int, int],
+    row_col: bool,
+    one_based: bool,
+) -> np.ndarray:
+    """``[rows, cols]`` (int64, shape (2, N)), deduplicated and sorted.
+
+    Bounds are tested on Python ints, before any array exists, so a huge value
+    reports ``outside`` instead of overflowing int64.
+    """
+    if len(values) % 2:
+        raise PixelListError(f"odd number of values ({len(values)})")
+    n_rows, n_cols = int(shape[0]), int(shape[1])
+    first, second = ("row", "col") if row_col else ("x", "y")
+    offset = 1 if one_based else 0
+    rows: list[int] = []
+    cols: list[int] = []
+    for a, b in zip(values[0::2], values[1::2], strict=True):
+        row, col = (a, b) if row_col else (b, a)
+        row -= offset
+        col -= offset
+        if not (0 <= row < n_rows and 0 <= col < n_cols):
+            raise PixelListError(
+                f"pixel ({first}={a}, {second}={b}) is outside the "
+                f"{n_rows}x{n_cols} detector"
+            )
+        rows.append(row)
+        cols.append(col)
+    if not rows:
+        return np.empty((2, 0), dtype=np.int64)
+    pairs = np.stack([np.array(rows, np.int64), np.array(cols, np.int64)], axis=1)
+    return np.unique(pairs, axis=0).T
+
+
+def parse_pixel_text(
+    text: str,
+    shape: tuple[int, int],
+    *,
+    row_col: bool = False,
+    one_based: bool = False,
+) -> np.ndarray:
+    """Pixels typed as numbers, as ``[rows, cols]`` (int64, shape (2, N)).
+
+    Each of ``[](),`` separates like whitespace. Values are ``x, y`` pairs
+    (zero-based) unless ``row_col`` / ``one_based`` say otherwise. Any value
+    that is not a finite integer, or any pixel outside ``shape`` (rows,
+    columns), raises PixelListError naming it; nothing is rounded or wrapped.
+    """
+    for sep in "[](),":
+        text = text.replace(sep, " ")
+    values = [_token_to_int(token) for token in text.split()]
+    return _pairs_to_array(values, shape, row_col, one_based)
+
+
+def _parse_pixel_json(
+    text: str, shape: tuple[int, int], row_col: bool, one_based: bool
+) -> np.ndarray:
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise PixelListError(f"invalid JSON: {exc}") from exc
+    entries = data.get("Bad pixels") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise PixelListError('JSON must be {"Bad pixels": [{"Pixel": [x, y]}, ...]}')
+    values: list[int] = []
+    for entry in entries:
+        pixel = entry.get("Pixel") if isinstance(entry, dict) else None
+        if not isinstance(pixel, list) or len(pixel) != 2:
+            raise PixelListError(f'"Pixel" must be a list of two numbers: {entry!r}')
+        values.extend(_json_to_int(v) for v in pixel)
+    return _pairs_to_array(values, shape, row_col, one_based)
+
+
+def load_pixel_file(
+    path: str,
+    shape: tuple[int, int],
+    *,
+    row_col: bool = False,
+    one_based: bool = False,
+) -> np.ndarray:
+    """``parse_pixel_text`` on a ``.txt`` / ``.csv`` file, or a ``.json`` file
+    holding ``{"Bad pixels": [{"Pixel": [x, y]}, ...]}``; same validation."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in (".txt", ".csv", ".json"):
+        raise PixelListError(
+            f"Unsupported pixel file extension {ext!r} in {path}; "
+            "use .txt, .csv or .json"
+        )
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PixelListError(f"Cannot read pixel file {path}: {exc}") from exc
+    if ext == ".json":
+        return _parse_pixel_json(text, shape, row_col, one_based)
+    return parse_pixel_text(text, shape, row_col=row_col, one_based=one_based)
