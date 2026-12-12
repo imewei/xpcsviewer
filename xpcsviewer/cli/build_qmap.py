@@ -159,6 +159,7 @@ def run_build_qmap(args: argparse.Namespace) -> int:
                 args.output,
                 input_paths=[*load["input_paths"], *([args.mask] if args.mask else [])],
                 replace=args.overwrite,
+                input_identities=load["input_ids"],  # a renamed input stays one
             )
         except PartitionValidationError as exc:
             return _fail(f"{args.output}: {exc}")
