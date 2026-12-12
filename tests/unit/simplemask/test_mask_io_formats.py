@@ -98,6 +98,54 @@ def test_string_dataset_rejected(tmp_path):
         read_mask(path, SHAPE)
 
 
+def test_string_sibling_does_not_make_the_pick_ambiguous(tmp_path):
+    path = _h5(tmp_path / "m.h5", mask=VALUES, s=np.full(SHAPE, b"a", dtype="S1"))
+    assert list_mask_datasets(path, SHAPE) == ["/mask"]
+    assert read_mask(path, SHAPE)[0].tolist() == KEEP  # same candidates as the chooser
+
+
+def test_only_string_datasets_is_not_reported_as_several_candidates(tmp_path):
+    path = _h5(
+        tmp_path / "m.h5",
+        a=np.full(SHAPE, b"a", dtype="S1"),
+        b=np.full(SHAPE, b"b", dtype="S1"),
+    )
+    assert list_mask_datasets(path, SHAPE) == []
+    with pytest.raises(MaskFileError, match="No mask dataset") as err:
+        read_mask(path, SHAPE)
+    assert "several" not in str(err.value)
+
+
+def test_mismatched_hdf5_shape_is_refused_before_decoding(tmp_path, monkeypatch):
+    path = _h5(tmp_path / "m.h5", big=np.ones((50, 50), np.uint8))
+
+    def no_decode(self, args):
+        raise AssertionError("dataset was decoded before the shape check")
+
+    monkeypatch.setattr(h5py.Dataset, "__getitem__", no_decode)
+    with pytest.raises(MaskFileError, match=r"shape \(50, 50\).*does not match"):
+        read_mask(path, SHAPE, dataset="/big")
+
+
+def test_mismatched_tiff_shape_is_refused_before_decoding(tmp_path, monkeypatch):
+    p = tmp_path / "m.tif"
+    tifffile.imwrite(p, np.ones((50, 50), np.uint8))
+
+    def no_decode(self, *args, **kwargs):
+        raise AssertionError("TIFF was decoded before the shape check")
+
+    monkeypatch.setattr(tifffile.TiffPage, "asarray", no_decode)
+    with pytest.raises(MaskFileError, match=r"shape \(50, 50\).*does not match"):
+        read_mask(str(p), SHAPE)
+
+
+def test_miniswhite_tiff_is_refused_not_inverted(tmp_path):
+    p = tmp_path / "m.tif"
+    tifffile.imwrite(p, VALUES, photometric="miniswhite")
+    with pytest.raises(MaskFileError, match="MINISWHITE"):
+        read_mask(str(p), SHAPE)
+
+
 def test_two_candidates_without_dataset_raises(tmp_path):
     path = _h5(tmp_path / "m.h5", a=VALUES, b=VALUES)
     with pytest.raises(MaskFileError) as err:

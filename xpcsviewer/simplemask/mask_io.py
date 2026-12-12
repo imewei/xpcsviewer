@@ -10,6 +10,8 @@ Polarity: a pixel value ``> 0`` is valid (kept), ``<= 0`` is masked.
 import json
 import math
 import os
+import re
+from decimal import Decimal
 from typing import Literal
 
 import h5py
@@ -37,23 +39,29 @@ def _extension(path: str) -> str:
 
 
 def _candidates(f: h5py.File, shape: tuple[int, int]) -> list[str]:
+    """Datasets of a mask shape and a dtype ``read_mask`` accepts (bool/int/float).
+
+    The one definition behind the chooser and ``pick_dataset``, so they agree.
+    """
     wanted = {shape, shape[::-1], (1, *shape)}
     found: list[str] = []
 
-    def visit(name: str, obj: object) -> None:
-        if (
+    def usable(obj: object) -> bool:
+        return (
             isinstance(obj, h5py.Dataset)
             and obj.shape in wanted
-            and name.count("/") < _MAX_DEPTH
-        ):
+            and obj.dtype.kind in "biuf"
+        )
+
+    def visit(name: str, obj: object) -> None:
+        if usable(obj) and name.count("/") < _MAX_DEPTH:
             found.append("/" + name)
 
     f.visititems(visit)
     # visititems does not follow soft or external links; a mask linked in at a
     # preferred path (as ``mask`` always could be) must still be found.
     for path in _PREFERRED:
-        obj = f.get(path)
-        if path not in found and isinstance(obj, h5py.Dataset) and obj.shape in wanted:
+        if path not in found and usable(f.get(path)):
             found.append(path)
     preferred = [p for p in _PREFERRED if p in found]
     return preferred + sorted(set(found) - set(preferred))
@@ -65,11 +73,12 @@ def list_mask_datasets(path: str, shape: tuple[int, int]) -> list[str]:
     Candidates have shape (H, W), (W, H) or (1, H, W) and lie at most
     ``_MAX_DEPTH`` levels deep. Datasets of a dtype ``read_mask`` refuses (bytes,
     strings, complex, objects) are left out, so a chooser never offers one.
+    ``pick_dataset`` and ``read_mask(dataset=None)`` use the same list.
     """
     shape = (int(shape[0]), int(shape[1]))
     try:
         with h5py.File(path, "r") as f:
-            return [p for p in _candidates(f, shape) if f[p].dtype.kind in "biuf"]
+            return _candidates(f, shape)
     except OSError as exc:
         raise MaskFileError(f"Cannot read HDF5 file {path}: {exc}") from exc
 
@@ -85,7 +94,8 @@ def pick_dataset(f: h5py.File, shape: tuple[int, int], dataset: str | None) -> s
     candidates = _candidates(f, shape)
     if not candidates:
         raise MaskFileError(
-            f"No dataset of shape {shape} (or its transpose) in {f.filename}"
+            f"No mask dataset of shape {shape} (or its transpose) with a numeric or "
+            f"boolean dtype in {f.filename}"
         )
     if len(candidates) > 1:
         raise MaskFileError(
@@ -104,10 +114,12 @@ def read_hdf5_mask(
     obj = f.get(dataset)
     if not isinstance(obj, h5py.Dataset):
         raise MaskFileError(f"No dataset {dataset!r} in {f.filename}")
-    return _to_keep(np.asarray(obj[()]), shape, f"{f.filename}:{dataset}")
+    source = f"{f.filename}:{dataset}"
+    _check_shape(obj.shape, shape, source)  # before decoding the whole dataset
+    return _to_keep(np.asarray(obj[()]), shape, source)
 
 
-def _read_tiff(path: str) -> np.ndarray:
+def _read_tiff(path: str, shape: tuple[int, int]) -> np.ndarray:
     try:
         with tifffile.TiffFile(path) as tif:
             if len(tif.pages) != 1:
@@ -115,7 +127,15 @@ def _read_tiff(path: str) -> np.ndarray:
                     f"{path} has {len(tif.pages)} pages; a mask must be a "
                     "single-page TIFF"
                 )
-            return tif.pages[0].asarray()
+            page = tif.pages[0]
+            if page.photometric == tifffile.PHOTOMETRIC.MINISWHITE:
+                # 0 is white in this encoding, so ``> 0`` would invert the mask
+                raise MaskFileError(
+                    f"{path} is a MINISWHITE TIFF (0 = white); re-save it as "
+                    "MINISBLACK so that 1 means valid"
+                )
+            _check_shape(page.shape, shape, path)  # before decoding the page
+            return page.asarray()
     except (OSError, RuntimeError, tifffile.TiffFileError) as exc:
         raise MaskFileError(f"Cannot read TIFF file {path}: {exc}") from exc
 
@@ -133,7 +153,7 @@ def read_mask(
     """
     shape = (int(shape[0]), int(shape[1]))
     if _extension(path) in TIFF_EXTENSIONS:
-        return _to_keep(_read_tiff(path), shape, path)
+        return _to_keep(_read_tiff(path, shape), shape, path)
     try:
         with h5py.File(path, "r") as f:
             return read_hdf5_mask(f, shape, dataset)
@@ -141,16 +161,27 @@ def read_mask(
         raise MaskFileError(f"Cannot read HDF5 file {path}: {exc}") from exc
 
 
+def _check_shape(found: tuple[int, ...], shape: tuple[int, int], source: str) -> bool:
+    """True when ``found`` (a leading 1 dropped) is the transpose of ``shape``.
+
+    Raises MaskFileError when it is neither ``shape`` nor its transpose.
+    """
+    if len(found) == 3 and found[0] == 1:
+        found = found[1:]
+    transposed = found != shape and found == shape[::-1]
+    if found != shape and not transposed:
+        raise MaskFileError(
+            f"Mask shape {found} in {source} does not match detector shape {shape}"
+        )
+    return transposed
+
+
 def _to_keep(
     data: np.ndarray, shape: tuple[int, int], source: str
 ) -> tuple[np.ndarray, bool]:
-    if data.ndim == 3 and data.shape[0] == 1:
+    transposed = _check_shape(data.shape, shape, source)
+    if data.ndim == 3:
         data = data[0]
-    transposed = data.shape != shape and data.shape == shape[::-1]
-    if data.shape != shape and not transposed:
-        raise MaskFileError(
-            f"Mask shape {data.shape} in {source} does not match detector shape {shape}"
-        )
     # bool/int/uint/float only: bytes, strings and objects cannot be compared
     # with 0, and complex values have no ordering.
     if data.dtype.kind not in "biuf":
@@ -164,8 +195,9 @@ def _to_keep(
 def write_mask(path: str, keep: np.ndarray, fmt: Literal["hdf5", "tiff"]) -> None:
     """Write ``keep`` (True = valid) as an HDF5 ``/mask`` or an LZW TIFF, 1 = valid.
 
-    Writes only to ``path``, which is the temporary file ``publish_file`` hands
-    over; the caller has claimed the destination.
+    Writes only to ``path``: normally the temporary file ``publish_file`` hands
+    over, or the destination itself on the in-place fallback (an unwritable
+    folder). The caller has claimed the destination either way.
     """
     data = np.asarray(keep).astype(np.uint8)
     if fmt == "hdf5":
@@ -197,12 +229,25 @@ def _float_to_int(value: float, shown: str) -> int:
     return int(value)
 
 
+# ASCII only: float() also takes "1_0" and non-ASCII digits, which are not typed
+# coordinates.
+_NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
+
+
 def _token_to_int(token: str) -> int:
     try:
         value = float(token)
     except (TypeError, ValueError, OverflowError):
         raise PixelListError(f"not a number: {token!r}") from None
-    return _float_to_int(value, repr(token))
+    if not math.isfinite(value):  # first, so "1e999" says "not finite"
+        raise PixelListError(f"not finite: {token!r}")
+    if not _NUMBER.fullmatch(token):
+        raise PixelListError(f"not a number: {token!r}")
+    # Exact on the typed digits: float("2.9999999999999999") is 3.0.
+    exact = Decimal(token)
+    if exact != exact.to_integral_value():
+        raise PixelListError(f"not an integer: {token!r}")
+    return int(exact)  # the float is finite, so the exponent is below ~308
 
 
 def _json_to_int(raw: object) -> int:
@@ -218,11 +263,13 @@ def _pairs_to_array(
     shape: tuple[int, int],
     row_col: bool,
     one_based: bool,
+    typed: list[str] | None = None,
 ) -> np.ndarray:
     """``[rows, cols]`` (int64, shape (2, N)), deduplicated and sorted.
 
     Bounds are tested on Python ints, before any array exists, so a huge value
-    reports ``outside`` instead of overflowing int64.
+    reports ``outside`` instead of overflowing int64. ``typed`` holds the tokens
+    as the user wrote them, for the ``outside`` message.
     """
     if len(values) % 2:
         raise PixelListError(f"odd number of values ({len(values)})")
@@ -231,13 +278,16 @@ def _pairs_to_array(
     offset = 1 if one_based else 0
     rows: list[int] = []
     cols: list[int] = []
-    for a, b in zip(values[0::2], values[1::2], strict=True):
+    typed = typed if typed is not None else [str(v) for v in values]
+    for a, b, ta, tb in zip(
+        values[0::2], values[1::2], typed[0::2], typed[1::2], strict=True
+    ):
         row, col = (a, b) if row_col else (b, a)
         row -= offset
         col -= offset
         if not (0 <= row < n_rows and 0 <= col < n_cols):
             raise PixelListError(
-                f"pixel ({first}={a}, {second}={b}) is outside the "
+                f"pixel ({first}={ta}, {second}={tb}) is outside the "
                 f"{n_rows}x{n_cols} detector"
             )
         rows.append(row)
@@ -264,8 +314,9 @@ def parse_pixel_text(
     """
     for sep in "[](),":
         text = text.replace(sep, " ")
-    values = [_token_to_int(token) for token in text.split()]
-    return _pairs_to_array(values, shape, row_col, one_based)
+    tokens = text.split()
+    values = [_token_to_int(token) for token in tokens]
+    return _pairs_to_array(values, shape, row_col, one_based, tokens)
 
 
 def _parse_pixel_json(
@@ -273,18 +324,20 @@ def _parse_pixel_json(
 ) -> np.ndarray:
     try:
         data = json.loads(text)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:  # RecursionError: 100k nested "["
         raise PixelListError(f"invalid JSON: {exc}") from exc
     entries = data.get("Bad pixels") if isinstance(data, dict) else None
     if not isinstance(entries, list):
         raise PixelListError('JSON must be {"Bad pixels": [{"Pixel": [x, y]}, ...]}')
     values: list[int] = []
+    typed: list[str] = []
     for entry in entries:
         pixel = entry.get("Pixel") if isinstance(entry, dict) else None
         if not isinstance(pixel, list) or len(pixel) != 2:
             raise PixelListError(f'"Pixel" must be a list of two numbers: {entry!r}')
         values.extend(_json_to_int(v) for v in pixel)
-    return _pairs_to_array(values, shape, row_col, one_based)
+        typed.extend(repr(v) for v in pixel)
+    return _pairs_to_array(values, shape, row_col, one_based, typed)
 
 
 def load_pixel_file(
@@ -303,7 +356,7 @@ def load_pixel_file(
             "use .txt, .csv or .json"
         )
     try:
-        with open(path, encoding="utf-8") as handle:
+        with open(path, encoding="utf-8-sig") as handle:
             text = handle.read()
     except (OSError, UnicodeDecodeError) as exc:
         raise PixelListError(f"Cannot read pixel file {path}: {exc}") from exc

@@ -200,3 +200,34 @@ def test_result_is_the_masklist_layout():
     worker = MaskList(SHAPE)
     worker.evaluate(zero_loc=zero_loc)
     assert not worker.get_mask()[1, 3] and worker.get_mask().sum() == 19
+
+
+@pytest.mark.parametrize("token", ["2.9999999999999999", "1_0", "\u0661", "1e-1"])
+def test_non_integral_or_non_ascii_tokens_are_refused_not_rounded(token):
+    # float("2.9999999999999999") == 3.0 and float("1_0") == 10.0: the check must
+    # look at the typed token, not at the float it converts to.
+    with pytest.raises(PixelListError, match="not an? (integer|number)"):
+        parse_pixel_text(f"{token} 1", SHAPE)
+
+
+def test_exact_integer_decimal_forms_still_accepted():
+    assert parse_pixel_text("3.0 1", SHAPE).tolist() == [[1], [3]]
+    assert parse_pixel_text("0 1e2", (200, 5)).tolist() == [[100], [0]]
+
+
+def test_outside_message_names_the_typed_token():
+    with pytest.raises(PixelListError, match=r"\(x=9\.0, y=1e0\) is outside"):
+        parse_pixel_text("9.0 1e0", SHAPE)
+
+
+def test_deep_json_is_a_pixel_list_error(tmp_path):
+    p = tmp_path / "p.json"
+    p.write_text("[" * 100000)
+    with pytest.raises(PixelListError, match="invalid JSON"):
+        load_pixel_file(str(p), SHAPE)
+
+
+def test_utf8_bom_file_is_read(tmp_path):
+    p = tmp_path / "p.csv"
+    p.write_bytes(b"\xef\xbb\xbf3,1\n0,2\n")
+    assert load_pixel_file(str(p), SHAPE).tolist() == [[1, 2], [3, 0]]
