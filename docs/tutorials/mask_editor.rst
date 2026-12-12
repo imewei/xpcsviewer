@@ -162,8 +162,10 @@ on the image.
 at or above it. While either bound is enabled, non-finite pixels (NaN and
 infinity) are excluded too, because they fail every comparison; the status bar
 reports how many of them the Apply newly excluded. The bounds start at the
-finite image minimum (rounded down to the spin box precision) and one step above
-the maximum, so enabling a bound at its start value excludes nothing.
+finite image minimum (rounded down to the spin box precision) and the first value
+above the maximum that survives the spin box rounding and, for a float32 image,
+the narrowing to float32, so enabling a bound at its start value excludes
+nothing.
 
 **Pixel list.** Pixels are typed or loaded as pairs of integers. By default a
 pair is ``x y``, that is ``column row``, counted from zero. *row, col order*

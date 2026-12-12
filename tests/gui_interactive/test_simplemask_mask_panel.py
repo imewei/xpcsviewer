@@ -1141,3 +1141,60 @@ def test_pixel_tab_index_is_looked_up_by_name():
     from xpcsviewer.simplemask.ui.simplemask_ui import MASK_TABS
 
     assert simplemask_window._TAB_PIXELS == MASK_TABS.index("Pixel list")
+
+
+def test_chooser_does_not_apply_a_mask_to_replacement_data_of_the_same_shape(
+    mask_window, tmp_path, monkeypatch
+):
+    from xpcsviewer.simplemask.area_mask import MaskAssemble
+
+    w = mask_window
+    _open_file(monkeypatch, _two_datasets(tmp_path / "two.h5"))
+    replacement = {}
+
+    def choose_after_new_data(paths):
+        # the editor keeps the outer kernel and installs a new mask_kernel
+        kernel = w.kernel
+        kernel.mask_kernel = replacement["mk"] = MaskAssemble(
+            kernel.shape, kernel.detector_image
+        )
+        return "/b"
+
+    monkeypatch.setattr(w, "_choose_dataset", choose_after_new_data)
+    w.mask_tabs.setCurrentIndex(TAB_FILES)
+    w.btn_import_mask.click()
+    assert w.kernel.mask_kernel is replacement["mk"]
+    assert replacement["mk"].revision == 0 and w.kernel.mask.all()
+    assert "abandoned" in w.status_bar.currentMessage()
+    assert "two.h5" in w.status_bar.currentMessage()
+
+
+def _float32_pair():
+    image = np.full((4, 4), 99.0, np.float32)
+    image[0, 0] = 100.0
+    return image
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        _float32_pair(),
+        np.linspace(1.0, 16777216.0, 16, dtype=np.float32).reshape(4, 4),
+        np.arange(1, 17, dtype=np.int32).reshape(4, 4),
+        (np.arange(1, 17) * 2.0**56).reshape(4, 4),  # beyond 2**53
+        np.full((4, 4), 1.7e308),
+        np.full((4, 4), 5.0, np.float32),
+    ],
+    ids=["f32-100", "f32-2**24", "int32", "f64-2**56", "f64-1.7e308", "f32-constant"],
+)
+def test_bounds_enabled_at_their_start_values_exclude_nothing_for_any_dtype(
+    qtbot, image
+):
+    w = SimpleMaskWindow()
+    qtbot.addWidget(w)
+    w.load_from_viewer(image, dict(GEOMETRY))
+    w.mask_tabs.setCurrentIndex(TAB_THRESHOLD)
+    w.chk_threshold_low.setChecked(True)
+    w.chk_threshold_high.setChecked(True)
+    w.btn_preview_threshold.click()
+    assert "0 more pixel(s) excluded" in w.status_bar.currentMessage()

@@ -517,6 +517,7 @@ class SimpleMaskWindow(QMainWindow):
                 fmt=fmt,
                 replace=identity is not None,
                 confirmed_identity=identity,
+                input_identities=self._raw_input_ids,
             )
         except (OSError, ExportCollisionError) as exc:
             self._report_failed_save("mask", path, exc)
@@ -773,6 +774,8 @@ class SimpleMaskWindow(QMainWindow):
                     name, self._import_failure_reason(path, None)
                 )
             auto_picked = len(candidates) == 1
+            # new data replaces kernel.mask_kernel, not the outer kernel
+            mask_kernel = kernel.mask_kernel
             dataset = candidates[0] if auto_picked else self._choose_dataset(candidates)
             if dataset is None:
                 self.status_bar.showMessage(f"Import of {name} cancelled")
@@ -781,7 +784,7 @@ class SimpleMaskWindow(QMainWindow):
             if (
                 self._raw_file_worker is not None
                 or self.kernel is not kernel
-                or kernel.mask_kernel is None
+                or kernel.mask_kernel is not mask_kernel
             ):
                 self.status_bar.showMessage(
                     f"Import of {name} abandoned: the data changed while you chose"
@@ -1051,31 +1054,48 @@ class SimpleMaskWindow(QMainWindow):
         low, high = (
             (float(finite.min()), float(finite.max())) if finite.size else (0.0, 0.0)
         )
+        cast = image.dtype.type if image.dtype.kind == "f" else np.float64
+        # room above and below the extremes, also where low - 1.0 == low (>= 2**53)
+        margin = max(1.0, 4.0 * float(np.spacing(cast(max(abs(low), abs(high))))))
+        fmax = float(np.finfo(np.float64).max)
         for check, spin, value, up in (
             (self.chk_threshold_low, self.spin_threshold_low, low, False),
             (self.chk_threshold_high, self.spin_threshold_high, high, True),
         ):
             check.setChecked(False)
             spin.setRange(
-                min(-THRESHOLD_LIMIT, low - 1.0), max(THRESHOLD_LIMIT, high + 1.0)
+                max(-fmax, min(-THRESHOLD_LIMIT, low - margin)),
+                min(fmax, max(THRESHOLD_LIMIT, high + margin)),
             )
-            self._set_spin_beyond(spin, value, up)
+            self._set_spin_beyond(spin, value, up, image.dtype)
 
     @staticmethod
-    def _set_spin_beyond(spin: QtWidgets.QDoubleSpinBox, x: float, up: bool) -> None:
+    def _set_spin_beyond(
+        spin: QtWidgets.QDoubleSpinBox, x: float, up: bool, dtype: np.dtype
+    ) -> None:
         """Set ``spin`` to a value at or below ``x`` (``up`` False: the ``>= low``
         rule keeps ``x``), or strictly above it (``up`` True: ``< high`` keeps ``x``).
 
-        The spinbox rounds to its decimals, which could land on the wrong side.
+        The comparison narrows the spin value to the image dtype (float32 images),
+        and the spinbox rounds to its decimals, so the test is made on the narrowed
+        value and the value moves on until it holds.
         """
+        cast = dtype.type if dtype.kind == "f" else np.float64
         step = 10.0 ** -spin.decimals()
+
+        def holds(value: float) -> bool:
+            return bool(cast(value) > cast(x) if up else cast(value) <= cast(x))
+
         spin.setValue(x)
         value = spin.value()
-        if up and value <= x:
-            value = max(value + step, float(np.nextafter(x, np.inf)))
-        elif not up and value > x:
-            value = min(value - step, float(np.nextafter(x, -np.inf)))
-        spin.setValue(value)
+        for _ in range(8):
+            if holds(value):
+                return
+            move = max(step, float(np.spacing(np.abs(cast(x)))))
+            spin.setValue(value + move if up else value - move)
+            if spin.value() == value:  # no finer step exists at this magnitude
+                spin.setValue(float(np.nextafter(value, np.inf if up else -np.inf)))
+            value = spin.value()
 
     def _on_preview_threshold(self) -> None:
         if not self._ready_for_edit():
