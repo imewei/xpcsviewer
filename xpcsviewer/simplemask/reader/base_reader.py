@@ -129,13 +129,12 @@ class FileReader(abc.ABC):
 
     @property
     def input_ids(self) -> tuple[tuple[int, int], ...]:
-        """Device and inode of the data file and the metadata files read.
+        """Device and inode of every file read: data, backing files and metadata.
 
         Taken with :attr:`input_paths`, so a file renamed later is still the
-        input. Files reached only through links, virtual datasets or external
-        storage are protected by path alone.
+        input. A file the reader cannot name (an unresolved link) has none.
         """
-        return file_ids([self.fname, *self._sidecar_files()])
+        return file_ids([self.fname, *self._data_inputs, *self._sidecar_files()])
 
     def prepare_data(
         self, *args: Any, metadata_fname: str | None = None, **kwargs: Any
