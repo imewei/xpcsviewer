@@ -58,6 +58,23 @@ class OutlierReport:
     examined: int
     degenerate: int
 
+    def __post_init__(self) -> None:
+        if self.curve.ndim != 2 or self.curve.shape[0] != len(CURVE_ROWS):
+            msg = (
+                f"curve must have shape ({len(CURVE_ROWS)}, k), got {self.curve.shape}"
+            )
+            raise ValueError(msg)
+        if self.zero_loc.ndim != 2 or self.zero_loc.shape[0] != 2:
+            msg = f"zero_loc must have shape (2, M), got {self.zero_loc.shape}"
+            raise ValueError(msg)
+        if not 0 <= self.degenerate <= self.examined:
+            msg = f"degenerate ({self.degenerate}) exceeds examined ({self.examined})"
+            raise ValueError(msg)
+        # The kernel stages zero_loc as the mask_outlier layer: it must stay what
+        # was reported.
+        self.curve.flags.writeable = False
+        self.zero_loc.flags.writeable = False
+
     @property
     def flagged(self) -> int:
         """Number of flagged pixels."""

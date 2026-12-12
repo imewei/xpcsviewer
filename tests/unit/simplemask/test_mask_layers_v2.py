@@ -414,3 +414,15 @@ def test_valid_group_labels_with_gaps_in_position_are_accepted():
     ma = MaskAssemble((2, 3), np.ones((2, 3)))
     _draw(ma, [(0, 2)], np.array([[2, 0, 1], [0, 2, 0]], np.int32))
     assert ma.current_group_labels().tolist() == [[2, 0, 1], [0, 2, 0]]
+
+
+@pytest.mark.parametrize("target", ["mask_threshold", "mask_blemish", None])
+def test_group_labels_are_refused_for_a_target_other_than_draw(kernel4, target):
+    kernel4.preview_layer("mask_threshold", **LOW4)
+    before = kernel4.mask.copy()
+    with pytest.raises(ValueError, match="mask_draw"):
+        kernel4.mask_apply(target, group_labels=K1)
+    with pytest.raises(ValueError, match="mask_draw"):
+        kernel4.apply_layer("mask_threshold", group_labels=K1)
+    np.testing.assert_array_equal(kernel4.mask, before)
+    assert kernel4.group_labels() is None

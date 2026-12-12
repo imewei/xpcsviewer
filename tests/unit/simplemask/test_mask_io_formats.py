@@ -281,7 +281,7 @@ def test_file_changed_after_confirmation_is_not_replaced(kernel4, tmp_path):
 def test_confirmed_identity_needs_replace(kernel4, tmp_path):
     dst = tmp_path / "m.h5"
     dst.write_bytes(b"old")
-    with pytest.raises(FileExistsError, match="changed after"):
+    with pytest.raises(ValueError, match="replace=True"):
         kernel4.save_mask(
             str(dst), replace=False, confirmed_identity=file_identity(dst)
         )
@@ -620,3 +620,21 @@ def test_null_dataspace_dataset_is_a_mask_file_error(tmp_path):
         f.create_dataset("e", data=h5py.Empty("f"))
     with pytest.raises(MaskFileError, match="/e.*no data"):
         read_mask(str(tmp_path / "m.h5"), SHAPE, dataset="/e")
+
+
+def test_read_mask_result_is_named(tmp_path):
+    from xpcsviewer.simplemask.mask_io import MaskRead, write_mask
+
+    write_mask(str(tmp_path / "m.tif"), np.ones((4, 4), bool), "tiff")
+    result = read_mask(str(tmp_path / "m.tif"), (4, 4))
+    assert isinstance(result, MaskRead)
+    assert result.keep.all() and result.transposed is False
+
+
+def test_a_refused_load_does_not_keep_the_previous_transposed_flag(kernel4, tmp_path):
+    from xpcsviewer.simplemask.mask_io import write_mask
+
+    kernel4.last_load_transposed = True  # as left by an earlier transposed load
+    write_mask(str(tmp_path / "bad.tif"), np.ones((3, 5), bool), "tiff")
+    assert kernel4.load_mask(str(tmp_path / "bad.tif"), None) is False
+    assert kernel4.last_load_transposed is False

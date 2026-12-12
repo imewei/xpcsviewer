@@ -18,7 +18,7 @@ import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import h5py
 import numpy as np
@@ -32,6 +32,13 @@ _MAX_DEPTH = 5
 
 class MaskFileError(ValueError):
     """A mask file could not be read as a mask for the detector."""
+
+
+class MaskRead(NamedTuple):
+    """A mask read from a file."""
+
+    keep: np.ndarray  # bool, True where the pixel is valid
+    transposed: bool  # the file held the transpose of the detector shape
 
 
 @contextmanager
@@ -125,7 +132,7 @@ def pick_dataset(f: h5py.File, shape: tuple[int, int], dataset: str | None) -> s
 
 def read_hdf5_mask(
     f: h5py.File, shape: tuple[int, int], dataset: str | None = None
-) -> tuple[np.ndarray, bool]:
+) -> MaskRead:
     """``read_mask`` on an open HDF5 file, so a caller can read and inspect one handle."""
     shape = (int(shape[0]), int(shape[1]))
     with _hdf5_errors(f.filename):
@@ -173,10 +180,10 @@ def _read_tiff(path: str, shape: tuple[int, int]) -> np.ndarray:
 
 def read_mask(
     path: str, shape: tuple[int, int], dataset: str | None = None
-) -> tuple[np.ndarray, bool]:
-    """Read a mask file as ``(keep_mask_bool, transposed)``.
+) -> MaskRead:
+    """Read a mask file as ``MaskRead(keep, transposed)``.
 
-    ``keep_mask_bool`` is True where the pixel is valid. ``transposed`` reports
+    ``keep`` (bool) is True where the pixel is valid. ``transposed`` reports
     that the file held the exact transpose of ``shape`` and was swapped back; an
     (H, W) array is never swapped, so a square detector is taken as written.
     ``dataset`` selects the HDF5 dataset; None takes the only candidate and
@@ -204,9 +211,7 @@ def _check_shape(found: tuple[int, ...], shape: tuple[int, int], source: str) ->
     return transposed
 
 
-def _to_keep(
-    data: np.ndarray, shape: tuple[int, int], source: str
-) -> tuple[np.ndarray, bool]:
+def _to_keep(data: np.ndarray, shape: tuple[int, int], source: str) -> MaskRead:
     transposed = _check_shape(data.shape, shape, source)
     if data.ndim == 3:
         data = data[0]
@@ -217,7 +222,7 @@ def _to_keep(
     if data.dtype.kind == "f" and not np.isfinite(data).all():
         raise MaskFileError(f"Mask in {source} has non-finite values")
     keep = data > 0
-    return (keep.T if transposed else keep), transposed
+    return MaskRead(keep.T if transposed else keep, transposed)
 
 
 def write_mask(path: str, keep: np.ndarray, fmt: Literal["hdf5", "tiff"]) -> None:

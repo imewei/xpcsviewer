@@ -415,24 +415,37 @@ class SimpleMaskKernel:
         self.mask_kernel.redo_undo(action=action)
         self.mask_apply()
 
-    def mask_apply(self, target: str | None = None, **apply_kwargs: Any) -> np.ndarray:
+    def mask_apply(
+        self,
+        target: str | None = None,
+        *,
+        blemish_source: str | None = None,
+        group_labels: np.ndarray | None = None,
+    ) -> np.ndarray:
         """Apply a mask type and update current mask.
 
         Args:
             target: Mask type to apply, or None to get current mask
-            **apply_kwargs: ``blemish_source`` / ``group_labels``, passed to
-                ``MaskAssemble.apply``
+            blemish_source: ``"<file>:<dataset>"`` of a ``mask_blemish`` apply
+            group_labels: Labels stored with a ``mask_draw`` apply
 
         Returns:
             Current combined mask array
 
         Raises:
+            ValueError: ``group_labels`` is given for a target other than
+                ``mask_draw``, or the labels or a blemish source are invalid.
             EmptyMaskError: the apply would exclude every pixel; nothing changed.
         """
+        if group_labels is not None and target != "mask_draw":
+            msg = f"group_labels apply only to mask_draw, not {target!r}"
+            raise ValueError(msg)
         if self.mask_kernel is None or self.mask is None:
             return self.mask if self.mask is not None else np.zeros((0, 0), dtype=bool)
 
-        self.mask_kernel.apply(target, **apply_kwargs)
+        self.mask_kernel.apply(
+            target, blemish_source=blemish_source, group_labels=group_labels
+        )
         # Any change of applied state (labels, blemish too) moves the revision.
         if (
             self.new_partition is not None
@@ -446,8 +459,10 @@ class SimpleMaskKernel:
     def preview_layer(self, target: str, **params: Any) -> np.ndarray:
         """Evaluate ``target`` and return the combined mask applying it would give.
 
-        History, mask and partition are untouched. A file worker's read failure
-        is not reported here: use ``load_mask`` / ``load_blemish`` for files.
+        ``params`` are the worker's own parameters (``MaskBase.evaluate`` of the
+        ``target`` worker). History, mask and partition are untouched. A file
+        worker's read failure is not reported here: use ``load_mask`` /
+        ``load_blemish`` for files.
         """
         if self.mask_kernel is None:
             msg = "no data loaded"
@@ -455,13 +470,22 @@ class SimpleMaskKernel:
         self.mask_kernel.evaluate(target, **params)
         return self.mask_kernel.combined_with(target)
 
-    def apply_layer(self, target: str, **apply_kwargs: Any) -> np.ndarray:
+    def apply_layer(
+        self,
+        target: str,
+        *,
+        blemish_source: str | None = None,
+        group_labels: np.ndarray | None = None,
+    ) -> np.ndarray:
         """Apply the last evaluated ``target`` worker; return a copy of the mask.
 
         Raises:
+            ValueError: as ``mask_apply`` (``group_labels`` only for ``mask_draw``).
             EmptyMaskError: the apply would exclude every pixel; nothing changed.
         """
-        return self.mask_apply(target, **apply_kwargs).copy()
+        return self.mask_apply(
+            target, blemish_source=blemish_source, group_labels=group_labels
+        ).copy()
 
     def find_outliers(
         self,
@@ -607,9 +631,11 @@ class SimpleMaskKernel:
             save_name: Output file path
             input_paths: Files that must never be overwritten (see `_claim_output`)
             fmt: ``"hdf5"`` (``/mask``, uint8) or ``"tiff"`` (uint8, 1 = valid)
-            replace: Replace an existing file (default: every caller overwrites)
+            replace: Replace an existing file (default True; the editor passes False
+                when it publishes a new name)
             confirmed_identity: Identity of the file the user confirmed replacing;
-                a file that was deleted, changed or re-linked since is not written
+                a file that was deleted, changed or re-linked since is not written.
+                Needs ``replace=True``.
             input_identities: Device and inode of further inputs the caller read
                 (the raw loader's files), protected whatever they were renamed to
 
@@ -619,6 +645,7 @@ class SimpleMaskKernel:
         write, an existing file is written in place instead.
 
         Raises:
+            ValueError: ``confirmed_identity`` is given with ``replace=False``.
             ExportCollisionError: ``save_name`` is one of the input files.
             FileExistsError: the file exists and ``replace`` is False, or it
                 changed after ``confirmed_identity`` was taken, or ``replace`` is
@@ -627,6 +654,9 @@ class SimpleMaskKernel:
             OSError: the file cannot be written, or is read-only
                 (``PermissionError``).
         """
+        if confirmed_identity is not None and not replace:
+            msg = "confirmed_identity confirms a replacement: pass replace=True"
+            raise ValueError(msg)
         if self.mask is None:
             logger.warning("No mask to save")
             return
@@ -729,7 +759,11 @@ class SimpleMaskKernel:
         return self._load_layer("mask_blemish", fname, key, blemish_source=source)
 
     def _load_layer(
-        self, target: str, fname: str, key: str | None, **apply_kwargs: Any
+        self,
+        target: str,
+        fname: str,
+        key: str | None,
+        blemish_source: str | None = None,
     ) -> bool:
         self.last_load_transposed = False
         self.last_load_error = None
@@ -763,7 +797,7 @@ class SimpleMaskKernel:
             self.last_load_error = worker.last_error
             return False
         try:
-            self.mask_apply(target, **apply_kwargs)
+            self.mask_apply(target, blemish_source=blemish_source)
         except EmptyMaskError:
             self.last_load_error = "it would exclude every pixel"
             return False

@@ -4,7 +4,11 @@ import numpy as np
 import pytest
 
 from xpcsviewer.simplemask.area_mask import MaskList
-from xpcsviewer.simplemask.outlier_removal import box_outliers, ring_outliers
+from xpcsviewer.simplemask.outlier_removal import (
+    OutlierReport,
+    box_outliers,
+    ring_outliers,
+)
 
 
 def _bg(shape):  # 10, 11, 12 repeating: median 11, MAD 1
@@ -297,3 +301,25 @@ def test_float32_and_float64_images_give_the_same_flags():
         narrow = ring_outliers(ONE, labels, image.astype(np.float32), method, 3.0)
         assert wide.zero_loc.tolist() == narrow.zero_loc.tolist() == [[4], [7]]
         assert wide.degenerate == narrow.degenerate == 0
+
+
+def test_report_arrays_are_read_only():
+    rep = ring_outliers(ONE, np.ones((9, 9), int), _bg((9, 9)), "mad", 3.0)
+    for arr in (rep.curve, rep.zero_loc):
+        assert not arr.flags.writeable
+    rep = box_outliers(_ck((4, 4)), np.ones((4, 4), bool), 2, "mad", 3.0)
+    for arr in (rep.curve, rep.zero_loc):
+        assert not arr.flags.writeable
+
+
+@pytest.mark.parametrize(
+    ("curve", "zero_loc", "examined", "degenerate"),
+    [
+        (np.empty((4, 0)), np.empty((2, 0), int), 0, 0),
+        (np.empty((5, 0)), np.empty((3, 0), int), 0, 0),
+        (np.empty((5, 0)), np.empty((2, 0), int), 1, 2),
+    ],
+)
+def test_report_validates_its_shapes(curve, zero_loc, examined, degenerate):
+    with pytest.raises(ValueError):
+        OutlierReport(curve, zero_loc, examined, degenerate)
