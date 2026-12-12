@@ -539,7 +539,8 @@ class TestSaveMask:
         existing.write_bytes(b"x")
         question = _no_modal_dialogs.question
         question.return_value = QMessageBox.StandardButton.Yes
-        save_to(window, existing)  # the native question is suppressed: this is the only one
+        # the native question is suppressed: this is the only one
+        save_to(window, existing)
         assert question.call_count == 1 and "out.h5" in question.call_args.args[2]
         assert root_keys(existing) == ["mask"]
 
