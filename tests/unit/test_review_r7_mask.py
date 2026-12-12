@@ -21,7 +21,7 @@ from unittest.mock import patch
 import h5py
 import numpy as np
 import pytest
-from qtpy.QtWidgets import QFileDialog, QMessageBox
+from qtpy.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
 import xpcsviewer.xpcs_viewer  # noqa: F401  (registers the module for _make_env)
 from tests.unit.test_review_r6_simplemask import draw_rect, open_raw, write_raw
@@ -310,10 +310,14 @@ def test_r7_02_mask_file_may_be_overwritten_but_never_the_source(env, tmp_path):
     _save_mask_to(editor, saved)  # a mask file the user loaded: overwrite is allowed
     assert not editor.has_unsaved_changes()
     _leave_the_viewer(env, "A.h5")
-    with patch.object(
-        QFileDialog, "getOpenFileName", return_value=(str(env.a_path), "All (*)")
+    with (
+        patch.object(
+            QFileDialog, "getOpenFileName", return_value=(str(env.a_path), "All (*)")
+        ),
+        # A.h5 holds several 2-D datasets, so the chooser opens; the user declines
+        patch.object(QInputDialog, "getItem", return_value=("", False)),
     ):
-        editor.action_load_mask.trigger()  # loading A as a "mask" fails: no such key
+        editor.action_load_mask.trigger()
     _save_mask_to(editor, env.a_path)
     with h5py.File(env.a_path) as f:
         assert "entry" in f
