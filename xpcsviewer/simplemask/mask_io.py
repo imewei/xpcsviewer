@@ -49,6 +49,12 @@ def _candidates(f: h5py.File, shape: tuple[int, int]) -> list[str]:
             found.append("/" + name)
 
     f.visititems(visit)
+    # visititems does not follow soft or external links; a mask linked in at a
+    # preferred path (as ``mask`` always could be) must still be found.
+    for path in _PREFERRED:
+        obj = f.get(path)
+        if path not in found and isinstance(obj, h5py.Dataset) and obj.shape in wanted:
+            found.append(path)
     preferred = [p for p in _PREFERRED if p in found]
     return preferred + sorted(set(found) - set(preferred))
 
@@ -57,12 +63,13 @@ def list_mask_datasets(path: str, shape: tuple[int, int]) -> list[str]:
     """HDF5 datasets that can hold a mask of ``shape``, preferred paths first.
 
     Candidates have shape (H, W), (W, H) or (1, H, W) and lie at most
-    ``_MAX_DEPTH`` levels deep.
+    ``_MAX_DEPTH`` levels deep. Datasets of a dtype ``read_mask`` refuses (bytes,
+    strings, complex, objects) are left out, so a chooser never offers one.
     """
     shape = (int(shape[0]), int(shape[1]))
     try:
         with h5py.File(path, "r") as f:
-            return _candidates(f, shape)
+            return [p for p in _candidates(f, shape) if f[p].dtype.kind in "biuf"]
     except OSError as exc:
         raise MaskFileError(f"Cannot read HDF5 file {path}: {exc}") from exc
 

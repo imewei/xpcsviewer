@@ -227,6 +227,11 @@ class SimpleMaskKernel:
             self.mask_kernel.revision if self.mask_kernel is not None else None
         )
 
+    @property
+    def geometry_pending(self) -> bool:
+        """True while geometry edits are not applied to the Q-map."""
+        return self._geometry_pending
+
     def set_geometry_pending(self, pending: bool) -> None:
         """Prevent partition computation while geometry edits are unapplied."""
         self._geometry_pending = pending
@@ -569,12 +574,13 @@ class SimpleMaskKernel:
                 raise OSError(str(e)) from e
             raise
 
-    def load_mask(self, fname: str, key: str = "mask") -> bool:
+    def load_mask(self, fname: str, key: str | None = "mask") -> bool:
         """Load mask from HDF5 file.
 
         Args:
             fname: Path to HDF5 file
-            key: Dataset key for mask data
+            key: Dataset key for mask data; None for a TIFF file, or to take an
+                HDF5 file's only candidate
 
         Returns:
             True if a mask of the detector shape (or its transpose) was read

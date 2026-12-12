@@ -74,6 +74,24 @@ def test_list_mask_datasets_prefers_qmap_mask(tmp_path):
     assert list_mask_datasets(path, SHAPE) == ["/qmap/mask", "/a"]
 
 
+def test_list_mask_datasets_omits_dtypes_read_mask_refuses(tmp_path):
+    path = _h5(
+        tmp_path / "m.h5",
+        a=np.full(SHAPE, b"a", dtype="S1"),
+        b=VALUES,
+        c=np.ones(SHAPE, complex),
+    )
+    assert list_mask_datasets(path, SHAPE) == ["/b"]
+
+
+def test_linked_mask_at_a_preferred_path_is_listed(tmp_path):
+    _h5(tmp_path / "data.h5", mask=VALUES)
+    with h5py.File(tmp_path / "m.h5", "w") as f:
+        f["mask"] = h5py.ExternalLink("data.h5", "/mask")
+        f["broken"] = h5py.ExternalLink("absent.h5", "/mask")
+    assert list_mask_datasets(str(tmp_path / "m.h5"), SHAPE) == ["/mask"]
+
+
 def test_string_dataset_rejected(tmp_path):
     path = _h5(tmp_path / "m.h5", mask=np.full(SHAPE, b"a", dtype="S1"))
     with pytest.raises(MaskFileError, match="dtype"):
@@ -375,9 +393,7 @@ def test_in_place_fallback_honours_confirmed_identity(kernel4, tmp_path):
         with pytest.raises(FileExistsError, match="changed after"):
             kernel4.save_mask(str(dst), replace=True, confirmed_identity=seen)
         assert dst.read_bytes() == b"old"
-        kernel4.save_mask(
-            str(dst), replace=True, confirmed_identity=file_identity(dst)
-        )
+        kernel4.save_mask(str(dst), replace=True, confirmed_identity=file_identity(dst))
     finally:
         folder.chmod(0o755)
     with h5py.File(dst) as f:

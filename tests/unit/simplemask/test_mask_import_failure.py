@@ -121,7 +121,7 @@ def test_window_reports_failure_without_dialogs(window, tmp_path, monkeypatch):
     bad_text.write_text("not hdf5")
     cases = [
         _write(tmp_path / "wrong_shape.h5", np.zeros((5, 7))),
-        _write(tmp_path / "no_dataset.h5", np.zeros(SHAPE), "other"),
+        _write(tmp_path / "no_candidate.h5", np.zeros((5, 7)), "other"),
         str(bad_text),
     ]
     before = window.kernel.mask.copy()
@@ -133,6 +133,16 @@ def test_window_reports_failure_without_dialogs(window, tmp_path, monkeypatch):
         assert "failed" in text.lower()
         np.testing.assert_array_equal(window.kernel.mask, before)
     assert window.dialog_calls == []
+
+
+def test_window_loads_sole_nondefault_dataset(window, tmp_path, monkeypatch):
+    data = np.ones(SHAPE, dtype=np.uint8)
+    data[1, 1] = 0
+    _pick(monkeypatch, _write(tmp_path / "o.h5", data, "other"))
+    window._on_load_mask()
+    assert window.dialog_calls == []
+    assert "Loaded mask" in window.status_bar.currentMessage()
+    assert not window.kernel.mask[1, 1]
 
 
 def test_window_loads_transposed_mask_without_prompt(window, tmp_path, monkeypatch):

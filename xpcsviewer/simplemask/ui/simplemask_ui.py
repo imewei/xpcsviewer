@@ -6,6 +6,7 @@ This module provides the setupUi function for SimpleMaskWindow layout.
 # Qt imports via compatibility layer
 from xpcsviewer.gui.qt_compat import (
     QAction,
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
@@ -18,7 +19,9 @@ from xpcsviewer.gui.qt_compat import (
     QSplitter,
     QStatusBar,
     Qt,
+    QTabWidget,
     QToolBar,
+    QtWidgets,
     QVBoxLayout,
     QWidget,
 )
@@ -29,6 +32,22 @@ from xpcsviewer.gui.theme.style_helpers import (
 )
 from xpcsviewer.simplemask.drawing_tools import DRAWING_TOOLS, ERASER_TOOL
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI
+
+# Integer saturation values offered as the high threshold.
+THRESHOLD_PRESETS = (
+    ("uint8", 255),
+    ("int8", 127),
+    ("uint16", 65535),
+    ("int16", 32767),
+    ("uint24", 16777215),
+    ("int24", 8388607),
+    ("uint32", 4294967295),
+    ("int32", 2147483647),
+)
+# Tab names in index order; the preview/apply/discard buttons are named by tab.
+MASK_TABS = ("Files", "Threshold", "Pixel list", "Parameter", "Outliers")
+# Wide enough for any preset; the window widens it to cover the image's range.
+THRESHOLD_LIMIT = 1e12
 
 
 def setup_ui(window) -> None:
@@ -164,6 +183,9 @@ def setup_ui(window) -> None:
 
     right_layout.addWidget(geometry_group)
 
+    window.mask_tabs = _build_mask_tabs(window)
+    right_layout.addWidget(window.mask_tabs)
+
     # Partition (Q-Binning) Group
     partition_group = QGroupBox("Partition (Q-Binning)")
     partition_layout = QFormLayout(partition_group)
@@ -269,6 +291,110 @@ def setup_ui(window) -> None:
     # Set window properties
     window.setMinimumSize(1000, 700)
     window.resize(1200, 800)
+
+
+def _action_row(window, tab: str) -> QHBoxLayout:
+    """Preview / Apply / Discard buttons of ``tab`` (``btn_<action>_<tab>``)."""
+    row = QHBoxLayout()
+    for action in ("preview", "apply", "discard"):
+        button = QPushButton(action.capitalize())
+        setattr(window, f"btn_{action}_{tab}", button)
+        row.addWidget(button)
+    return row
+
+
+def _bound_row(window, name: str, label: str) -> QHBoxLayout:
+    """``chk_threshold_<name>`` enabling ``spin_threshold_<name>``."""
+    check = QCheckBox(label)
+    spin = QDoubleSpinBox()
+    spin.setDecimals(6)
+    spin.setRange(-THRESHOLD_LIMIT, THRESHOLD_LIMIT)
+    spin.setEnabled(False)
+    check.toggled.connect(spin.setEnabled)
+    setattr(window, f"chk_threshold_{name}", check)
+    setattr(window, f"spin_threshold_{name}", spin)
+    row = QHBoxLayout()
+    row.addWidget(check)
+    row.addWidget(spin, 1)
+    return row
+
+
+def _build_mask_tabs(window) -> QTabWidget:
+    """Files / Threshold / Pixel list / Parameter / Outliers mask tabs."""
+    tabs = QTabWidget()
+    pages = {name: QWidget() for name in MASK_TABS}
+    for name, page in pages.items():
+        tabs.addTab(page, name)
+
+    files = QVBoxLayout(pages["Files"])
+    window.btn_import_mask = QPushButton("Import Mask...")
+    window.btn_import_mask.setToolTip(
+        "Apply a mask from an HDF5 or TIFF file (nonzero = valid)"
+    )
+    window.btn_load_blemish = QPushButton("Load Blemish...")
+    window.btn_load_blemish.setToolTip(
+        "Apply a blemish mask from an HDF5 or TIFF file; its source is recorded"
+    )
+    files.addWidget(window.btn_import_mask)
+    files.addWidget(window.btn_load_blemish)
+    files.addStretch()
+
+    threshold = QVBoxLayout(pages["Threshold"])
+    threshold.addLayout(_bound_row(window, "low", "Low (exclude below)"))
+    threshold.addLayout(_bound_row(window, "high", "High (exclude at or above)"))
+    window.combo_threshold_preset = QComboBox()
+    window.combo_threshold_preset.addItem("High preset...", None)
+    for name, value in THRESHOLD_PRESETS:
+        window.combo_threshold_preset.addItem(f"{name} ({value})", float(value))
+    threshold.addWidget(window.combo_threshold_preset)
+    threshold.addLayout(_action_row(window, "threshold"))
+    threshold.addStretch()
+
+    pixels = QVBoxLayout(pages["Pixel list"])
+    window.text_pixels = QtWidgets.QPlainTextEdit()
+    window.text_pixels.setPlaceholderText("x y pairs, e.g. 12 40, (7, 9)")
+    window.text_pixels.setMaximumHeight(80)
+    pixels.addWidget(window.text_pixels)
+    window.chk_pixels_row_col = QCheckBox("row, col order")
+    window.chk_pixels_one_based = QCheckBox("1-based")
+    options = QHBoxLayout()
+    options.addWidget(window.chk_pixels_row_col)
+    options.addWidget(window.chk_pixels_one_based)
+    pixels.addLayout(options)
+    window.btn_pixels_load = QPushButton("Load File...")
+    window.label_pixels_count = QLabel("")
+    loading = QHBoxLayout()
+    loading.addWidget(window.btn_pixels_load)
+    loading.addWidget(window.label_pixels_count, 1)
+    pixels.addLayout(loading)
+    pixels.addLayout(_action_row(window, "pixels"))
+    pixels.addStretch()
+
+    parameter = QVBoxLayout(pages["Parameter"])
+    window.table_parameter = QtWidgets.QTableWidget(0, 5)
+    window.table_parameter.setHorizontalHeaderLabels(
+        ["Map", "Logic", "Begin", "End", "Unit"]
+    )
+    window.table_parameter.setMaximumHeight(130)
+    parameter.addWidget(window.table_parameter)
+    rows = QHBoxLayout()
+    window.btn_add_parameter_row = QPushButton("Add Row")
+    window.btn_remove_parameter_row = QPushButton("Remove Row")
+    rows.addWidget(window.btn_add_parameter_row)
+    rows.addWidget(window.btn_remove_parameter_row)
+    parameter.addLayout(rows)
+    parameter.addLayout(_action_row(window, "parameter"))
+    parameter.addStretch()
+
+    outliers = QVBoxLayout(pages["Outliers"])
+    outliers.addLayout(_action_row(window, "outliers"))
+    # Not wired yet: a button that does nothing must not look usable.
+    for action in ("preview", "discard"):
+        button = getattr(window, f"btn_{action}_outliers")
+        button.setEnabled(False)
+        button.setToolTip("Outlier removal is not available yet")
+    outliers.addStretch()
+    return tabs
 
 
 def _setup_toolbar(window) -> None:

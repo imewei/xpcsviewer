@@ -1,8 +1,10 @@
 import os
 
+import h5py
 import numpy as np
 import pytest
 import tifffile
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from xpcsviewer.simplemask import SimpleMaskWindow
@@ -94,9 +96,7 @@ def test_new_name_is_published_without_replace(mask_window, tmp_path, monkeypatc
     )
 
 
-def test_existing_file_asks_once_on_the_final_name(
-    mask_window, tmp_path, monkeypatch
-):
+def test_existing_file_asks_once_on_the_final_name(mask_window, tmp_path, monkeypatch):
     dst = tmp_path / "m.h5"
     dst.write_bytes(b"old")
     _choose(monkeypatch, tmp_path / "m")  # the question names m.h5, not m
@@ -246,3 +246,482 @@ def test_apply_guarded_reports_an_empty_mask(mask_window):
     assert mask_window.status_bar.currentMessage() == (
         "Threshold: this edit would exclude every pixel; nothing applied"
     )
+
+
+TAB_FILES, TAB_THRESHOLD, TAB_PIXELS, TAB_PARAMETER, TAB_OUTLIERS = range(5)
+
+
+def _preview_threshold(w, low=4.0):
+    w.mask_tabs.setCurrentIndex(TAB_THRESHOLD)
+    w.chk_threshold_low.setChecked(True)
+    w.spin_threshold_low.setValue(low)
+    w.btn_preview_threshold.click()
+
+
+def _write_mask_file(path, zeros, dataset="qmap/mask"):
+    keep = np.ones((4, 4), np.uint8)
+    for r, c in zeros:
+        keep[r, c] = 0
+    with h5py.File(path, "w") as f:
+        f[dataset] = keep
+    return str(path)
+
+
+def _open_file(monkeypatch, path):
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(path), ""))
+
+
+def test_apply_disabled_until_preview(mask_window):
+    w = mask_window
+    assert not w.btn_apply_threshold.isEnabled()
+    _preview_threshold(w)
+    assert w.btn_apply_threshold.isEnabled() and w.has_pending_edits()
+
+
+def test_tab_switch_drops_preview(mask_window):
+    w = mask_window
+    _preview_threshold(w)
+    w.mask_tabs.setCurrentIndex(TAB_PIXELS)
+    assert not w.has_pending_edits()
+    w.mask_tabs.setCurrentIndex(TAB_THRESHOLD)
+    assert not w.btn_apply_threshold.isEnabled()
+
+
+def test_threshold_apply_updates_mask_marks_unsaved_and_clears_partition(mask_window):
+    w = mask_window
+    _preview_threshold(w)
+    w.btn_apply_threshold.click()
+    assert w.kernel.mask.sum() == 13 and not w.kernel.mask[0, :3].any()
+    assert w.has_unsaved_changes() and w.kernel.new_partition is None
+    assert not w.btn_apply_threshold.isEnabled() and not w.has_pending_edits()
+
+
+def test_apply_buttons_follow_the_preview_state(mask_window):
+    w = mask_window
+
+    def enabled():
+        return [
+            t
+            for t in ("threshold", "pixels", "parameter", "outliers")
+            if getattr(w, f"btn_apply_{t}").isEnabled()
+        ]
+
+    assert enabled() == [] and not w.has_pending_edits()
+    _preview_threshold(w)
+    assert enabled() == ["threshold"] and w._preview[0] == "threshold"
+    w.btn_discard_threshold.click()
+    assert enabled() == [] and not w.has_pending_edits() and w._preview is None
+
+
+def test_pixel_list_bad_text_reports_and_changes_nothing(mask_window):
+    w = mask_window
+    w.mask_tabs.setCurrentIndex(TAB_PIXELS)
+    w.text_pixels.setPlainText("1 2 3")
+    w.btn_preview_pixels.click()
+    assert "odd" in w.status_bar.currentMessage()
+    assert not w.btn_apply_pixels.isEnabled() and w.kernel.mask.all()
+
+
+def test_pixel_list_apply_masks_the_pixel_and_clears_the_text(mask_window):
+    w = mask_window
+    w.mask_tabs.setCurrentIndex(TAB_PIXELS)
+    w.text_pixels.setPlainText("(3, 1)")  # x=3, y=1
+    w.btn_preview_pixels.click()
+    w.btn_apply_pixels.click()
+    assert not w.kernel.mask[1, 3] and w.kernel.mask.sum() == 15
+    assert w.text_pixels.toPlainText() == ""
+
+
+def test_blemish_import_records_source_and_clears_partition(
+    mask_window, tmp_path, monkeypatch
+):
+    w = mask_window
+    _open_file(monkeypatch, _write_mask_file(tmp_path / "b.h5", [(0, 1)]))
+    w.mask_tabs.setCurrentIndex(TAB_FILES)
+    w.btn_load_blemish.click()
+    assert w.kernel.blemish_sources() == ("b.h5:/qmap/mask",)
+    assert not w.kernel.mask[0, 1] and w.kernel.new_partition is None
+
+
+def test_bad_blemish_import_changes_nothing(mask_window, tmp_path, monkeypatch):
+    w = mask_window
+    (tmp_path / "bad.h5").write_bytes(b"not an hdf5 file")
+    _open_file(monkeypatch, tmp_path / "bad.h5")
+    w.mask_tabs.setCurrentIndex(TAB_FILES)
+    w.btn_load_blemish.click()
+    assert "bad.h5" in w.status_bar.currentMessage()
+    assert w.kernel.blemish_sources() == ()
+    assert w.kernel.new_partition is not None and not w.has_unsaved_changes()
+
+
+def test_parameter_preview_refused_while_geometry_pending(mask_window):
+    w = mask_window
+    w.mask_tabs.setCurrentIndex(TAB_PARAMETER)
+    w.btn_add_parameter_row.click()
+    w.kernel.set_geometry_pending(True)
+    w.btn_preview_parameter.click()
+    assert "geometry" in w.status_bar.currentMessage()
+    assert not w.btn_apply_parameter.isEnabled()
+
+
+@pytest.mark.parametrize("tab", ["threshold", "pixels"])
+def test_preview_that_excludes_every_pixel_cannot_be_applied(mask_window, tab):
+    w = mask_window
+    if tab == "threshold":
+        _preview_threshold(w, low=100.0)
+    else:
+        w.mask_tabs.setCurrentIndex(TAB_PIXELS)
+        w.text_pixels.setPlainText(
+            " ".join(f"{x} {y}" for y in range(4) for x in range(4))
+        )
+        w.btn_preview_pixels.click()
+    assert "every pixel" in w.status_bar.currentMessage()
+    assert not getattr(w, f"btn_apply_{tab}").isEnabled() and w.kernel.mask.all()
+
+
+def test_all_zero_mask_import_changes_nothing(mask_window, tmp_path, monkeypatch):
+    w = mask_window
+    ptr, rev = w.kernel.mask_kernel.mask_ptr, w.kernel.mask_kernel.revision
+    _open_file(
+        monkeypatch,
+        _write_mask_file(
+            tmp_path / "z.h5", [(r, c) for r in range(4) for c in range(4)]
+        ),
+    )
+    w.mask_tabs.setCurrentIndex(TAB_FILES)
+    w.btn_import_mask.click()
+    assert "z.h5" in w.status_bar.currentMessage() and w.kernel.mask.all()
+    assert (w.kernel.mask_kernel.mask_ptr, w.kernel.mask_kernel.revision) == (ptr, rev)
+    assert w.kernel.new_partition is not None and not w.has_unsaved_changes()
+
+
+def test_apply_refused_by_the_kernel_rolls_back(mask_window, monkeypatch):
+    w = mask_window
+    _preview_threshold(w)
+    ptr, rev = w.kernel.mask_kernel.mask_ptr, w.kernel.mask_kernel.revision
+
+    def refuse(*args, **kwargs):
+        raise EmptyMaskError("no valid pixel")
+
+    monkeypatch.setattr(w.kernel, "apply_layer", refuse)
+    w.btn_apply_threshold.click()
+    assert "every pixel" in w.status_bar.currentMessage() and w.kernel.mask.all()
+    assert (w.kernel.mask_kernel.mask_ptr, w.kernel.mask_kernel.revision) == (ptr, rev)
+    assert w.kernel.new_partition is not None and not w.has_unsaved_changes()
+    # the preview stays so the user can adjust it
+    assert w.btn_apply_threshold.isEnabled()
+
+
+def test_apply_guarded_fails_on_false_and_succeeds_on_none(mask_window):
+    w = mask_window
+    assert w._apply_guarded("Import", lambda: False) is False
+    assert w._apply_guarded("Import", lambda: None) is True
+    assert w._apply_guarded("Import", lambda: np.ones(1)) is True
+
+
+def test_empty_window_has_no_pending_edits(qtbot):
+    w = SimpleMaskWindow()
+    qtbot.addWidget(w)
+    assert w.kernel is None and w._preview is None and not w.has_pending_edits()
+    assert not any(
+        getattr(w, f"btn_apply_{t}").isEnabled()
+        for t in ("threshold", "pixels", "parameter", "outliers")
+    )
+
+
+def test_pixel_text_survives_a_refused_apply(mask_window, monkeypatch):
+    w = mask_window
+    w.mask_tabs.setCurrentIndex(TAB_PIXELS)
+    w.text_pixels.setPlainText("3 1")
+    w.btn_preview_pixels.click()
+    monkeypatch.setattr(
+        w.kernel,
+        "apply_layer",
+        lambda *a, **k: (_ for _ in ()).throw(EmptyMaskError("x")),
+    )
+    w.btn_apply_pixels.click()
+    assert w.text_pixels.toPlainText() == "3 1" and w.kernel.mask.all()
+
+
+def _revision(w):
+    return w.kernel.mask_kernel.mask_ptr, w.kernel.mask_kernel.revision
+
+
+def _preview_pixels(w, text):
+    w.mask_tabs.setCurrentIndex(TAB_PIXELS)
+    w.text_pixels.setPlainText(text)
+    w.btn_preview_pixels.click()
+
+
+@pytest.mark.parametrize("text", ["", "  \n "])
+def test_empty_pixel_text_is_refused_not_applied(mask_window, text):
+    w = mask_window
+    before = _revision(w)
+    _preview_pixels(w, text)
+    assert "no pixels" in w.status_bar.currentMessage()
+    assert not w.btn_apply_pixels.isEnabled() and _revision(w) == before
+
+
+def test_empty_pixel_file_is_refused(mask_window, tmp_path, monkeypatch):
+    w = mask_window
+    (tmp_path / "p.txt").write_text("\n")
+    _open_file(monkeypatch, tmp_path / "p.txt")
+    w.mask_tabs.setCurrentIndex(TAB_PIXELS)
+    w.btn_pixels_load.click()
+    assert "no pixels" in w.status_bar.currentMessage()
+    assert w.text_pixels.toPlainText() == ""
+
+
+def test_bad_pixel_file_names_the_file_and_changes_nothing(
+    mask_window, tmp_path, monkeypatch
+):
+    w = mask_window
+    (tmp_path / "p.txt").write_text("1 99\n")
+    _open_file(monkeypatch, tmp_path / "p.txt")
+    w.mask_tabs.setCurrentIndex(TAB_PIXELS)
+    w.btn_pixels_load.click()
+    assert "p.txt" in w.status_bar.currentMessage()
+    assert "outside" in w.status_bar.currentMessage()
+    assert w.text_pixels.toPlainText() == ""
+
+
+def test_pixel_file_reads_back_in_the_chosen_convention(
+    mask_window, tmp_path, monkeypatch
+):
+    w = mask_window
+    (tmp_path / "p.txt").write_text("2 4\n")  # row 2, col 4, 1-based
+    _open_file(monkeypatch, tmp_path / "p.txt")
+    w.mask_tabs.setCurrentIndex(TAB_PIXELS)
+    w.chk_pixels_row_col.setChecked(True)
+    w.chk_pixels_one_based.setChecked(True)
+    w.btn_pixels_load.click()
+    w.btn_preview_pixels.click()
+    assert w.label_pixels_count.text() == "1 pixel(s)"
+    w.btn_apply_pixels.click()
+    assert not w.kernel.mask[1, 3] and w.kernel.mask.sum() == 15
+
+
+def test_add_pixels_follows_the_checkboxes(mask_window):
+    w = mask_window
+    w.mask_tabs.setCurrentIndex(TAB_PIXELS)
+    assert w.pixel_list_active()
+    w.chk_pixels_row_col.setChecked(True)
+    w.chk_pixels_one_based.setChecked(True)
+    w.add_pixels(np.array([[3, 1]]))  # col 3, row 1
+    assert w.text_pixels.toPlainText() == "2 4"
+    w.btn_preview_pixels.click()
+    w.btn_apply_pixels.click()
+    assert not w.kernel.mask[1, 3] and w.kernel.mask.sum() == 15
+    w.mask_tabs.setCurrentIndex(TAB_FILES)
+    assert not w.pixel_list_active()
+
+
+def test_edit_after_preview_drops_it(mask_window):
+    w = mask_window
+    _preview_pixels(w, "3 1")
+    assert w.btn_apply_pixels.isEnabled()
+    w.add_pixels(np.array([[0, 0]]))
+    assert not w.btn_apply_pixels.isEnabled() and not w.has_pending_edits()
+    _preview_threshold(w)
+    w.spin_threshold_low.setValue(5.0)
+    assert not w.btn_apply_threshold.isEnabled()
+
+
+def _two_datasets(path):
+    keep = np.ones((4, 4), np.uint8)
+    other = keep.copy()
+    other[2, 2] = 0
+    with h5py.File(path, "w") as f:
+        f["a"] = keep
+        f["b"] = other
+    return str(path)
+
+
+def test_several_datasets_ask_and_cancel_changes_nothing(
+    mask_window, tmp_path, monkeypatch
+):
+    w = mask_window
+    _open_file(monkeypatch, _two_datasets(tmp_path / "two.h5"))
+    asked = []
+    monkeypatch.setattr(w, "_choose_dataset", lambda paths: asked.append(paths))
+    before = _revision(w)
+    w.mask_tabs.setCurrentIndex(TAB_FILES)
+    w.btn_import_mask.click()
+    assert asked == [["/a", "/b"]] and _revision(w) == before
+    assert "cancelled" in w.status_bar.currentMessage()
+    assert w.kernel.mask.all() and not w.has_unsaved_changes()
+    monkeypatch.setattr(w, "_choose_dataset", lambda paths: "/b")
+    w.btn_import_mask.click()
+    assert not w.kernel.mask[2, 2] and w.has_unsaved_changes()
+
+
+def test_blemish_source_names_the_chosen_dataset(mask_window, tmp_path, monkeypatch):
+    w = mask_window
+    _open_file(monkeypatch, _two_datasets(tmp_path / "two.h5"))
+    monkeypatch.setattr(w, "_choose_dataset", lambda paths: "/b")
+    w.btn_load_blemish.click()
+    assert w.kernel.blemish_sources() == ("two.h5:/b",)
+
+
+def test_tiff_import_needs_no_dataset(mask_window, tmp_path, monkeypatch):
+    w = mask_window
+    keep = np.ones((4, 4), np.uint8)
+    keep[3, 0] = 0
+    tifffile.imwrite(tmp_path / "m.tif", keep)
+    _open_file(monkeypatch, tmp_path / "m.tif")
+    monkeypatch.setattr(w, "_choose_dataset", lambda paths: pytest.fail("asked"))
+    w.btn_load_blemish.click()
+    assert not w.kernel.mask[3, 0]
+    assert w.kernel.blemish_sources() == ("m.tif",)
+
+
+def test_dataset_that_cannot_be_a_mask_is_not_offered(
+    mask_window, tmp_path, monkeypatch
+):
+    w = mask_window
+    keep = np.ones((4, 4), np.uint8)
+    keep[0, 3] = 0
+    with h5py.File(tmp_path / "s.h5", "w") as f:
+        f["a"] = np.full((4, 4), b"x", dtype="S1")
+        f["b"] = keep
+    _open_file(monkeypatch, tmp_path / "s.h5")
+    monkeypatch.setattr(w, "_choose_dataset", lambda paths: pytest.fail("asked"))
+    w.btn_import_mask.click()
+    assert not w.kernel.mask[0, 3]
+
+
+def test_only_unusable_dataset_is_reported_with_its_reason(
+    mask_window, tmp_path, monkeypatch
+):
+    w = mask_window
+    with h5py.File(tmp_path / "s.h5", "w") as f:
+        f["a"] = np.full((4, 4), b"x", dtype="S1")
+    _open_file(monkeypatch, tmp_path / "s.h5")
+    w.btn_import_mask.click()
+    assert "Failed to load mask from s.h5" in w.status_bar.currentMessage()
+    assert "dtype" in w.status_bar.currentMessage() and w.kernel.mask.all()
+
+
+def test_all_zero_import_says_it_would_exclude_every_pixel(
+    mask_window, tmp_path, monkeypatch
+):
+    w = mask_window
+    _open_file(
+        monkeypatch,
+        _write_mask_file(
+            tmp_path / "z.h5", [(r, c) for r in range(4) for c in range(4)]
+        ),
+    )
+    w.btn_import_mask.click()
+    assert "every pixel" in w.status_bar.currentMessage()
+
+
+def test_threshold_controls_start_at_the_image_range_and_presets_fit(mask_window):
+    w = mask_window
+    assert not w.chk_threshold_low.isChecked() and not w.chk_threshold_high.isChecked()
+    assert (w.spin_threshold_low.value(), w.spin_threshold_high.value()) == (1.0, 16.0)
+    index = w.combo_threshold_preset.findText("uint32 (4294967295)")
+    w.combo_threshold_preset.setCurrentIndex(index)
+    assert w.spin_threshold_high.value() == 4294967295.0
+    assert w.chk_threshold_high.isChecked() and w.spin_threshold_high.isEnabled()
+
+
+def test_preview_overlay_separates_new_from_existing_exclusions(mask_window):
+    w = mask_window
+    w.mask_tabs.setCurrentIndex(TAB_PIXELS)
+    w.text_pixels.setPlainText("3 3")
+    w.btn_preview_pixels.click()
+    w.btn_apply_pixels.click()  # pixel (row 3, col 3) is now excluded
+    _preview_threshold(w)  # row 0, cols 0-2 would be added
+    shown = np.asarray(w.image_view.getImageItem().image)
+    assert shown.shape == (4, 4, 3)
+    assert tuple(shown[0, 0]) == (1.0, 0.0, 0.0)
+    assert tuple(shown[3, 3]) != (1.0, 0.0, 0.0) and shown[3, 3].max() < 0.5
+    w.btn_discard_threshold.click()
+    assert np.asarray(w.image_view.getImageItem().image).ndim == 2
+
+
+def test_undo_and_image_load_drop_the_preview(mask_window):
+    w = mask_window
+    _preview_threshold(w)
+    w.action_undo.trigger()
+    assert w._preview is None and not w.btn_apply_threshold.isEnabled()
+    _preview_threshold(w)
+    w.load_from_viewer(np.arange(1.0, 17.0).reshape(4, 4), dict(GEOMETRY))
+    assert w._preview is None and not w.has_pending_edits()
+    assert not w.btn_apply_threshold.isEnabled()
+
+
+def test_geometry_commit_drops_the_preview(mask_window):
+    w = mask_window
+    _preview_threshold(w)
+    w.spin_det_dist.setValue(w.spin_det_dist.value() + 10.0)
+    w.action_generate_qmap.trigger()
+    assert w._preview is None
+
+
+def test_apply_of_another_target_drops_the_preview(mask_window):
+    w = mask_window
+    _preview_threshold(w)
+    w.kernel.add_drawing("Rectangle", "exclusive")
+    w.action_apply.trigger()
+    assert w._preview is None
+
+
+def test_nonfinite_pixels_are_reported_on_threshold_apply(qtbot):
+    w = SimpleMaskWindow()
+    qtbot.addWidget(w)
+    image = np.arange(1.0, 17.0).reshape(4, 4)
+    image[3, 3] = np.nan
+    w.load_from_viewer(image, dict(GEOMETRY))
+    assert (w.spin_threshold_low.value(), w.spin_threshold_high.value()) == (1.0, 15.0)
+    _preview_threshold(w, low=2.0)
+    w.btn_apply_threshold.click()
+    assert "1 non-finite" in w.status_bar.currentMessage()
+    assert not w.kernel.mask[3, 3]
+
+
+def _add_parameter_row(w, name, begin, end):
+    w.mask_tabs.setCurrentIndex(TAB_PARAMETER)
+    w.btn_add_parameter_row.click()
+    row = w.table_parameter.rowCount() - 1
+    w.table_parameter.cellWidget(row, 0).setCurrentText(name)
+    w.table_parameter.cellWidget(row, 2).setValue(begin)
+    w.table_parameter.cellWidget(row, 3).setValue(end)
+    return row
+
+
+def test_new_parameter_row_needs_begin_below_end(mask_window):
+    w = mask_window
+    w.mask_tabs.setCurrentIndex(TAB_PARAMETER)
+    w.btn_add_parameter_row.click()
+    w.btn_preview_parameter.click()
+    assert "begin must be less than end" in w.status_bar.currentMessage()
+    assert not w.btn_apply_parameter.isEnabled()
+
+
+def test_parameter_unit_comes_from_the_qmap_and_is_read_only(mask_window):
+    w = mask_window
+    row = _add_parameter_row(w, "x", 0.0, 1.0)
+    item = w.table_parameter.item(row, 4)
+    assert item.text() == w.kernel.qmap_unit["x"]
+    assert not item.flags() & Qt.ItemFlag.ItemIsEditable
+
+
+def test_parameter_preview_apply_keeps_the_range(mask_window):
+    w = mask_window
+    _add_parameter_row(w, "x", 0.0, 1.0)  # keep columns 0 and 1
+    w.btn_preview_parameter.click()
+    assert w.btn_apply_parameter.isEnabled() and w.kernel.mask.all()
+    w.btn_apply_parameter.click()
+    assert w.kernel.mask[:, :2].all() and not w.kernel.mask[:, 2:].any()
+    assert w.has_unsaved_changes() and w.kernel.new_partition is None
+
+
+def test_parameter_row_that_matches_no_pixel_is_reported(mask_window):
+    w = mask_window
+    _add_parameter_row(w, "x", 10.0, 20.0)
+    w.btn_preview_parameter.click()
+    assert "row 1" in w.status_bar.currentMessage()
+    assert "no pixel" in w.status_bar.currentMessage()
+    assert not w.btn_apply_parameter.isEnabled()

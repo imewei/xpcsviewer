@@ -8,7 +8,7 @@ import logging
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 import numpy as np
@@ -42,11 +42,20 @@ from xpcsviewer.gui.qt_compat import (
     Signal,
     Slot,
 )
-from xpcsviewer.simplemask.area_mask import EmptyMaskError
+from xpcsviewer.simplemask.area_mask import EmptyMaskError, MaskParameter
 from xpcsviewer.simplemask.drawing_tools import (
     DRAWING_TOOLS,
     ERASER_TOOL,
     get_tool_color,
+)
+from xpcsviewer.simplemask.mask_io import (
+    H5_EXTENSIONS,
+    MaskFileError,
+    PixelListError,
+    list_mask_datasets,
+    load_pixel_file,
+    parse_pixel_text,
+    read_mask,
 )
 from xpcsviewer.simplemask.partition_file import PartitionUnavailableError
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI
@@ -58,12 +67,14 @@ from xpcsviewer.simplemask.raw_file_worker import (
 )
 from xpcsviewer.simplemask.reader.formats import HDF5_SUFFIXES
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
-from xpcsviewer.simplemask.ui.simplemask_ui import setup_ui
+from xpcsviewer.simplemask.ui.simplemask_ui import THRESHOLD_LIMIT, setup_ui
 from xpcsviewer.simplemask.utils import PartitionValidationError
 from xpcsviewer.utils.atomic_publish import FileIdentity, file_identity
 from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
 
 logger = logging.getLogger(__name__)
+
+_TAB_PIXELS = 2  # index of "Pixel list" in the mask tabs
 
 
 def _is_raw_file(filename: str) -> bool:
@@ -125,6 +136,24 @@ class SimpleMaskWindow(QMainWindow):
 
     btn_find_beam_center: QPushButton
 
+    # Mask panel (tabs Files, Threshold, Pixel list, Parameter, Outliers)
+    mask_tabs: QtWidgets.QTabWidget
+    btn_import_mask: QPushButton
+    btn_load_blemish: QPushButton
+    chk_threshold_low: QtWidgets.QCheckBox
+    chk_threshold_high: QtWidgets.QCheckBox
+    spin_threshold_low: QDoubleSpinBox
+    spin_threshold_high: QDoubleSpinBox
+    combo_threshold_preset: QComboBox
+    text_pixels: QtWidgets.QPlainTextEdit
+    btn_pixels_load: QPushButton
+    chk_pixels_row_col: QtWidgets.QCheckBox
+    chk_pixels_one_based: QtWidgets.QCheckBox
+    label_pixels_count: QLabel
+    table_parameter: QtWidgets.QTableWidget
+    btn_add_parameter_row: QPushButton
+    btn_remove_parameter_row: QPushButton
+
     # SpinBoxes
     spin_bcx: QDoubleSpinBox
     spin_bcy: QDoubleSpinBox
@@ -161,6 +190,8 @@ class SimpleMaskWindow(QMainWindow):
         super().__init__()
         self.parent_viewer = parent_viewer
         self.kernel: SimpleMaskKernel | None = None
+        # The one current preview as (tab, result); assigned only by _set_preview.
+        self._preview: tuple[str, object] | None = None
         self._unsaved_changes = False
         self._detector_image: NDArray[np.float64] | None = None
         self._current_tool: str | None = None
@@ -195,6 +226,7 @@ class SimpleMaskWindow(QMainWindow):
 
         # Set up the UI
         setup_ui(self)
+        self._sync_apply_buttons()
         self._geometry_fields = {
             "bcx": self.spin_bcx,
             "bcy": self.spin_bcy,
@@ -253,6 +285,8 @@ class SimpleMaskWindow(QMainWindow):
 
         # Auto beam-center finder
         self.btn_find_beam_center.clicked.connect(self._on_find_beam_center)
+
+        self._connect_mask_panel()
 
         # Partition controls
         self.btn_compute_partition.clicked.connect(self._on_compute_partition)
@@ -390,6 +424,7 @@ class SimpleMaskWindow(QMainWindow):
 
         self.mark_unsaved()
         self._ensure_mask_overlay_visible()
+        self._set_preview(None)
         self._refresh_mask_display()
         self.status_bar.showMessage("Applied drawings to mask")
         logger.info("Applied drawings to mask")
@@ -408,6 +443,7 @@ class SimpleMaskWindow(QMainWindow):
             return
 
         logger.debug(f"Mask action: {action}")
+        self._set_preview(None)
         previous_mask = self.kernel.mask
         self.kernel.mask_action(action)
         if not np.array_equal(previous_mask, self.kernel.mask):
@@ -635,7 +671,14 @@ class SimpleMaskWindow(QMainWindow):
         self.status_bar.showMessage(f"Could not save {what} to {destination}: {reason}")
 
     def _on_load_mask(self) -> None:
-        """Handle load mask action with file dialog and validation."""
+        """Import a mask file (File > Load Mask and the Files tab)."""
+        self._pick_and_import("Load Mask", blemish=False)
+
+    def _on_load_blemish(self) -> None:
+        """Import a blemish file; its source is recorded with the layer."""
+        self._pick_and_import("Load Blemish", blemish=True)
+
+    def _pick_and_import(self, title: str, *, blemish: bool) -> None:
         if self._raw_file_worker is not None:
             return
         if self.kernel is None or not self.kernel.is_ready():
@@ -647,9 +690,9 @@ class SimpleMaskWindow(QMainWindow):
 
         file_path, _ = QFileDialog.getOpenFileName(
             self,
-            "Load Mask",
+            title,
             start_path,
-            "HDF5 Files (*.h5 *.hdf5);;All Files (*)",
+            "Mask files (*.h5 *.hdf5 *.hdf *.tif *.tiff);;All Files (*)",
         )
 
         if not file_path:
@@ -658,21 +701,473 @@ class SimpleMaskWindow(QMainWindow):
         if self._raw_file_worker is not None:
             return  # type: ignore[unreachable]  # file dialog runs a nested event loop
 
-        # Load the mask
-        previous_mask = self.kernel.mask
-        success = self.kernel.load_mask(file_path)
-        if success:
-            if not np.array_equal(previous_mask, self.kernel.mask):
-                self.mark_unsaved()
-            self._last_save_path = file_path
-            self._refresh_mask_display()
-            self.status_bar.showMessage(f"Loaded mask from {Path(file_path).name}")
-            logger.info(f"Loaded mask from {file_path}")
-        else:
-            self.status_bar.showMessage(
-                f"Failed to load mask from {Path(file_path).name}"
+        self._import_mask_file(file_path, blemish=blemish)
+
+    def _choose_dataset(self, paths: list[str]) -> str | None:
+        """Ask which HDF5 dataset to read; None when cancelled."""
+        item, accepted = QtWidgets.QInputDialog.getItem(
+            self, "Choose Mask Dataset", "Dataset:", paths, 0, False
+        )
+        return item if accepted else None
+
+    def _import_failure_reason(self, path: str, dataset: str | None) -> str:
+        """Why ``path`` cannot be applied, found by reading it again."""
+        assert self.kernel is not None and self.kernel.shape is not None
+        try:
+            read_mask(path, self.kernel.shape, dataset)
+        except (MaskFileError, OSError) as exc:
+            return str(exc)
+        return "it would exclude every pixel"
+
+    def _import_mask_file(self, path: str, *, blemish: bool) -> bool:
+        """Apply a mask or blemish file in one step; False changes nothing.
+
+        An HDF5 file with one usable dataset loads at once, with several it asks
+        through ``_choose_dataset``; a TIFF has no dataset.
+        """
+        kernel = self.kernel
+        if kernel is None or kernel.shape is None or kernel.mask_kernel is None:
+            self.status_bar.showMessage("Load data first before loading a mask")
+            return False
+        name = Path(path).name
+        extension = os.path.splitext(path)[1].lower()
+        dataset: str | None = None
+        if extension in H5_EXTENSIONS:
+            try:
+                candidates = list_mask_datasets(path, kernel.shape)
+            except MaskFileError as exc:
+                return self._report_import_failure(name, str(exc))
+            if not candidates:
+                return self._report_import_failure(
+                    name, self._import_failure_reason(path, None)
+                )
+            dataset = (
+                candidates[0]
+                if len(candidates) == 1
+                else self._choose_dataset(candidates)
             )
-            logger.warning(f"Failed to load mask from {file_path}")
+            if dataset is None:
+                self.status_bar.showMessage(f"Import of {name} cancelled")
+                return False
+            # the chooser is modal: data may have been replaced meanwhile
+            if (
+                self._raw_file_worker is not None
+                or self.kernel is not kernel
+                or kernel.mask_kernel is None
+            ):
+                return False
+
+        before = kernel.mask_kernel.revision
+        if blemish:
+            source = f"{name}:{dataset}" if dataset is not None else name
+            applied = self._apply_guarded(
+                "Blemish import",
+                lambda: kernel.load_blemish(path, dataset, source=source),
+            )
+        else:
+            applied = self._apply_guarded(
+                "Mask import", lambda: kernel.load_mask(path, dataset)
+            )
+        if not applied:
+            return self._report_import_failure(
+                name, self._import_failure_reason(path, dataset)
+            )
+
+        self._set_preview(None)
+        if kernel.mask_kernel.revision != before:
+            self.mark_unsaved()
+        if not blemish:
+            self._last_save_path = path
+        self._ensure_mask_overlay_visible()
+        self._refresh_mask_display()
+        what = "blemish" if blemish else "mask"
+        self.status_bar.showMessage(f"Loaded {what} from {name}")
+        logger.info(f"Loaded {what} from {path}")
+        return True
+
+    def _report_import_failure(self, name: str, reason: str) -> bool:
+        """Name the file and the reason; always returns False."""
+        self.status_bar.showMessage(f"Failed to load mask from {name}: {reason}")
+        logger.warning(f"Failed to load mask from {name}: {reason}")
+        return False
+
+    # ------------------------------------------------------------------
+    # Mask panel: Threshold / Pixel list / Parameter tabs (preview, apply)
+    # ------------------------------------------------------------------
+
+    _PREVIEW_TABS = ("threshold", "pixels", "parameter", "outliers")
+
+    def _connect_mask_panel(self) -> None:
+        self.mask_tabs.currentChanged.connect(lambda _index: self._set_preview(None))
+        self.btn_import_mask.clicked.connect(self._on_load_mask)
+        self.btn_load_blemish.clicked.connect(self._on_load_blemish)
+        for tab, preview, apply in (
+            ("threshold", self._on_preview_threshold, self._on_apply_threshold),
+            ("pixels", self._on_preview_pixels, self._on_apply_pixels),
+            ("parameter", self._on_preview_parameter, self._on_apply_parameter),
+        ):
+            getattr(self, f"btn_preview_{tab}").clicked.connect(preview)
+            getattr(self, f"btn_apply_{tab}").clicked.connect(apply)
+            getattr(self, f"btn_discard_{tab}").clicked.connect(
+                lambda _checked=False: self._set_preview(None)
+            )
+        self.combo_threshold_preset.currentIndexChanged.connect(
+            self._on_threshold_preset
+        )
+        self.btn_pixels_load.clicked.connect(self._on_load_pixel_file)
+        self.btn_add_parameter_row.clicked.connect(self._on_add_parameter_row)
+        self.btn_remove_parameter_row.clicked.connect(self._on_remove_parameter_row)
+        # A preview shows the inputs it was made from: any edit drops it.
+        for signal in (
+            self.chk_threshold_low.toggled,
+            self.chk_threshold_high.toggled,
+            self.spin_threshold_low.valueChanged,
+            self.spin_threshold_high.valueChanged,
+            self.text_pixels.textChanged,
+            self.chk_pixels_row_col.toggled,
+            self.chk_pixels_one_based.toggled,
+        ):
+            signal.connect(self._drop_preview)
+
+    def _drop_preview(self, *_args: object) -> None:
+        if self._preview is not None:
+            self._set_preview(None)
+
+    def _set_preview(self, value: tuple[str, object] | None) -> None:
+        """Make ``value`` the current preview (None: no preview) and show it."""
+        had_preview = self._preview is not None
+        self._preview = value
+        self._sync_apply_buttons()
+        if value is None:
+            self.label_pixels_count.clear()
+        if had_preview or value is not None:
+            self._refresh_display()
+
+    def _sync_apply_buttons(self) -> None:
+        """Enable only the Apply button of the tab that owns the current preview."""
+        for tab in self._PREVIEW_TABS:
+            getattr(self, f"btn_apply_{tab}").setEnabled(
+                self._preview is not None and self._preview[0] == tab
+            )
+
+    def has_pending_edits(self) -> bool:
+        """True while a preview is current or drawn ROIs are not applied."""
+        return self._preview is not None or (
+            self.kernel is not None and bool(self.kernel.drawable_masks())
+        )
+
+    def pixel_list_active(self) -> bool:
+        """True while the Pixel list tab is the one shown."""
+        return self.mask_tabs.currentIndex() == _TAB_PIXELS
+
+    def _ready_for_edit(self) -> bool:
+        if self._raw_file_worker is not None:
+            self.status_bar.showMessage("Wait for the raw file to finish loading")
+            return False
+        if (
+            self.kernel is None
+            or not self.kernel.is_ready()
+            or self.kernel.mask_kernel is None
+        ):
+            self.status_bar.showMessage("Load data first before editing the mask")
+            return False
+        return True
+
+    def _store_preview(
+        self, tab: str, what: str, evaluate: Callable[[], np.ndarray]
+    ) -> bool:
+        """Evaluate a layer and make it the preview; False (no preview) if refused."""
+        assert self.kernel is not None and self.kernel.mask is not None
+        try:
+            combined = evaluate()
+        except (ValueError, RuntimeError) as exc:
+            self._set_preview(None)
+            self.status_bar.showMessage(f"{what}: {exc}")
+            return False
+        if not combined.any():
+            self._set_preview(None)
+            self.status_bar.showMessage(
+                f"{what}: this edit would exclude every pixel; nothing to apply"
+            )
+            return False
+        newly = int(np.count_nonzero(self.kernel.mask & ~combined))
+        self._ensure_mask_overlay_visible()
+        self._set_preview((tab, combined))
+        self.status_bar.showMessage(
+            f"{what} preview: {newly} more pixel(s) excluded (red); "
+            "Apply keeps it, Discard drops it"
+        )
+        return True
+
+    def _apply_preview(self, tab: str, what: str, target: str) -> bool:
+        """Apply the current ``tab`` preview; True only once the mask changed state."""
+        preview = self._preview
+        if preview is None or preview[0] != tab or not self._ready_for_edit():
+            return False
+        kernel = self.kernel
+        assert kernel is not None and kernel.mask_kernel is not None
+        before = kernel.mask_kernel.revision
+        if not self._apply_guarded(what, lambda: kernel.apply_layer(target)):
+            return False
+        if kernel.mask_kernel.revision != before:
+            self.mark_unsaved()
+        self._ensure_mask_overlay_visible()
+        self._set_preview(None)
+        self._refresh_partition_controls()
+        self.status_bar.showMessage(f"Applied {what} to mask")
+        logger.info(f"Applied {what} to mask")
+        return True
+
+    # Threshold
+
+    def _on_threshold_preset(self, index: int) -> None:
+        value = self.combo_threshold_preset.itemData(index)
+        if value is None:
+            return
+        self.spin_threshold_high.setValue(float(value))
+        self.chk_threshold_high.setChecked(True)
+        previous = self.combo_threshold_preset.blockSignals(True)
+        self.combo_threshold_preset.setCurrentIndex(0)
+        self.combo_threshold_preset.blockSignals(previous)
+
+    def _init_threshold_controls(self, image: NDArray) -> None:
+        """Bounds off, values at the finite image extremes (range covers them)."""
+        finite = image[np.isfinite(image)]
+        low, high = (
+            (float(finite.min()), float(finite.max())) if finite.size else (0.0, 0.0)
+        )
+        for check, spin, value in (
+            (self.chk_threshold_low, self.spin_threshold_low, low),
+            (self.chk_threshold_high, self.spin_threshold_high, high),
+        ):
+            check.setChecked(False)
+            spin.setRange(min(-THRESHOLD_LIMIT, low), max(THRESHOLD_LIMIT, high))
+            spin.setValue(value)
+
+    def _on_preview_threshold(self) -> None:
+        if not self._ready_for_edit():
+            return
+        kernel = self.kernel
+        assert kernel is not None
+        self._store_preview(
+            "threshold",
+            "Threshold",
+            lambda: kernel.preview_layer(
+                "mask_threshold",
+                low=self.spin_threshold_low.value(),
+                high=self.spin_threshold_high.value(),
+                low_enable=self.chk_threshold_low.isChecked(),
+                high_enable=self.chk_threshold_high.isChecked(),
+            ),
+        )
+
+    def _on_apply_threshold(self) -> bool:
+        applied = self._apply_preview("threshold", "threshold", "mask_threshold")
+        image = None if self.kernel is None else self.kernel.detector_image
+        if applied and image is not None:
+            # NaN and inf fail every comparison, so an enabled bound excludes them.
+            bounded = (
+                self.chk_threshold_low.isChecked()
+                or self.chk_threshold_high.isChecked()
+            )
+            nonfinite = int(np.count_nonzero(~np.isfinite(image))) if bounded else 0
+            if nonfinite:
+                self.status_bar.showMessage(
+                    f"Applied threshold to mask; {nonfinite} non-finite pixel(s) excluded"
+                )
+        return applied
+
+    # Pixel list
+
+    def add_pixels(self, cols_rows: np.ndarray) -> None:
+        """Append zero-based ``[[col, row], ...]`` pixels to the pixel list text.
+
+        They are written in the order and base the two checkboxes select, so the
+        text reads back as the same pixels.
+        """
+        pixels = np.asarray(cols_rows)
+        if pixels.ndim != 2 or pixels.shape[1] != 2 or pixels.dtype.kind not in "iu":
+            msg = f"cols_rows must be an integer array of shape (N, 2), got {pixels.shape}"
+            raise ValueError(msg)
+        offset = 1 if self.chk_pixels_one_based.isChecked() else 0
+        row_col = self.chk_pixels_row_col.isChecked()
+        lines = [
+            f"{(row if row_col else col) + offset} {(col if row_col else row) + offset}"
+            for col, row in pixels.tolist()
+        ]
+        if lines:
+            self.text_pixels.appendPlainText("\n".join(lines))
+
+    def _on_load_pixel_file(self) -> None:
+        if self.kernel is None or self.kernel.shape is None:
+            self.status_bar.showMessage("Load data first before loading a pixel list")
+            return
+        shape = self.kernel.shape
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Load Pixel List",
+            str(Path.home()),
+            "Pixel files (*.txt *.csv *.json);;All Files (*)",
+        )
+        if not path:
+            return
+        name = Path(path).name
+        try:
+            pixels = load_pixel_file(
+                path,
+                shape,
+                row_col=self.chk_pixels_row_col.isChecked(),
+                one_based=self.chk_pixels_one_based.isChecked(),
+            )
+        except PixelListError as exc:
+            self.status_bar.showMessage(f"Pixel list {name}: {exc}")
+            return
+        if pixels.shape[1] == 0:
+            self.status_bar.showMessage(f"Pixel list {name}: no pixels in the file")
+            return
+        # [rows, cols] -> [[col, row], ...]
+        self.add_pixels(pixels.T[:, ::-1])
+        self.status_bar.showMessage(
+            f"Loaded {pixels.shape[1]} pixel(s) from {name}; Preview to check them"
+        )
+
+    def _on_preview_pixels(self) -> None:
+        if not self._ready_for_edit():
+            return
+        kernel = self.kernel
+        assert kernel is not None and kernel.shape is not None
+        try:
+            pixels = parse_pixel_text(
+                self.text_pixels.toPlainText(),
+                kernel.shape,
+                row_col=self.chk_pixels_row_col.isChecked(),
+                one_based=self.chk_pixels_one_based.isChecked(),
+            )
+        except PixelListError as exc:
+            self._set_preview(None)
+            self.status_bar.showMessage(f"Pixel list: {exc}")
+            return
+        if pixels.shape[1] == 0:
+            self._set_preview(None)
+            self.status_bar.showMessage("Pixel list: no pixels to preview")
+            return
+        if self._store_preview(
+            "pixels",
+            "Pixel list",
+            lambda: kernel.preview_layer("mask_list", zero_loc=pixels),
+        ):
+            self.label_pixels_count.setText(f"{pixels.shape[1]} pixel(s)")
+
+    def _on_apply_pixels(self) -> bool:
+        applied = self._apply_preview("pixels", "pixel list", "mask_list")
+        if applied:
+            self.text_pixels.clear()
+        return applied
+
+    # Parameter
+
+    def _on_add_parameter_row(self) -> None:
+        kernel = self.kernel
+        if kernel is None or kernel.qmap is None or kernel.qmap_unit is None:
+            self.status_bar.showMessage("Generate the Q-map before adding a row")
+            return
+        maps = [
+            name
+            for name, values in kernel.qmap.items()
+            if getattr(values, "shape", None) == kernel.shape
+        ]
+        table = self.table_parameter
+        row = table.rowCount()
+        table.insertRow(row)
+        name_box = QComboBox()
+        name_box.addItems(maps)
+        logic_box = QComboBox()
+        logic_box.addItems(["AND", "OR"])
+        unit = QtWidgets.QTableWidgetItem()
+        unit.setFlags(QtCore.Qt.ItemFlag.ItemIsEnabled)  # read-only: from qmap_unit
+
+        def show_unit(_index: int = 0) -> None:
+            unit.setText((kernel.qmap_unit or {}).get(name_box.currentText(), ""))
+
+        name_box.currentIndexChanged.connect(show_unit)
+        name_box.currentIndexChanged.connect(self._drop_preview)
+        logic_box.currentIndexChanged.connect(self._drop_preview)
+        show_unit()
+        table.setCellWidget(row, 0, name_box)
+        table.setCellWidget(row, 1, logic_box)
+        for column in (2, 3):  # a new row has begin == end == 0 until edited
+            spin = QDoubleSpinBox()
+            spin.setDecimals(6)
+            spin.setRange(-THRESHOLD_LIMIT, THRESHOLD_LIMIT)
+            spin.valueChanged.connect(self._drop_preview)
+            table.setCellWidget(row, column, spin)
+        table.setItem(row, 4, unit)
+        self._drop_preview()
+
+    def _on_remove_parameter_row(self) -> None:
+        row = self.table_parameter.currentRow()
+        if row >= 0:
+            self.table_parameter.removeRow(row)
+            self._drop_preview()
+
+    def _parameter_constraints(self) -> list[tuple[str, str, str, float, float]]:
+        """The table as constraints; ValueError names the first bad row."""
+        assert self.kernel is not None and self.kernel.qmap is not None
+        table = self.table_parameter
+        if table.rowCount() == 0:
+            raise ValueError("add a row first")
+        constraints = []
+        for row in range(table.rowCount()):
+            name = cast(QComboBox, table.cellWidget(row, 0)).currentText()
+            logic = cast(QComboBox, table.cellWidget(row, 1)).currentText()
+            begin = cast(QDoubleSpinBox, table.cellWidget(row, 2)).value()
+            end = cast(QDoubleSpinBox, table.cellWidget(row, 3)).value()
+            unit = cast(QtWidgets.QTableWidgetItem, table.item(row, 4)).text()
+            if not begin < end:
+                raise ValueError(
+                    f"row {row + 1}: begin must be less than end "
+                    f"(begin={begin:g}, end={end:g})"
+                )
+            # Probe this row alone as AND: OR over an all-valid start excludes nothing.
+            probe = MaskParameter(cast(tuple[int, int], self.kernel.shape))
+            probe.evaluate(
+                qmap=self.kernel.qmap,
+                constraints=[(name, "AND", unit, begin, end)],
+            )
+            if probe.zero_loc is not None and probe.zero_loc.shape[1] == np.prod(
+                probe.shape
+            ):
+                raise ValueError(
+                    f"row {row + 1}: no pixel has {name} in [{begin:g}, {end:g}]"
+                )
+            constraints.append((name, logic, unit, begin, end))
+        return constraints
+
+    def _on_preview_parameter(self) -> None:
+        if not self._ready_for_edit():
+            return
+        kernel = self.kernel
+        assert kernel is not None
+        if kernel.geometry_pending:
+            self._set_preview(None)
+            self.status_bar.showMessage(
+                "Parameter: geometry edits are not applied; generate the Q-map first"
+            )
+            return
+        if kernel.qmap is None:
+            self._set_preview(None)
+            self.status_bar.showMessage("Parameter: generate the Q-map first")
+            return
+        self._store_preview(
+            "parameter",
+            "Parameter",
+            lambda: kernel.preview_layer(
+                "mask_parameter", constraints=self._parameter_constraints()
+            ),
+        )
+
+    def _on_apply_parameter(self) -> bool:
+        return self._apply_preview("parameter", "parameter mask", "mask_parameter")
 
     def _on_open_raw_file(self) -> None:
         """Choose an HDF5 detector file and its averaging range."""
@@ -1132,6 +1627,7 @@ class SimpleMaskWindow(QMainWindow):
             )
             return
 
+        self._set_preview(None)  # a geometry commit
         self._update_geometry_spinboxes()
         qmap = self.kernel.qmap
         # Initialize mask_kernel if this is the first successful Q-map computation
@@ -1207,6 +1703,7 @@ class SimpleMaskWindow(QMainWindow):
             QMessageBox.warning(self, "Beam Center Detection Failed", str(e))
             return
 
+        self._set_preview(None)  # a geometry commit
         self._update_geometry_spinboxes()
 
         converged = diagnostics.get("converged", False)
@@ -1382,6 +1879,22 @@ class SimpleMaskWindow(QMainWindow):
             and self.kernel is not None
             and self.kernel.mask is not None
         ):
+            preview = None if self._preview is None else self._preview[1]
+            if (
+                isinstance(preview, np.ndarray)
+                and preview.dtype == bool
+                and preview.shape == self.kernel.mask.shape
+            ):
+                display_image = self._create_preview_display(
+                    log_image, self.kernel.mask, preview
+                )
+                self.image_view.setImage(
+                    ensure_numpy(display_image),
+                    autoLevels=False,
+                    autoRange=False,
+                    levels=(0, 1),
+                )
+                return
             # Create image with mask overlay
             # Masked pixels (False in mask) shown darker
             display_image = self._create_masked_display(log_image, self.kernel.mask)
@@ -1480,6 +1993,15 @@ class SimpleMaskWindow(QMainWindow):
 
         return display
 
+    def _create_preview_display(
+        self, image: NDArray, mask: NDArray, preview: NDArray
+    ) -> NDArray:
+        """RGB: already excluded pixels dark, pixels the preview adds in red."""
+        gray = self._create_masked_display(image, mask)
+        rgb = np.repeat(gray[..., None], 3, axis=2)
+        rgb[mask & ~preview] = (1.0, 0.0, 0.0)
+        return rgb
+
     def load_from_viewer(
         self,
         detector_image: NDArray[np.float64] | None,
@@ -1505,6 +2027,7 @@ class SimpleMaskWindow(QMainWindow):
             if self.kernel is not None:
                 self.kernel.clear_data()
             self._detector_image = None
+            self._set_preview(None)
             self._committed_geometry.clear()
             self._reset_image_controls()
             self.btn_compute_partition.setEnabled(False)
@@ -1530,6 +2053,7 @@ class SimpleMaskWindow(QMainWindow):
         *,
         qmap_result: tuple[dict[str, np.ndarray], dict[str, str]] | None = None,
     ) -> None:
+        self._set_preview(None)
         # Initialize kernel with image view handle
         if self.kernel is None:
             self.kernel = SimpleMaskKernel(
@@ -1574,6 +2098,7 @@ class SimpleMaskWindow(QMainWindow):
             logger.info(f"Loaded detector image with shape {detector_image.shape}")
             self._detector_image = detector_image
             self._reset_image_controls()
+            self._init_threshold_controls(detector_image)
             self.image_view.remove_rois()
 
             # Display the image
