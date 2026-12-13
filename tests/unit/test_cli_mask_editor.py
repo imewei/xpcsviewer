@@ -1,6 +1,7 @@
 """``xpcsviewer mask-editor``: arguments, dispatch and the standalone window."""
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -47,7 +48,7 @@ def test_missing_path_exits_2_before_dispatch(monkeypatch, capsys):
     with pytest.raises(SystemExit) as e:
         cli_main.main()
     assert e.value.code == 2 and called == []  # no logging, no editor
-    # At 2488390 argparse also exits 2 ("invalid choice"); this message is what fails first.
+    # argparse also exits 2 for an invalid choice; this message tells the two apart.
     assert "path does not exist: /nope/x.h5" in capsys.readouterr().err
 
 
@@ -85,7 +86,7 @@ def test_help_and_usage_rst_list_every_subcommand(monkeypatch, capsys):
     )
     assert {"twotime", "build-qmap", "mask-editor"} <= set(
         choices.split(",")
-    )  # build-qmap: 01 Task 7
+    )  # build-qmap
     docs = (Path(__file__).resolve().parents[2] / "docs" / "usage.rst").read_text()
     assert "{" + choices + "}" in docs
     assert all(name in docs for name in choices.split(","))
@@ -144,7 +145,7 @@ def test_no_path_starts_empty(fake_editor):
 
 
 def _compute_partition(w):
-    # 2 q bins / 4 static: nests on the 8x8 image centred at (4, 4) (partition-save Task 3 fixture note)
+    # 2 q bins / 4 static: nests on the 8x8 image centred at (4, 4)
     for spin, value in (
         (w.spin_dq_num, 2),
         (w.spin_sq_num, 4),
@@ -187,7 +188,8 @@ def test_start_directory_is_the_open_dialog_start(qtbot, monkeypatch, tmp_path):
         lambda self: seen.append(self.directory().absolutePath()) or 0,
     )
     w._on_open_raw_file()
-    assert seen == [str(tmp_path)]
+    # Qt spells Windows paths with "/", so compare the folders, not the strings.
+    assert len(seen) == 1 and os.path.samefile(seen[0], tmp_path)
 
 
 def test_open_raw_without_start_directory_falls_back_to_home(qtbot, monkeypatch):
@@ -200,4 +202,4 @@ def test_open_raw_without_start_directory_falls_back_to_home(qtbot, monkeypatch)
         lambda self: seen.append(self.directory().absolutePath()) or 0,
     )
     w._on_open_raw_file()  # no set_start_directory call: must not raise AttributeError
-    assert seen == [str(Path.home())]
+    assert len(seen) == 1 and os.path.samefile(seen[0], Path.home())
