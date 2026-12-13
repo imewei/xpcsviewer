@@ -44,6 +44,7 @@ from xpcsviewer.gui.qt_compat import (
 )
 from xpcsviewer.simplemask.area_mask import EmptyMaskError
 from xpcsviewer.simplemask.calibration import max_intensity_pixel
+from xpcsviewer.simplemask.center_symmetry import find_center_symmetric
 from xpcsviewer.simplemask.drawing_tools import (
     DRAWING_TOOLS,
     ERASER_TOOL,
@@ -228,6 +229,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             "swing_angle_vertical": self.spin_swing_v,
         }
         self._committed_geometry: dict[str, float] = {}
+        self._ring_fit_note = ""  # convergence text for the refinement dialog
 
         # Connect signals
         self._connect_signals()
@@ -1335,34 +1337,88 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self._refresh_partition_controls()
 
     def _on_find_beam_center(self) -> None:
-        """Auto-detect beam center from the diffraction ring pattern."""
-        if self.kernel is None or not self.kernel.is_ready():
+        """Compare two centre searches and commit the one the user picks."""
+        if not self._ring_tools_allowed():
+            self.status_bar.showMessage("Not available for reflection geometry")
+            return
+        kernel = self.kernel
+        if kernel is None or not kernel.is_ready():
             self.status_bar.showMessage("Load data first")
             return
 
+        ring: tuple[float, float] | str
+        symmetric: tuple[float, float] | str
+        self._ring_fit_note = ""
+        current = kernel._display_center()
         try:
-            cx, cy, diagnostics = self.kernel.find_beam_center()
-        except RuntimeError as e:
-            logger.warning(f"Beam center detection unavailable: {e}")
-            self.status_bar.showMessage("Beam center detection unavailable")
-            QMessageBox.warning(self, "Beam Center Detection Unavailable", str(e))
+            x, y, diagnostics = kernel.ring_fit_center()
+            ring = (x, y)
+            state = (
+                "converged"
+                if diagnostics.get("converged")
+                else "stopped at max iterations"
+            )
+            self._ring_fit_note = (
+                f"{state} after {diagnostics.get('iterations', 0)} iterations"
+            )
+        except Exception as e:  # either method may fail; the other still counts
+            logger.warning(f"Ring fit failed: {e}")
+            ring = str(e)
+        try:
+            guess = None if None in current else current
+            symmetric = find_center_symmetric(kernel.detector_image, kernel.mask, guess)
+        except Exception as e:
+            logger.warning(f"Symmetry search failed: {e}")
+            symmetric = str(e)
+
+        chosen = self._choose_refined_center(current, ring, symmetric)
+        if chosen is None:
             return
+        try:
+            kernel.set_display_center(*chosen, source="fit")
         except ValueError as e:
-            logger.warning(f"Beam center detection failed: {e}")
-            self._refresh_partition_controls()
-            self.status_bar.showMessage("Beam center detection failed")
-            QMessageBox.warning(self, "Beam Center Detection Failed", str(e))
+            self.status_bar.showMessage(str(e))
+            QMessageBox.warning(self, "Beam Center Not Applied", str(e))
             return
+        cx, cy = kernel.get_center()
+        self.status_bar.showMessage(f"Beam center: ({cx:.2f}, {cy:.2f})")
+        self._after_center_change()
 
-        self._set_preview(None)  # a geometry commit
-        self._update_geometry_spinboxes()
-
-        converged = diagnostics.get("converged", False)
-        iterations = diagnostics.get("iterations", 0)
-        state = "converged" if converged else "stopped at max iterations"
-        self.status_bar.showMessage(
-            f"Beam center: ({cx:.2f}, {cy:.2f}) [{state} after {iterations} iterations]"
-        )
+    def _choose_refined_center(
+        self,
+        current: tuple[float | None, float | None],
+        ring: tuple[float, float] | str,
+        symmetric: tuple[float, float] | str,
+    ) -> tuple[float, float] | None:
+        """Show both results and return the one to apply, or None."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Find Beam Center")
+        cx, cy = current
+        lines = [
+            "Positions on the image.",
+            "Current: unknown" if cx is None else f"Current: ({cx:.2f}, {cy:.2f})",
+        ]
+        buttons: dict[object, tuple[float, float]] = {}
+        for name, result, note in (
+            ("Ring fit", ring, self._ring_fit_note),
+            ("Symmetry", symmetric, ""),
+        ):
+            if isinstance(result, str):
+                lines.append(f"{name}: failed ({result})")
+                continue
+            x, y = result
+            line = f"{name}: ({x:.2f}, {y:.2f})"
+            if cx is not None and cy is not None:
+                line += f", shift {np.hypot(x - cx, y - cy):.2f} px"
+            lines.append(f"{line}, {note}" if note else line)
+            button = box.addButton(
+                f"Apply {name.lower()}", QMessageBox.ButtonRole.AcceptRole
+            )
+            buttons[button] = result
+        box.setText("\n".join(lines))
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        return buttons.get(box.clickedButton())
 
     def _ring_tools_allowed(self) -> bool:
         """Whether ring and maximum searches suit the loaded pattern."""

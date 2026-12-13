@@ -8,6 +8,7 @@ import pytest
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtWidgets import QMessageBox
 
+import xpcsviewer.simplemask.simplemask_window as sm_window
 from xpcsviewer.simplemask import SimpleMaskWindow, simplemask_kernel
 from xpcsviewer.simplemask.roi_geometry import pixel_centre
 
@@ -354,3 +355,114 @@ def test_generate_that_moves_the_centre_says_the_beamstop_stayed(window):
     window.spin_bcx.setValue(6.0)
     window.action_generate_qmap.trigger()
     assert "Beamstop not moved" in window.status_bar.currentMessage()
+
+
+def _ring_image(cx, cy):
+    yy, xx = np.indices((200, 240))
+    return 1000.0 * np.exp(-((np.hypot(xx - cx, yy - cy) - 60) ** 2) / (2 * 1.5**2))
+
+
+@pytest.fixture
+def window_ring(
+    qtbot,
+):  # `_ring_image` and the geometry dict are copied locally in the GUI test file
+    w = SimpleMaskWindow()
+    qtbot.addWidget(w)
+    w.load_from_viewer(
+        _ring_image(126.0, 94.0),
+        {
+            "bcx": 100.0,
+            "bcy": 80.0,
+            "det_dist": 5000.0,
+            "pix_dim": 0.075,
+            "energy": 10.0,
+            "swing_angle_horizontal": 0.01,
+        },
+    )
+    return w
+
+
+def test_dialog_failure_of_one_method_still_offers_other(window_ring, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        sm_window,
+        "find_center_symmetric",
+        lambda *a, **k: (_ for _ in ()).throw(ValueError("flat")),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        window_ring,
+        "_choose_refined_center",
+        lambda current, ring, symmetric: seen.append((ring, symmetric)),
+        raising=False,
+    )
+    window_ring.btn_find_beam_center.click()
+    ring, symmetric = seen[0]
+    assert (
+        isinstance(ring, tuple) and isinstance(symmetric, str) and "flat" in symmetric
+    )
+
+
+def test_cancel_changes_nothing(window_ring, monkeypatch):
+    monkeypatch.setattr(
+        window_ring, "_choose_refined_center", lambda *a: None, raising=False
+    )
+    before = dict(window_ring.kernel.metadata)
+    window_ring.btn_find_beam_center.click()
+    assert window_ring.kernel.metadata == before
+
+
+def test_apply_symmetric_commits_display_centre(window_ring, monkeypatch):
+    # distinct from the ring fit's (126, 94), so the applied result is identifiable
+    monkeypatch.setattr(sm_window, "find_center_symmetric", lambda *a, **k: (130.0, 90.0))
+    monkeypatch.setattr(window_ring, "_choose_refined_center",
+                        lambda current, ring, symmetric: symmetric)
+    window_ring.btn_find_beam_center.click()
+    assert window_ring.kernel._display_center() == pytest.approx((130.0, 90.0))
+    source = window_ring.kernel.geometry_source()
+    assert source["bcx"] == source["bcy"] == "fit"
+
+
+def test_comparison_refused_when_ring_tools_are_not_allowed(window_ring, monkeypatch):
+    # Faked guard: 06 Task 7 makes it false for stype "Reflection". The handler is called directly,
+    # because a click on a disabled button is a no-op and would pass without testing the handler.
+    w = window_ring
+    monkeypatch.setattr(w, "_ring_tools_allowed", lambda: False)
+    fail = lambda *a, **k: pytest.fail(
+        "no ring fit, symmetry search, dialog or commit may run"
+    )
+    monkeypatch.setattr(w.kernel, "ring_fit_center", fail)
+    monkeypatch.setattr(w.kernel, "set_display_center", fail)
+    monkeypatch.setattr(w.kernel, "find_beam_center", fail)
+    monkeypatch.setattr(sm_window, "find_center_symmetric", fail, raising=False)
+    monkeypatch.setattr(w, "_choose_refined_center", fail, raising=False)
+    before = (dict(w.kernel.metadata), w.kernel.geometry_source())
+    w._on_find_beam_center()
+    assert w.status_bar.currentMessage() == "Not available for reflection geometry"
+    assert (dict(w.kernel.metadata), w.kernel.geometry_source()) == before
+
+
+def test_comparison_runs_when_ring_tools_are_allowed(window_ring, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        window_ring,
+        "_choose_refined_center",
+        lambda current, ring, symmetric: seen.append(ring) or None,
+        raising=False,
+    )
+    window_ring._on_find_beam_center()
+    assert len(seen) == 1 and isinstance(
+        seen[0], tuple
+    )  # the allowed path still reaches the dialog
+
+
+def test_find_beam_center_without_kernel_says_load_data_first(window, monkeypatch):
+    monkeypatch.setattr(
+        window,
+        "_choose_refined_center",
+        lambda *a: pytest.fail("no dialog"),
+        raising=False,
+    )
+    window.kernel = None
+    window._on_find_beam_center()
+    assert window.status_bar.currentMessage() == "Load data first"
