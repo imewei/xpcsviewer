@@ -187,6 +187,19 @@ def setup_ui(window) -> None:
     window.spin_energy.setToolTip("X-ray energy")
     geometry_layout.addRow("Energy:", window.spin_energy)
 
+    # Detector swing angles
+    for name, label, axis in (
+        ("spin_swing_h", "Swing H:", "horizontal"),
+        ("spin_swing_v", "Swing V:", "vertical"),
+    ):
+        spin = QDoubleSpinBox()
+        spin.setRange(-89.9, 89.9)
+        spin.setDecimals(6)
+        spin.setSuffix(" deg")
+        spin.setToolTip(f"Detector swing angle, {axis}")
+        setattr(window, name, spin)
+        geometry_layout.addRow(label, spin)
+
     right_layout.addWidget(geometry_group)
 
     window.mask_tabs = _build_mask_tabs(window)

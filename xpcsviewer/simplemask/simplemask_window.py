@@ -8,7 +8,7 @@ import logging
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 import numpy as np
@@ -143,6 +143,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     spin_det_dist: QDoubleSpinBox
     spin_pix_dim: QDoubleSpinBox
     spin_energy: QDoubleSpinBox
+    spin_swing_h: QDoubleSpinBox
+    spin_swing_v: QDoubleSpinBox
     spin_dq_num: QSpinBox
     spin_sq_num: QSpinBox
     spin_dp_num: QSpinBox
@@ -216,6 +218,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             "det_dist": self.spin_det_dist,
             "pix_dim": self.spin_pix_dim,
             "energy": self.spin_energy,
+            "swing_angle_horizontal": self.spin_swing_h,
+            "swing_angle_vertical": self.spin_swing_v,
         }
         self._committed_geometry: dict[str, float] = {}
 
@@ -1006,6 +1010,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 )
             else:
                 self.status_bar.showMessage("Raw file loaded", 3000)
+                self._show_geometry_warning()
         finally:
             self._raw_open_committing = False
             pending = self._pending_viewer_load
@@ -1446,9 +1451,13 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         if self.kernel is None:
             return
 
+        refused = self._unshowable_geometry()
         for key, field in self._geometry_fields.items():
             value = self.kernel.metadata.get(key)
-            if value is not None:
+            # A file without swing keys means no swing, not the last file's.
+            if value is None and key.startswith("swing_angle_"):
+                value = 0.0
+            if value is not None and key not in refused:
                 previous = field.blockSignals(True)
                 try:
                     field.setValue(float(value))
@@ -1456,6 +1465,46 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                     field.blockSignals(previous)
             self._committed_geometry[key] = field.value()
         self._on_geometry_changed()
+        self._refresh_assumed_markers()
+        if refused:
+            self._show_geometry_warning()
+
+    def _unshowable_geometry(self) -> list[str]:
+        """Geometry keys whose value its field cannot hold without clamping."""
+        if self.kernel is None:
+            return []
+        return [
+            key
+            for key, field in self._geometry_fields.items()
+            if (value := self.kernel.metadata.get(key)) is not None
+            and not field.minimum() <= float(value) <= field.maximum()
+        ]
+
+    def label_for(self, key: str) -> QLabel:
+        """Return the form label of a geometry field."""
+        field = self._geometry_fields[key]
+        layout = cast(QFormLayout, field.parentWidget().layout())
+        return cast(QLabel, layout.labelForField(field))
+
+    def _refresh_assumed_markers(self) -> None:
+        """Mark the labels of the keys the kernel holds as assumed."""
+        assumed = self.kernel.assumed_geometry() if self.kernel else frozenset()
+        for key in self._geometry_fields:
+            label = self.label_for(key)
+            text = label.text().removesuffix(" (assumed)")
+            label.setText(f"{text} (assumed)" if key in assumed else text)
+
+    def _show_geometry_warning(self) -> None:
+        """Name assumed and unshown geometry in the status bar, if any."""
+        if self.kernel is None:
+            return
+        notes = []
+        if refused := self._unshowable_geometry():
+            notes.append(f"outside the field range, not shown: {', '.join(refused)}")
+        if assumed := sorted(self.kernel.assumed_geometry()):
+            notes.append(f"assumed: {', '.join(assumed)}")
+        if notes:
+            self.status_bar.showMessage("Geometry " + "; ".join(notes))
 
     def _refresh_mask_display(self) -> None:
         """Refresh display with optional mask overlay (legacy method)."""
@@ -1679,6 +1728,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         if detector_image is None:
             if self.kernel is not None:
                 self.kernel.clear_data()
+                self._refresh_assumed_markers()
             self._detector_image = None
             self._set_preview(None)
             self._committed_geometry.clear()
@@ -1743,6 +1793,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
             # Populate spinboxes with any available values
             self._update_geometry_spinboxes()
+            self._show_geometry_warning()
 
             logger.info(
                 f"Loaded detector image {shape} without Q-map (missing geometry)"
@@ -1776,6 +1827,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 self.status_bar.showMessage(
                     f"Loaded {shape[1]}x{shape[0]} detector image"
                 )
+                self._show_geometry_warning()
             # Title-change listeners can synchronously load a different image.
             self.mark_saved()
 
