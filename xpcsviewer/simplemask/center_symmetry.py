@@ -19,7 +19,7 @@ _MIN_HALF_SIZE = 8
 
 def _centroid(work: np.ndarray) -> np.ndarray:
     """Intensity-weighted ``(row, col)`` of ``work``."""
-    rows, cols = np.indices(work.shape, sparse=True)
+    rows, cols = np.ogrid[: work.shape[0], : work.shape[1]]
     total = work.sum()
     return np.array([(work * rows).sum() / total, (work * cols).sum() / total])
 
@@ -28,10 +28,10 @@ def _refine(
     work: np.ndarray, mask: np.ndarray, center: np.ndarray, max_radius: int | None
 ) -> np.ndarray:
     """One cross-correlation of the crop around ``center`` with its rotation."""
-    row, col = (
+    row, col = [
         int(np.clip(np.round(c), 0, n - 1))
         for c, n in zip(center, work.shape, strict=True)
-    )
+    ]
     half = min(row, work.shape[0] - 1 - row, col, work.shape[1] - 1 - col)
     if max_radius is not None:
         half = min(half, int(max_radius))

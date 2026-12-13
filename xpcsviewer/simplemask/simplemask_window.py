@@ -1365,7 +1365,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             self.status_bar.showMessage("Not available for reflection geometry")
             return
         kernel = self.kernel
-        if kernel is None or not kernel.is_ready():
+        if kernel is None or kernel.detector_image is None or not kernel.is_ready():
             self.status_bar.showMessage("Load data first")
             return
 
@@ -1388,7 +1388,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             logger.warning(f"Ring fit failed: {e}")
             ring = str(e)
         try:
-            guess = None if None in current else current
+            guess = None if None in current else cast(tuple[float, float], current)
             symmetric = find_center_symmetric(kernel.detector_image, kernel.mask, guess)
         except Exception as e:
             logger.warning(f"Symmetry search failed: {e}")
@@ -1672,7 +1672,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     def label_for(self, key: str) -> QLabel:
         """Return the form label of a geometry field."""
         field = self._geometry_fields[key]
-        layout = cast(QFormLayout, field.parentWidget().layout())
+        layout = cast(QFormLayout, cast(QWidget, field.parentWidget()).layout())
         return cast(QLabel, layout.labelForField(field))
 
     def _refresh_assumed_markers(self) -> None:

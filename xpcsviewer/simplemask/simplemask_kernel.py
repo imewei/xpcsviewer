@@ -1679,4 +1679,5 @@ class SimpleMaskKernel:
         """
         x, y, diagnostics = self.ring_fit_center(intensity_threshold)
         self.set_display_center(x, y, source="fit")
-        return (*self.get_center(), diagnostics)
+        # The stored centre, as set_display_center has just converted it.
+        return (*self.display_to_metadata(x, y), diagnostics)

@@ -213,7 +213,7 @@ def setup_ui(window) -> None:
     geometry_layout.addRow("Energy:", window.spin_energy)
 
     # Detector swing angles
-    for name, label, axis in (
+    for name, text, axis in (
         ("spin_swing_h", "Swing H:", "horizontal"),
         ("spin_swing_v", "Swing V:", "vertical"),
     ):
@@ -223,7 +223,7 @@ def setup_ui(window) -> None:
         spin.setSuffix(" deg")
         spin.setToolTip(f"Detector swing angle, {axis}")
         setattr(window, name, spin)
-        geometry_layout.addRow(label, spin)
+        geometry_layout.addRow(text, spin)
 
     right_layout.addWidget(geometry_group)
 
