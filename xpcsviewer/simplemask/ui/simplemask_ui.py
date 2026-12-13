@@ -308,7 +308,16 @@ def setup_ui(window) -> None:
     set_button_style(window.btn_save_partition, "secondary")
     set_button_style(window.btn_toggle_partition, "secondary")
 
-    splitter.addWidget(right_panel)
+    # The panel scrolls when the window is short, instead of squeezing its fields.
+    right_scroll = QtWidgets.QScrollArea()
+    right_scroll.setWidgetResizable(True)
+    right_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+    right_scroll.setWidget(right_panel)
+    right_scroll.setMinimumWidth(
+        right_panel.minimumSizeHint().width()
+        + right_scroll.verticalScrollBar().sizeHint().width()
+    )
+    splitter.addWidget(right_scroll)
 
     # Set splitter sizes (70% image, 30% controls)
     splitter.setSizes([700, 300])

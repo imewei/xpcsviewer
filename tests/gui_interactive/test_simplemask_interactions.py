@@ -560,3 +560,11 @@ def test_readout_shows_the_displayed_value(window, qtbot):
     window.kernel.show_location(pos)
     message = window.status_bar.currentMessage()
     assert "I=99.0" in message and "shown=2.000" in message  # log10(99 + 1)
+
+
+def test_geometry_fields_are_not_squeezed_at_the_default_size(window, qtbot):
+    window.show()
+    qtbot.waitExposed(window)
+    qtbot.wait(50)
+    for key, field in window._geometry_fields.items():
+        assert field.height() >= field.sizeHint().height(), key
