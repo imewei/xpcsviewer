@@ -1,7 +1,7 @@
 """Mask panel of the SimpleMask window: preview and apply for each mask tab.
 
-A mixin, not a separate object: the window's widgets, preview state and
-patched methods stay on the window instance.
+A mixin, not a separate object: the widgets and preview state stay on the
+window instance, and the window inherits these methods.
 """
 
 import logging
