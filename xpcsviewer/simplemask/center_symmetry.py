@@ -11,17 +11,11 @@ that cannot run raises instead of returning the guess or the image centre.
 from __future__ import annotations
 
 import numpy as np
+from scipy import ndimage
 from skimage.registration import phase_cross_correlation
 
 # Symmetric crops smaller than this half-size (pixels) are too small to refine on.
 _MIN_HALF_SIZE = 8
-
-
-def _centroid(work: np.ndarray) -> np.ndarray:
-    """Intensity-weighted ``(row, col)`` of ``work``."""
-    rows, cols = np.ogrid[: work.shape[0], : work.shape[1]]
-    total = work.sum()
-    return np.array([(work * rows).sum() / total, (work * cols).sum() / total])
 
 
 def _refine(
@@ -40,12 +34,15 @@ def _refine(
 
     window = np.s_[row - half : row + half + 1, col - half : col + half + 1]
     crop, valid = work[window], mask[window]
-    crop = crop - (crop[valid].min() if valid.any() else crop.min())
+    # A flat or fully masked square would "find" the starting point again.
+    if not valid.any() or np.ptp(crop[valid]) == 0:
+        raise ValueError("nothing to compare around the centre")
+    crop = crop - crop[valid].min()
     masks: dict[str, np.ndarray] = {}
     if valid.mean() < 0.98:
         masks = {"reference_mask": valid, "moving_mask": np.flip(valid)}
-    # skimage's default phase normalisation returns a zero shift, i.e. the
-    # starting guess, on smooth patterns; upstream relies on the default.
+    # Phase normalisation, skimage's default, returns a zero shift (the starting
+    # guess) on smooth patterns, so it is turned off.
     result = phase_cross_correlation(
         crop,
         np.flip(crop),
@@ -82,7 +79,8 @@ def find_center_symmetric(
 
     Raises:
         ValueError: With no positive pixel, a flat image, a guess outside the
-            image, or a centre too close to the edge to compare.
+            image, a centre too close to the edge, nothing to compare around
+            it, or a search that does not converge.
     """
     image = np.asarray(image, float)
     valid = np.isfinite(image)
@@ -99,7 +97,7 @@ def find_center_symmetric(
     work = (work - work.min()) / span
 
     if center_guess_xy is None:
-        center = _centroid(work)
+        center = np.array(ndimage.center_of_mass(work))
     else:
         x, y = center_guess_xy
         # Searching elsewhere would return a confident centre for another point.
@@ -107,8 +105,14 @@ def find_center_symmetric(
             raise ValueError("the starting centre is outside the image")
         center = np.array([y, x], float)
 
+    history = [center]
     for _ in range(max_iter):
-        previous, center = center, _refine(work, valid, center, max_radius)
-        if np.hypot(*(center - previous)) < tol:
+        center = _refine(work, valid, center, max_radius)
+        history.append(center)
+        if np.hypot(*(center - history[-2])) < tol:
             break
+    else:
+        # Half-pixel jitter is settled; a walk or a cycle is not.
+        if np.hypot(*np.ptp(history[-4:], axis=0)) >= 1:
+            raise ValueError("the symmetry search did not converge")
     return float(center[1]), float(center[0])

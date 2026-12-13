@@ -37,7 +37,7 @@ def test_reapply_moves_disc(kernel):
 def test_beamstop_uses_display_centre_with_swing():
     kernel = make_kernel()
     out = kernel.apply_beamstop(10.0)
-    assert np.array_equal(~out, beamstop_disc(SHAPE, kernel._display_center(), 10.0))
+    assert np.array_equal(~out, beamstop_disc(SHAPE, kernel.display_center(), 10.0))
     assert (
         not out[80, 112] and out[80, 100]
     )  # the unswung (bcx, bcy) = (100, 80) is not the centre
@@ -80,3 +80,18 @@ def test_disc_covering_every_pixel_refused_and_changes_nothing(kernel):
     with pytest.raises(EmptyMaskError):
         kernel.apply_beamstop(100.0)  # radius 50 covers the 8x8 image
     assert kernel.mask.all() and kernel.mask_kernel.mask_ptr == ptr
+
+
+@pytest.mark.parametrize("assumed", ["bcx", "bcy"])
+def test_beamstop_refused_around_an_assumed_centre(assumed):
+    kernel = make_kernel(drop=(assumed,))
+    before = kernel.mask.copy()
+    with pytest.raises(ValueError, match="assumed"):
+        kernel.apply_beamstop(10.0)
+    assert np.array_equal(kernel.mask, before)
+
+
+def test_beamstop_refused_when_a_swung_disc_would_use_an_assumed_distance():
+    kernel = make_kernel(drop=("det_dist",))
+    with pytest.raises(ValueError, match="det_dist"):
+        kernel.apply_beamstop(10.0)

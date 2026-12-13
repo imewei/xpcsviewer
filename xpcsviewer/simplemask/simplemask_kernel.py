@@ -1056,7 +1056,7 @@ class SimpleMaskKernel:
             return
 
         self.hdl.clear()
-        center = self._display_center()
+        center = self.display_center()
 
         # Create display data (original + mask overlay)
         # Convert to NumPy to guard against JAX arrays at PyQtGraph boundary (BUG-027)
@@ -1220,7 +1220,7 @@ class SimpleMaskKernel:
         if label is not None and label in self.hdl.roi_items:
             self.hdl.remove_item(label)
 
-        bcx, bcy = self._display_center()
+        bcx, bcy = self.display_center()
         if bcx is None or bcy is None or bcx < 0 or bcy < 0:
             cx, cy = float(self.shape[1] // 2), float(self.shape[0] // 2)
         elif bcx > self.shape[1] or bcy > self.shape[0]:
@@ -1404,7 +1404,7 @@ class SimpleMaskKernel:
         s_map = ensure_numpy(static_map["static_roi_map"])
         validate_partition_maps(self.mask, d_map, s_map)
 
-        center = self._display_center()
+        center = self.display_center()
 
         # Warn when using default physical constants
         _defaults = {"pix_dim": 0.075, "energy": 10.0, "det_dist": 5000.0}
@@ -1534,7 +1534,7 @@ class SimpleMaskKernel:
             scale * float(np.tan(np.deg2rad(swing_v))),
         )
 
-    def _display_center(self) -> tuple[float | None, float | None]:
+    def display_center(self) -> tuple[float | None, float | None]:
         """Beam position on the detector, as pySimpleMask saves it.
 
         The metadata centre is the direct-beam pixel of an unswung detector; a
@@ -1550,13 +1550,23 @@ class SimpleMaskKernel:
         return (bcx + shift_x, bcy + shift_y)
 
     def display_to_metadata(self, x: float, y: float) -> tuple[float, float]:
-        """Invert ``_display_center``: detector position to stored centre."""
+        """Invert ``display_center``: detector position to stored centre."""
         shift_x, shift_y = self._swing_shift()
         return (x - shift_x, y - shift_y)
 
     def _require_current_qmap(self) -> None:
         if self._geometry_pending or self.qmap is None:
             raise ValueError("Generate Q-map to apply geometry changes first.")
+
+    def _require_known_swing(self) -> None:
+        """Refuse a swing correction built on an assumed distance or pixel size."""
+        if self._swing_shift() == (0.0, 0.0):
+            return
+        if assumed := self.assumed_geometry() & {"det_dist", "pix_dim"}:
+            raise ValueError(
+                f"Confirm {', '.join(sorted(assumed))} first: the swing "
+                "correction depends on it."
+            )
 
     def set_display_center(
         self, x: float, y: float, *, source: Literal["user", "fit"] = "user"
@@ -1578,13 +1588,7 @@ class SimpleMaskKernel:
         if source not in ("user", "fit"):
             raise ValueError(f"A centre source is 'user' or 'fit', not {source!r}.")
         self._require_current_qmap()
-        if self._swing_shift() != (0.0, 0.0):
-            assumed = self.assumed_geometry() & {"det_dist", "pix_dim"}
-            if assumed:
-                raise ValueError(
-                    f"Confirm {', '.join(sorted(assumed))} first: the swing "
-                    "correction depends on it."
-                )
+        self._require_known_swing()
         bcx, bcy = self.display_to_metadata(float(x), float(y))
         self.update_parameters({"bcx": bcx, "bcy": bcy}, source=source)
 
@@ -1614,15 +1618,21 @@ class SimpleMaskKernel:
 
         Raises:
             ValueError: For a diameter that is not finite and positive, without
-                data or a centre, or while geometry is pending.
+                data or a centre, while geometry is pending, with an assumed
+                centre, or swung with an assumed distance or pixel size.
             EmptyMaskError: The disc would exclude every pixel; nothing changed.
         """
         if not (np.isfinite(diameter_px) and diameter_px > 0):
             raise ValueError("beamstop diameter must be finite and positive")
-        x, y = self._display_center()
+        x, y = self.display_center()
         if x is None or y is None or self.mask_kernel is None:
             raise ValueError("No beam centre: load data first.")
         self._require_current_qmap()
+        if assumed := self.assumed_geometry() & {"bcx", "bcy"}:
+            raise ValueError(
+                f"Set the beam centre first: {', '.join(sorted(assumed))} assumed."
+            )
+        self._require_known_swing()
         disc = beamstop_disc(self.mask_kernel.shape, (x, y), diameter_px)
         self.mask_kernel.evaluate("mask_beamstop", arr=disc)
         return self.apply_layer("mask_beamstop")
@@ -1649,7 +1659,7 @@ class SimpleMaskKernel:
             raise RuntimeError("No detector image loaded.")
         self._require_current_qmap()
 
-        shown_x, shown_y = self._display_center()
+        shown_x, shown_y = self.display_center()
         initial_center = None
         if shown_x is not None and shown_y is not None:
             initial_center = (shown_x, shown_y)

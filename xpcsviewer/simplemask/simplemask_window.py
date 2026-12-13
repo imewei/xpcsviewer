@@ -4,11 +4,13 @@ This module provides the main QMainWindow for SimpleMask integration
 with XPCS Viewer. The mask panel's tab handlers are in ``mask_panel``.
 """
 
+from __future__ import annotations
+
 import logging
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 import numpy as np
@@ -57,7 +59,7 @@ from xpcsviewer.simplemask.mask_io import (
     list_mask_datasets,
     read_mask,
 )
-from xpcsviewer.simplemask.mask_panel import MaskPanelMixin
+from xpcsviewer.simplemask.mask_panel import MaskPanelMixin, PreviewTab
 from xpcsviewer.simplemask.partition_file import PartitionUnavailableError
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI
 from xpcsviewer.simplemask.raw_file_worker import (
@@ -75,6 +77,9 @@ from xpcsviewer.simplemask.ui.simplemask_ui import (
 from xpcsviewer.simplemask.utils import PartitionValidationError
 from xpcsviewer.utils.atomic_publish import FileIdentity, file_identity
 from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
+
+if TYPE_CHECKING:
+    from pyqtgraph.GraphicsScene.mouseEvents import MouseClickEvent
 
 logger = logging.getLogger(__name__)
 
@@ -188,8 +193,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self._standalone = standalone
         self._start_directory: str | None = None
         self.kernel: SimpleMaskKernel | None = None
-        # The one current preview as (tab, result); assigned only by _set_preview.
-        self._preview: tuple[str, object] | None = None
+        # The one current preview as (tab, result); later set only by _set_preview.
+        self._preview: tuple[PreviewTab, object] | None = None
         self._unsaved_changes = False
         self._detector_image: NDArray[np.float64] | None = None
         self._current_tool: str | None = None
@@ -1281,17 +1286,19 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             self.status_bar.showMessage("Load data first")
             return
 
+        # A refused field still shows an older value: send it only once edited.
+        refused = self._unshowable_geometry()
         new_metadata = {
             key: field.value()
             for key, field in self._geometry_fields.items()
-            if self.kernel.qmap is None
+            if (self.kernel.qmap is None and key not in refused)
             or field.value() != self._committed_geometry[key]
         }
         # Pressing Generate accepts the shown value of every assumed field.
         for key in self.kernel.assumed_geometry():
             new_metadata[key] = self._geometry_fields[key].value()
 
-        shown_center = self.kernel._display_center()
+        shown_center = self.kernel.display_center()
         try:
             self.kernel.update_parameters(new_metadata)
         except ValueError as e:
@@ -1307,7 +1314,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
         self._set_preview(None)  # a geometry commit
         self._update_geometry_spinboxes()
-        moved = shown_center != self.kernel._display_center()
+        moved = shown_center != self.kernel.display_center()
         qmap = self.kernel.qmap
         # Initialize mask_kernel if this is the first successful Q-map computation
         # (happens when initial load failed due to missing geometry)
@@ -1379,7 +1386,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         ring: tuple[float, float] | str
         symmetric: tuple[float, float] | str
         self._ring_fit_note = ""
-        current = kernel._display_center()
+        shown = kernel.display_center()
+        current = None if None in shown else cast(tuple[float, float], shown)
         try:
             x, y, diagnostics = kernel.ring_fit_center()
             ring = (x, y)
@@ -1392,16 +1400,16 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 f"{state} after {diagnostics.get('iterations', 0)} iterations"
             )
         except Exception as e:  # either method may fail; the other still counts
-            logger.warning(f"Ring fit failed: {e}")
+            logger.warning(f"Ring fit failed: {e}", exc_info=True)
             ring = str(e)
         try:
             # An assumed centre is no guess; the search starts at the centroid.
             guess = None
-            if None not in current and not {"bcx", "bcy"} & kernel.assumed_geometry():
-                guess = cast(tuple[float, float], current)
+            if not {"bcx", "bcy"} & kernel.assumed_geometry():
+                guess = current
             symmetric = find_center_symmetric(kernel.detector_image, kernel.mask, guess)
         except Exception as e:
-            logger.warning(f"Symmetry search failed: {e}")
+            logger.warning(f"Symmetry search failed: {e}", exc_info=True)
             symmetric = str(e)
 
         image, metadata = kernel.detector_image, kernel.metadata
@@ -1431,17 +1439,18 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
     def _choose_refined_center(
         self,
-        current: tuple[float | None, float | None],
+        current: tuple[float, float] | None,
         ring: tuple[float, float] | str,
         symmetric: tuple[float, float] | str,
     ) -> tuple[float, float] | None:
         """Show both results and return the one to apply, or None."""
         box = QMessageBox(self)
         box.setWindowTitle("Find Beam Center")
-        cx, cy = current
         lines = [
             "Positions on the image.",
-            "Current: unknown" if cx is None else f"Current: ({cx:.2f}, {cy:.2f})",
+            "Current: unknown"
+            if current is None
+            else f"Current: ({current[0]:.2f}, {current[1]:.2f})",
         ]
         buttons: dict[object, tuple[float, float]] = {}
         for name, result, note in (
@@ -1453,8 +1462,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 continue
             x, y = result
             line = f"{name}: ({x:.2f}, {y:.2f})"
-            if cx is not None and cy is not None:
-                line += f", shift {np.hypot(x - cx, y - cy):.2f} px"
+            if current is not None:
+                line += f", shift {np.hypot(x - current[0], y - current[1]):.2f} px"
             lines.append(f"{line}, {note}" if note else line)
             button = box.addButton(
                 f"Apply {name.lower()}", QMessageBox.ButtonRole.AcceptRole
@@ -1467,7 +1476,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
     def _ring_tools_allowed(self) -> bool:
         """Whether ring and maximum searches suit the loaded pattern."""
-        return True  # reflection geometry (project 06) narrows this
+        return True  # reflection geometry is not supported yet
 
     def _on_goto_max(self) -> None:
         """Put the beam centre on the brightest unmasked pixel."""
@@ -1502,7 +1511,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             return
         self._after_center_change()
 
-    def _on_scene_clicked(self, event: Any) -> None:
+    def _on_scene_clicked(self, event: MouseClickEvent) -> None:
         """Double-click: Shift sets the centre, plain picks a pixel."""
         if not event.double() or self._raw_file_worker is not None:
             return
@@ -1564,7 +1573,6 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self._ensure_mask_overlay_visible()
         self._set_preview(None)
         self._refresh_mask_display()
-        self._refresh_partition_controls()
         self.status_bar.showMessage("Applied beamstop to mask")
 
     def _on_compute_partition(self) -> None:
@@ -1704,12 +1712,17 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         return cast(QLabel, layout.labelForField(field))
 
     def _refresh_assumed_markers(self) -> None:
-        """Mark the labels of the keys the kernel holds as assumed."""
+        """Mark the labels of assumed keys and of values their field cannot hold."""
         assumed = self.kernel.assumed_geometry() if self.kernel else frozenset()
+        refused = self._unshowable_geometry()
         for key in self._geometry_fields:
             label = self.label_for(key)
-            text = label.text().removesuffix(" (assumed)")
-            label.setText(f"{text} (assumed)" if key in assumed else text)
+            text = label.text().removesuffix(" (assumed)").removesuffix(" (not shown)")
+            if key in refused:
+                text += " (not shown)"
+            elif key in assumed:
+                text += " (assumed)"
+            label.setText(text)
 
     def _show_geometry_warning(self) -> None:
         """Name assumed and unshown geometry in the status bar, if any."""
@@ -1755,7 +1768,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             or self._detector_image is None
         ):
             return
-        x, y = self.kernel._display_center()
+        x, y = self.kernel.display_center()
         if x is None or y is None:
             return
         rows, cols = self._detector_image.shape

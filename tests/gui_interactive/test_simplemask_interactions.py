@@ -1,6 +1,5 @@
 """Mask editor interactions: centre actions, geometry and display controls."""
 
-# tests/gui_interactive/test_simplemask_interactions.py (new file; Tasks 3, 4, 6 and 7 add to it)
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,6 +9,7 @@ from PySide6.QtWidgets import QMessageBox
 
 import xpcsviewer.simplemask.simplemask_window as sm_window
 from xpcsviewer.simplemask import SimpleMaskWindow, simplemask_kernel
+from xpcsviewer.simplemask.area_mask import beamstop_disc
 from xpcsviewer.simplemask.roi_geometry import pixel_centre
 
 GEOM = {"bcx": 4.0, "bcy": 4.0, "det_dist": 5000.0, "pix_dim": 0.075, "energy": 10.0}
@@ -44,7 +44,7 @@ def window_swung(window):  # 21x21 image, swung detector, display centre ~(16.6,
 
 def test_negative_centre_is_shown_not_clamped(
     window,
-):  # baseline, green before the task
+):
     window.load_from_viewer(np.ones((8, 8)), {**GEOM, "bcx": -40.0})
     assert window.spin_bcx.value() == -40.0
 
@@ -125,7 +125,7 @@ def test_swing_field_does_not_carry_over_to_the_next_file(window):
 
 def test_goto_max_commits_display_centre_with_swing(window_swung):
     window_swung.btn_goto_max.click()
-    assert window_swung.kernel._display_center() == pytest.approx((13, 6))
+    assert window_swung.kernel.display_center() == pytest.approx((13, 6))
     assert window_swung.kernel.geometry_source()["bcx"] == "user"
     assert (
         window_swung.kernel.qmap is not None
@@ -152,7 +152,7 @@ def test_swap_on_assumed_centre_is_reported_not_applied(window):
 
 
 def test_goto_max_refused_when_ring_tools_are_not_allowed(window_swung, monkeypatch):
-    # The reflection reader does not exist yet; 06 Task 7 makes this guard false for stype "Reflection".
+    # No reflection reader yet, so the guard is always true for loaded data.
     # The guard is faked here, and the handler is called directly because a click on a disabled button is a no-op.
     from xpcsviewer.simplemask import simplemask_window as window_module
 
@@ -195,7 +195,7 @@ def test_goto_max_refused_while_pending(window_swung):
     assert w.kernel.metadata == before and "Q-map" in w.status_bar.currentMessage()
 
 
-TAB_THRESHOLD, TAB_PIXELS = 1, 2  # mask-editing Task 6 tab indices
+TAB_THRESHOLD, TAB_PIXELS = 1, 2  # mask panel tab indices
 
 
 def _show(w, qtbot):
@@ -237,7 +237,7 @@ def clicks(window, qtbot, monkeypatch):
 def test_shift_double_click_sets_display_centre(window, clicks):
     _click(window, 3, 2, shift=True)
     assert clicks.centre == [(3, 2, {"source": "user"})] and clicks.pixels == []
-    assert window.kernel._display_center() == pytest.approx((3.0, 2.0))
+    assert window.kernel.display_center() == pytest.approx((3.0, 2.0))
     assert window.kernel.geometry_source()["bcx"] == "user"
     assert (window.spin_bcx.value(), window.spin_bcy.value()) == pytest.approx(
         (3.0, 2.0)
@@ -249,7 +249,7 @@ def test_shift_double_click_on_swung_detector_stores_the_unswung_centre(
 ):
     w = _show(window_swung, qtbot)
     _click(w, 13, 6, shift=True)
-    assert w.kernel._display_center() == pytest.approx((13.0, 6.0))
+    assert w.kernel.display_center() == pytest.approx((13.0, 6.0))
     assert w.kernel.metadata["bcx"] == pytest.approx(
         13.0 - 11.64, abs=0.05
     )  # swing subtracted
@@ -423,13 +423,13 @@ def test_apply_symmetric_commits_display_centre(window_ring, monkeypatch):
         lambda current, ring, symmetric: symmetric,
     )
     window_ring.btn_find_beam_center.click()
-    assert window_ring.kernel._display_center() == pytest.approx((130.0, 90.0))
+    assert window_ring.kernel.display_center() == pytest.approx((130.0, 90.0))
     source = window_ring.kernel.geometry_source()
     assert source["bcx"] == source["bcy"] == "fit"
 
 
 def test_comparison_refused_when_ring_tools_are_not_allowed(window_ring, monkeypatch):
-    # Faked guard: 06 Task 7 makes it false for stype "Reflection". The handler is called directly,
+    # Faked guard: reflection geometry is not supported yet. The handler is called directly,
     # because a click on a disabled button is a no-op and would pass without testing the handler.
     w = window_ring
     monkeypatch.setattr(w, "_ring_tools_allowed", lambda: False)
@@ -477,7 +477,7 @@ def test_marker_at_display_centre_survives_redraw(window_swung):
     window_swung._refresh_display()
     xs, ys = window_swung.image_view.roi_items["center"].getData()
     expected = pixel_centre(
-        window_swung.image_view.imageItem, *window_swung.kernel._display_center()
+        window_swung.image_view.imageItem, *window_swung.kernel.display_center()
     )
     assert (xs[0], ys[0]) == pytest.approx(expected)
 
@@ -501,7 +501,7 @@ def test_marker_toggle(window):
 def test_marker_removed_when_centre_moves_out_of_bounds(window, monkeypatch):
     window.load_from_viewer(np.ones((8, 8)), GEOM)
     assert "center" in window.image_view.roi_items
-    monkeypatch.setattr(window.kernel, "_display_center", lambda: (-40.0, 4.0))
+    monkeypatch.setattr(window.kernel, "display_center", lambda: (-40.0, 4.0))
     window._refresh_display()
     assert (
         "center" not in window.image_view.roi_items
@@ -640,3 +640,87 @@ def test_symmetry_search_ignores_an_assumed_centre(window, monkeypatch):
     window.btn_find_beam_center.click()
     symmetric = offered[0][2]
     assert symmetric == pytest.approx((90.0, 60.0), abs=1.0), symmetric
+
+
+@pytest.mark.parametrize(
+    "choice,expected",
+    [
+        ("Apply ring fit", (1.0, 2.0)),
+        ("Apply symmetry", (3.0, 4.0)),
+        ("Cancel", None),
+    ],
+)
+def test_the_dialog_returns_the_result_that_was_clicked(
+    window, monkeypatch, choice, expected
+):
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: 0)
+    monkeypatch.setattr(
+        QMessageBox,
+        "clickedButton",
+        lambda box: next(
+            b for b in box.buttons() if b.text().replace("&", "") == choice
+        ),
+    )
+    chosen = window._choose_refined_center((0.0, 0.0), (1.0, 2.0), (3.0, 4.0))
+    assert chosen == expected
+
+
+def test_the_dialog_has_no_button_for_a_failed_method(window, monkeypatch):
+    offered = []
+
+    def record(box):
+        offered.extend(b.text().replace("&", "") for b in box.buttons())
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", record)
+    window._choose_refined_center(None, "no ring", (3.0, 4.0))
+    assert sorted(offered) == ["Apply symmetry", "Cancel"]
+
+
+def test_apply_beamstop_masks_the_chosen_diameter_and_marks_unsaved(window):
+    window.load_from_viewer(_peak_image(), dict(GEOM))
+    assert not window.has_unsaved_changes()
+    window.spin_beamstop_diameter.setValue(5)
+    window.btn_apply_beamstop.click()
+    assert window.has_unsaved_changes()
+    disc = beamstop_disc((21, 21), (4.0, 4.0), 5.0)
+    assert np.array_equal(~window.kernel.mask, disc)
+    window.mark_saved()  # no close prompt at teardown
+
+
+def test_a_centre_change_drops_the_pending_preview(window):
+    window.load_from_viewer(_peak_image(), dict(GEOM))
+    window.btn_preview_threshold.click()
+    assert window._preview is not None
+    window.btn_goto_max.click()
+    assert window._preview is None
+
+
+def test_a_centre_change_moves_the_marker(window):
+    # No preview pending: dropping one would redraw and hide a missing redraw.
+    window.load_from_viewer(_peak_image(), dict(GEOM))
+    window.btn_goto_max.click()
+    x, y = window.image_view.roi_items["center"].getData()
+    expected = pixel_centre(window.image_view.imageItem, 13, 6)
+    assert (x[0], y[0]) == pytest.approx(expected)
+
+
+def test_vertical_swing_is_shown_and_applied(window):
+    window.load_from_viewer(_peak_image(), {**SWUNG_GEOM, "swing_angle_vertical": 0.02})
+    assert window.spin_swing_h.value() == 0.01
+    assert window.spin_swing_v.value() == 0.02
+    window.spin_swing_v.setValue(0.03)
+    window._on_generate_qmap()
+    assert window.kernel.metadata["swing_angle_vertical"] == 0.03
+    assert window.kernel.metadata["swing_angle_horizontal"] == 0.01
+
+
+def test_a_refused_value_is_marked_and_generate_does_not_replace_it(window):
+    window.load_from_viewer(np.ones((8, 8)), dict(GEOM))
+    window.load_from_viewer(np.ones((8, 8)), {**GEOM, "bcx": 2e6})
+    assert window.label_for("bcx").text().endswith("(not shown)")
+    window.kernel.qmap = None  # as after a failed build: Generate sends every field
+    window._on_generate_qmap()
+    assert window.kernel.metadata["bcx"] == 2e6
+    window.load_from_viewer(np.ones((8, 8)), dict(GEOM))
+    assert "(not shown)" not in window.label_for("bcx").text()

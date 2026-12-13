@@ -11,7 +11,7 @@ from ._centre_fixtures import SHAPE, make_kernel, ring_kernel
 
 def test_display_round_trip_with_swing():
     kernel = make_kernel()
-    x, y = kernel._display_center()
+    x, y = kernel.display_center()
     assert x == pytest.approx(100.0 + 11.6, abs=0.1)  # the swing really shifts it
     assert kernel.display_to_metadata(x, y) == pytest.approx((100.0, 80.0), abs=1e-9)
 
@@ -21,7 +21,7 @@ def test_set_display_center_commits_and_invalidates():
     kernel.compute_partition(dq_num=2, sq_num=10, dp_num=2, sp_num=12)
     assert kernel.new_partition is not None
     kernel.set_display_center(150.0, 90.0)
-    assert kernel._display_center() == pytest.approx((150.0, 90.0))
+    assert kernel.display_center() == pytest.approx((150.0, 90.0))
     assert kernel.new_partition is None
     row, col = np.unravel_index(np.argmin(kernel.qmap["q"]), SHAPE)
     assert (col, row) == (150, 90)  # the Q-map moved with it
@@ -56,7 +56,7 @@ def test_swap_center_swaps_metadata_values_and_moves_qmap():
     kernel.swap_center()
     assert (kernel.metadata["bcx"], kernel.metadata["bcy"]) == (80.0, 100.0)
     row, col = np.unravel_index(np.argmin(kernel.qmap["q"]), SHAPE)
-    assert (col, row) == pytest.approx(kernel._display_center(), abs=0.5)
+    assert (col, row) == pytest.approx(kernel.display_center(), abs=0.5)
 
 
 def test_set_display_center_records_user_and_clears_centre_only():
@@ -139,7 +139,7 @@ def test_find_beam_center_records_fit_and_returns_stored_centre():
     kernel = ring_kernel(drop=("bcx", "bcy"))
     cx, cy, _ = kernel.find_beam_center()
     assert (cx, cy) == kernel.get_center()  # baseline contract
-    assert kernel._display_center() == pytest.approx((126.0, 94.0), abs=1.0)
+    assert kernel.display_center() == pytest.approx((126.0, 94.0), abs=1.0)
     assert not {"bcx", "bcy"} & kernel.assumed_geometry()  # new: the commit clears them
     assert kernel.geometry_source()["bcx"] == kernel.geometry_source()["bcy"] == "fit"
 
@@ -201,3 +201,12 @@ def test_location_text_includes_phi_and_q():
 def test_location_text_none_outside_image():
     assert make_kernel().location_text(-1, 0) is None
     assert make_kernel().location_text(0, SHAPE[0]) is None
+
+
+def test_location_text_names_the_column_as_x_and_the_row_as_y():
+    image = np.arange(np.prod(SHAPE), dtype=float).reshape(SHAPE)
+    kernel = make_kernel(image=image)
+    text = kernel.location_text(100, 80)
+    assert text.startswith("x=100, y=80, ")
+    assert f"q={kernel.qmap['q'][80, 100]:.4f} " in text
+    assert text.endswith(f"I={image[80, 100]:.1f}")

@@ -193,7 +193,7 @@ Open the mask editor on its own, without the viewer.
    # Start the Open Raw File dialog in a folder
    xpcsviewer --log-level DEBUG mask-editor --path /path/to/data
 
-``--path`` must exist. Apply to Viewer and Export Partition to Viewer are
+``--path`` must exist. Apply to Viewer and Export to Viewer are
 disabled, because no viewer is running.
 
 Twotime Batch Processing

@@ -16,7 +16,7 @@ SWUNG = {
 
 
 def make_kernel(drop=(), image=None, **over):
-    # `drop` keys are absent from the metadata, so 01's read_data records them as "assumed"
+    # `drop` keys are absent from the metadata, so read_data records them as "assumed"
     meta = {k: v for k, v in (SWUNG | over).items() if k not in drop}
     kernel = SimpleMaskKernel()
     kernel.read_data(np.ones(SHAPE) if image is None else image, meta)
