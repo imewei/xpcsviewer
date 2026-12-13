@@ -138,6 +138,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     btn_find_beam_center: QPushButton
     btn_goto_max: QPushButton
     btn_swap_xy: QPushButton
+    btn_apply_beamstop: QPushButton
+    spin_beamstop_diameter: QDoubleSpinBox
 
     # Mask panel (tabs Files, Threshold, Pixel list, Parameter, Outliers)
 
@@ -278,6 +280,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self.btn_find_beam_center.clicked.connect(self._on_find_beam_center)
         self.btn_goto_max.clicked.connect(self._on_goto_max)
         self.btn_swap_xy.clicked.connect(self._on_swap_xy)
+        self.btn_apply_beamstop.clicked.connect(self._on_apply_beamstop)
         self.image_view.scene.sigMouseClicked.connect(self._on_scene_clicked)
 
         self._connect_mask_panel()
@@ -1258,6 +1261,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         for key in self.kernel.assumed_geometry():
             new_metadata[key] = self._geometry_fields[key].value()
 
+        shown_center = self.kernel._display_center()
         try:
             self.kernel.update_parameters(new_metadata)
         except ValueError as e:
@@ -1273,6 +1277,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
         self._set_preview(None)  # a geometry commit
         self._update_geometry_spinboxes()
+        moved = shown_center != self.kernel._display_center()
         qmap = self.kernel.qmap
         # Initialize mask_kernel if this is the first successful Q-map computation
         # (happens when initial load failed due to missing geometry)
@@ -1310,6 +1315,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 )
         else:
             self.status_bar.showMessage("Q-map generation failed")
+        if moved:
+            self._note_beamstop_left_behind()
 
     def _on_geometry_changed(self) -> None:
         """Track unapplied edits against the last displayed geometry values."""
@@ -1416,6 +1423,42 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self._set_preview(None)  # a geometry commit
         self._update_geometry_spinboxes()
         self._refresh_display()
+        self._note_beamstop_left_behind()
+
+    def _note_beamstop_left_behind(self) -> None:
+        """Say that an applied beamstop does not follow a moved centre."""
+        kernel = self.kernel
+        if (
+            kernel is not None
+            and kernel.mask_kernel is not None
+            and kernel.mask_kernel.current_layer("mask_beamstop") is not None
+        ):
+            self.status_bar.showMessage(
+                "Beamstop not moved: apply it again to follow the new centre"
+            )
+
+    def _on_apply_beamstop(self) -> None:
+        """Mask a disc around the beam centre."""
+        kernel = self.kernel
+        if kernel is None or kernel.detector_image is None:
+            self.status_bar.showMessage("No image loaded")
+            return
+        diameter = self.spin_beamstop_diameter.value()
+        try:
+            applied = self._apply_guarded(
+                "Beamstop", lambda: kernel.apply_beamstop(diameter)
+            )
+        except ValueError as e:
+            self.status_bar.showMessage(str(e))
+            return
+        if not applied:
+            return
+        self.mark_unsaved()
+        self._ensure_mask_overlay_visible()
+        self._set_preview(None)
+        self._refresh_mask_display()
+        self._refresh_partition_controls()
+        self.status_bar.showMessage("Applied beamstop to mask")
 
     def _on_compute_partition(self) -> None:
         """Compute partition from current Q-map and binning parameters."""
@@ -1872,6 +1915,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             self._detector_image = detector_image
             self._reset_image_controls()
             self._init_threshold_controls(detector_image)
+            self.spin_beamstop_diameter.setMaximum(
+                float(np.hypot(*detector_image.shape))
+            )
             self.image_view.remove_rois()
             self.btn_outlier_region.setChecked(False)  # its ROI went with the rest
 

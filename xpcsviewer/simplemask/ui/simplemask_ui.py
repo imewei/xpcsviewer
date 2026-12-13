@@ -171,6 +171,20 @@ def setup_ui(window) -> None:
     center_row.addWidget(window.btn_swap_xy)
     geometry_layout.addRow(center_row)
 
+    window.spin_beamstop_diameter = QDoubleSpinBox()
+    window.spin_beamstop_diameter.setRange(1, 100000)  # narrowed on each load
+    window.spin_beamstop_diameter.setDecimals(1)
+    window.spin_beamstop_diameter.setSuffix(" px")
+    window.spin_beamstop_diameter.setToolTip("Beamstop diameter")
+    window.btn_apply_beamstop = QPushButton("Apply Beamstop")
+    window.btn_apply_beamstop.setToolTip(
+        "Mask a disc of this diameter around the beam center"
+    )
+    beamstop_row = QHBoxLayout()
+    beamstop_row.addWidget(window.spin_beamstop_diameter)
+    beamstop_row.addWidget(window.btn_apply_beamstop)
+    geometry_layout.addRow("Beamstop:", beamstop_row)
+
     # Detector distance
     window.spin_det_dist = QDoubleSpinBox()
     window.spin_det_dist.setRange(1, 100000)

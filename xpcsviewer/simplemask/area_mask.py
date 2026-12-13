@@ -399,6 +399,21 @@ class MaskArray(MaskBase):
             self.zero_loc = np.array(np.nonzero(arr))
 
 
+def beamstop_disc(
+    shape: tuple[int, int], center_xy: tuple[float, float], diameter_px: float
+) -> np.ndarray:
+    """True on the pixels whose centre lies inside the beamstop.
+
+    Args:
+        shape: ``(rows, cols)`` of the detector.
+        center_xy: ``(x, y)`` of the disc on the image.
+        diameter_px: Disc diameter in pixels; the edge itself is outside.
+    """
+    rows, cols = np.indices(shape, sparse=True)
+    x, y = center_xy
+    return np.hypot(rows - y, cols - x) < diameter_px / 2
+
+
 class EmptyMaskError(ValueError):
     """An Apply would exclude every pixel of the detector."""
 
@@ -425,7 +440,7 @@ class MaskAssemble:
 
     # Re-applying one of these replaces its previous layer instead of adding to it.
     REPLACING_TARGETS: frozenset[str] = frozenset(
-        {"mask_draw", "mask_parameter", "mask_threshold"}
+        {"mask_beamstop", "mask_draw", "mask_parameter", "mask_threshold"}
     )
 
     def __init__(
@@ -456,6 +471,7 @@ class MaskAssemble:
             "mask_draw": MaskArray(shape),
             "mask_outlier": MaskList(shape),
             "mask_parameter": MaskParameter(shape),
+            "mask_beamstop": MaskArray(shape),
         }
         self.shape = shape
         self.saxs_lin = saxs_lin

@@ -328,3 +328,29 @@ def test_clicks_ignored_while_a_raw_open_is_running(window, clicks, monkeypatch)
         _click(window, 3, 2, shift=True)
         _click(window, 3, 2)
     assert clicks.centre == [] and clicks.pixels == []
+
+
+def test_status_says_the_beamstop_was_not_moved(window):
+    window.load_from_viewer(np.ones((8, 8)), {**GEOM, "bcx": 2.0, "bcy": 5.0})
+    window.spin_beamstop_diameter.setValue(3)
+    window.btn_apply_beamstop.click()
+    assert window.kernel.mask_kernel.current_layer("mask_beamstop") is not None
+    window.btn_swap_xy.click()
+    assert "Beamstop not moved" in window.status_bar.currentMessage()
+
+
+def test_no_beamstop_message_without_a_beamstop_layer(window):
+    window.load_from_viewer(np.ones((8, 8)), {**GEOM, "bcx": 2.0, "bcy": 5.0})
+    window.btn_swap_xy.click()
+    assert "Beamstop" not in window.status_bar.currentMessage()
+
+
+def test_generate_that_moves_the_centre_says_the_beamstop_stayed(window):
+    window.load_from_viewer(np.ones((8, 8)), {**GEOM, "bcx": 2.0, "bcy": 5.0})
+    window.spin_beamstop_diameter.setValue(3)
+    window.btn_apply_beamstop.click()
+    window.action_generate_qmap.trigger()  # nothing moved
+    assert "Beamstop" not in window.status_bar.currentMessage()
+    window.spin_bcx.setValue(6.0)
+    window.action_generate_qmap.trigger()
+    assert "Beamstop not moved" in window.status_bar.currentMessage()

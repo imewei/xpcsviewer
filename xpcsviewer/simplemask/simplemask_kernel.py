@@ -25,7 +25,11 @@ from skimage.draw import polygon2mask
 from xpcsviewer.backends._conversions import ensure_numpy
 from xpcsviewer.fileIO.qmap_utils import Q_UNIT_DISPLAY
 from xpcsviewer.simplemask import mask_io
-from xpcsviewer.simplemask.area_mask import EmptyMaskError, MaskAssemble
+from xpcsviewer.simplemask.area_mask import (
+    EmptyMaskError,
+    MaskAssemble,
+    beamstop_disc,
+)
 from xpcsviewer.simplemask.calibration import compute_center_from_ring
 from xpcsviewer.simplemask.outlier_removal import (
     MAX_RINGS,
@@ -1586,6 +1590,29 @@ class SimpleMaskKernel:
             {"bcx": self.metadata["bcy"], "bcy": self.metadata["bcx"]},
             source="user",
         )
+
+    def apply_beamstop(self, diameter_px: float) -> np.ndarray:
+        """Exclude a disc around the current beam centre.
+
+        A second apply replaces the first; moving the centre leaves it in place.
+
+        Returns:
+            Copy of the combined mask.
+
+        Raises:
+            ValueError: For a diameter that is not finite and positive, without
+                data or a centre, or while geometry is pending.
+            EmptyMaskError: The disc would exclude every pixel; nothing changed.
+        """
+        if not (np.isfinite(diameter_px) and diameter_px > 0):
+            raise ValueError("beamstop diameter must be finite and positive")
+        x, y = self._display_center()
+        if x is None or y is None or self.mask_kernel is None:
+            raise ValueError("No beam centre: load data first.")
+        self._require_current_qmap()
+        disc = beamstop_disc(self.mask_kernel.shape, (x, y), diameter_px)
+        self.mask_kernel.evaluate("mask_beamstop", arr=disc)
+        return self.apply_layer("mask_beamstop")
 
     def ring_fit_center(
         self, intensity_threshold: float | None = None
