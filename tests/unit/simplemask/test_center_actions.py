@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from xpcsviewer.simplemask.calibration import max_intensity_pixel
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 
 from ._centre_fixtures import SHAPE, make_kernel, ring_kernel
@@ -141,3 +142,52 @@ def test_find_beam_center_records_fit_and_returns_stored_centre():
     assert kernel._display_center() == pytest.approx((126.0, 94.0), abs=1.0)
     assert not {"bcx", "bcy"} & kernel.assumed_geometry()  # new: the commit clears them
     assert kernel.geometry_source()["bcx"] == kernel.geometry_source()["bcy"] == "fit"
+
+
+def test_max_ignores_single_hot_pixel():
+    img = np.ones((21, 21))
+    img[5:8, 12:15] = 50
+    img[0, 0] = 1e6  # isolated hot pixel
+    assert max_intensity_pixel(img, np.ones_like(img, bool)) == (13, 6)
+
+
+def test_max_respects_mask():
+    img = np.ones((21, 21))
+    img[5:8, 12:15] = 50
+    img[14:17, 3:6] = 20
+    mask = np.ones(img.shape, bool)
+    mask[4:9, 11:16] = False  # hides the brighter patch
+    assert max_intensity_pixel(img, mask) == (4, 15)
+
+
+def test_max_nonfinite_ignored():
+    img = np.ones((21, 21))
+    img[5:8, 12:15] = 50
+    img[10, 10] = np.inf
+    img[11, 11] = np.nan
+    assert max_intensity_pixel(img, np.ones(img.shape, bool)) == (13, 6)
+
+
+@pytest.mark.parametrize(
+    "img, keep",
+    [
+        (np.ones((9, 9)), False),
+        (np.zeros((9, 9)), True),
+        (-np.ones((9, 9)), True),
+        (np.full((9, 9), np.nan), True),
+    ],
+)
+def test_max_without_eligible_pixel_raises(img, keep):
+    with pytest.raises(ValueError, match="no positive unmasked pixel"):
+        max_intensity_pixel(img, np.full(img.shape, keep))
+
+
+def test_max_never_returns_a_masked_hole_in_a_bright_patch():
+    # The median filter fills the one-pixel hole, and the smoothed peak of the
+    # symmetric patch is the hole: a plain argmax (upstream) returns (8, 8).
+    img = np.ones((21, 21))
+    img[5:12, 5:12] = 50
+    mask = np.ones(img.shape, bool)
+    mask[8, 8] = False
+    col, row = max_intensity_pixel(img, mask)
+    assert mask[row, col] and abs(col - 8) + abs(row - 8) == 1

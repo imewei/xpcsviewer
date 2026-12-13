@@ -120,3 +120,75 @@ def test_swing_field_does_not_carry_over_to_the_next_file(window):
     assert window.spin_swing_h.value() == 0.01
     window.load_from_viewer(np.ones((8, 8)), GEOM)  # no swing keys
     assert window.spin_swing_h.value() == 0.0
+
+
+def test_goto_max_commits_display_centre_with_swing(window_swung):
+    window_swung.btn_goto_max.click()
+    assert window_swung.kernel._display_center() == pytest.approx((13, 6))
+    assert window_swung.kernel.geometry_source()["bcx"] == "user"
+    assert (
+        window_swung.kernel.qmap is not None
+        and window_swung.kernel.new_partition is None
+    )
+
+
+def test_swap_updates_spinboxes(window):
+    window.load_from_viewer(np.ones((8, 8)), {**GEOM, "bcx": 2.0, "bcy": 5.0})
+    window.btn_swap_xy.click()
+    assert (window.spin_bcx.value(), window.spin_bcy.value()) == (5.0, 2.0)
+
+
+def test_swap_on_assumed_centre_is_reported_not_applied(window):
+    window.load_from_viewer(
+        np.ones((8, 8)), {k: v for k, v in GEOM.items() if k not in ("bcx", "bcy")}
+    )
+    before = dict(window.kernel.metadata)
+    window.btn_swap_xy.click()
+    assert (
+        window.kernel.metadata == before and "bcx" in window.status_bar.currentMessage()
+    )
+    assert {"bcx", "bcy"} <= window.kernel.assumed_geometry()
+
+
+def test_goto_max_refused_when_ring_tools_are_not_allowed(window_swung, monkeypatch):
+    # The reflection reader does not exist yet; 06 Task 7 makes this guard false for stype "Reflection".
+    # The guard is faked here, and the handler is called directly because a click on a disabled button is a no-op.
+    from xpcsviewer.simplemask import simplemask_window as window_module
+
+    w = window_swung
+    monkeypatch.setattr(w, "_ring_tools_allowed", lambda: False, raising=False)
+    for name in ("set_display_center", "swap_center"):
+        monkeypatch.setattr(
+            w.kernel, name, lambda *a, **k: pytest.fail("the centre must not change")
+        )
+    monkeypatch.setattr(
+        window_module,
+        "max_intensity_pixel",
+        lambda *a, **k: pytest.fail("no maximum may be computed"),
+        raising=False,
+    )
+    before = (dict(w.kernel.metadata), w.kernel.geometry_source())
+    w._on_goto_max()
+    assert w.status_bar.currentMessage() == "Not available for reflection geometry"
+    assert (dict(w.kernel.metadata), w.kernel.geometry_source()) == before
+
+
+def test_swap_stays_available_when_ring_tools_are_not_allowed(window, monkeypatch):
+    window.load_from_viewer(np.ones((8, 8)), {**GEOM, "bcx": 2.0, "bcy": 5.0})
+    monkeypatch.setattr(window, "_ring_tools_allowed", lambda: False, raising=False)
+    window._on_swap_xy()
+    assert (window.spin_bcx.value(), window.spin_bcy.value()) == (5.0, 2.0)
+
+
+def test_goto_max_without_an_image_reports_and_does_not_raise(window):
+    assert window.kernel is None
+    window._on_goto_max()
+    assert window.status_bar.currentMessage() == "No image loaded"
+
+
+def test_goto_max_refused_while_pending(window_swung):
+    w = window_swung
+    w.spin_det_dist.setValue(w.spin_det_dist.value() + 1.0)  # pending edit
+    before = dict(w.kernel.metadata)
+    w._on_goto_max()
+    assert w.kernel.metadata == before and "Q-map" in w.status_bar.currentMessage()

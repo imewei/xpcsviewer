@@ -160,6 +160,17 @@ def setup_ui(window) -> None:
     )
     geometry_layout.addRow(window.btn_find_beam_center)
 
+    window.btn_goto_max = QPushButton("Go to Maximum")
+    window.btn_goto_max.setToolTip(
+        "Put the beam center on the brightest unmasked pixel"
+    )
+    window.btn_swap_xy = QPushButton("Swap X/Y")
+    window.btn_swap_xy.setToolTip("Exchange the beam center X and Y values")
+    center_row = QHBoxLayout()
+    center_row.addWidget(window.btn_goto_max)
+    center_row.addWidget(window.btn_swap_xy)
+    geometry_layout.addRow(center_row)
+
     # Detector distance
     window.spin_det_dist = QDoubleSpinBox()
     window.spin_det_dist.setRange(1, 100000)

@@ -43,6 +43,7 @@ from xpcsviewer.gui.qt_compat import (
     Slot,
 )
 from xpcsviewer.simplemask.area_mask import EmptyMaskError
+from xpcsviewer.simplemask.calibration import max_intensity_pixel
 from xpcsviewer.simplemask.drawing_tools import (
     DRAWING_TOOLS,
     ERASER_TOOL,
@@ -134,6 +135,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     btn_save_partition: QPushButton
 
     btn_find_beam_center: QPushButton
+    btn_goto_max: QPushButton
+    btn_swap_xy: QPushButton
 
     # Mask panel (tabs Files, Threshold, Pixel list, Parameter, Outliers)
 
@@ -272,6 +275,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
         # Auto beam-center finder
         self.btn_find_beam_center.clicked.connect(self._on_find_beam_center)
+        self.btn_goto_max.clicked.connect(self._on_goto_max)
+        self.btn_swap_xy.clicked.connect(self._on_swap_xy)
 
         self._connect_mask_panel()
 
@@ -1349,6 +1354,45 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self.status_bar.showMessage(
             f"Beam center: ({cx:.2f}, {cy:.2f}) [{state} after {iterations} iterations]"
         )
+
+    def _ring_tools_allowed(self) -> bool:
+        """Whether ring and maximum searches suit the loaded pattern."""
+        return True  # reflection geometry (project 06) narrows this
+
+    def _on_goto_max(self) -> None:
+        """Put the beam centre on the brightest unmasked pixel."""
+        if not self._ring_tools_allowed():
+            self.status_bar.showMessage("Not available for reflection geometry")
+            return
+        kernel = self.kernel
+        if kernel is None or kernel.detector_image is None or kernel.mask is None:
+            self.status_bar.showMessage("No image loaded")
+            return
+        try:
+            col, row = max_intensity_pixel(kernel.detector_image, kernel.mask)
+            kernel.set_display_center(col, row, source="user")
+        except ValueError as e:
+            self.status_bar.showMessage(str(e))
+            return
+        self._after_center_change()
+
+    def _on_swap_xy(self) -> None:
+        """Exchange the stored beam-centre X and Y."""
+        if self.kernel is None or self.kernel.detector_image is None:
+            self.status_bar.showMessage("No image loaded")
+            return
+        try:
+            self.kernel.swap_center()
+        except ValueError as e:
+            self.status_bar.showMessage(str(e))
+            return
+        self._after_center_change()
+
+    def _after_center_change(self) -> None:
+        """Show a centre the kernel has just committed."""
+        self._set_preview(None)  # a geometry commit
+        self._update_geometry_spinboxes()
+        self._refresh_display()
 
     def _on_compute_partition(self) -> None:
         """Compute partition from current Q-map and binning parameters."""
