@@ -47,6 +47,8 @@ from xpcsviewer.simplemask.ui.simplemask_ui import (
 logger = logging.getLogger(__name__)
 
 # The type checker sees the window this mixes into; at run time it is a plain class.
+PreviewTab = Literal["threshold", "pixels", "parameter", "outliers"]
+
 if TYPE_CHECKING:
     _Host = QMainWindow
 else:
@@ -87,7 +89,7 @@ class MaskPanelMixin(_Host):
     kernel: SimpleMaskKernel | None
     status_bar: QStatusBar
     image_view: ImageViewROI
-    _preview: tuple[str, object] | None
+    _preview: tuple[PreviewTab, object] | None
     _raw_file_worker: RawFileLoadWorker | None
 
     if TYPE_CHECKING:
@@ -150,7 +152,7 @@ class MaskPanelMixin(_Host):
         if self._preview is not None:
             self._set_preview(None)
 
-    def _set_preview(self, value: tuple[str, object] | None) -> None:
+    def _set_preview(self, value: tuple[PreviewTab, object] | None) -> None:
         """Make ``value`` the current preview (None: no preview) and show it."""
         had_preview = self._preview is not None
         self._preview = value
@@ -262,7 +264,7 @@ class MaskPanelMixin(_Host):
         return True
 
     def _store_preview(
-        self, tab: str, what: str, evaluate: Callable[[], np.ndarray]
+        self, tab: PreviewTab, what: str, evaluate: Callable[[], np.ndarray]
     ) -> bool:
         """Evaluate a layer and make it the preview; False (no preview) if refused."""
         assert self.kernel is not None and self.kernel.mask is not None
@@ -287,7 +289,7 @@ class MaskPanelMixin(_Host):
         )
         return True
 
-    def _apply_preview(self, tab: str, what: str, target: str) -> bool:
+    def _apply_preview(self, tab: PreviewTab, what: str, target: str) -> bool:
         """Apply the current ``tab`` preview; True only once the mask changed state."""
         preview = self._preview
         if preview is None or preview[0] != tab or not self._ready_for_edit():

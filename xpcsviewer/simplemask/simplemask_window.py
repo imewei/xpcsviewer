@@ -4,14 +4,17 @@ This module provides the main QMainWindow for SimpleMask integration
 with XPCS Viewer. The mask panel's tab handlers are in ``mask_panel``.
 """
 
+from __future__ import annotations
+
 import logging
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 import numpy as np
+import pyqtgraph as pg
 from numpy.typing import NDArray
 
 from xpcsviewer.backends._conversions import ensure_numpy
@@ -43,6 +46,8 @@ from xpcsviewer.gui.qt_compat import (
     Slot,
 )
 from xpcsviewer.simplemask.area_mask import EmptyMaskError
+from xpcsviewer.simplemask.calibration import max_intensity_pixel
+from xpcsviewer.simplemask.center_symmetry import find_center_symmetric
 from xpcsviewer.simplemask.drawing_tools import (
     DRAWING_TOOLS,
     ERASER_TOOL,
@@ -54,7 +59,7 @@ from xpcsviewer.simplemask.mask_io import (
     list_mask_datasets,
     read_mask,
 )
-from xpcsviewer.simplemask.mask_panel import MaskPanelMixin
+from xpcsviewer.simplemask.mask_panel import MaskPanelMixin, PreviewTab
 from xpcsviewer.simplemask.partition_file import PartitionUnavailableError
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI
 from xpcsviewer.simplemask.raw_file_worker import (
@@ -64,6 +69,7 @@ from xpcsviewer.simplemask.raw_file_worker import (
     RawFramePreviewWorker,
 )
 from xpcsviewer.simplemask.reader.formats import HDF5_SUFFIXES
+from xpcsviewer.simplemask.roi_geometry import pixel_centre, pixel_index_at
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 from xpcsviewer.simplemask.ui.simplemask_ui import (
     setup_ui,
@@ -71,6 +77,9 @@ from xpcsviewer.simplemask.ui.simplemask_ui import (
 from xpcsviewer.simplemask.utils import PartitionValidationError
 from xpcsviewer.utils.atomic_publish import FileIdentity, file_identity
 from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
+
+if TYPE_CHECKING:
+    from pyqtgraph.GraphicsScene.mouseEvents import MouseClickEvent
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +144,10 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     btn_save_partition: QPushButton
 
     btn_find_beam_center: QPushButton
+    btn_goto_max: QPushButton
+    btn_swap_xy: QPushButton
+    btn_apply_beamstop: QPushButton
+    spin_beamstop_diameter: QDoubleSpinBox
 
     # SpinBoxes
     spin_bcx: QDoubleSpinBox
@@ -142,6 +155,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     spin_det_dist: QDoubleSpinBox
     spin_pix_dim: QDoubleSpinBox
     spin_energy: QDoubleSpinBox
+    spin_swing_h: QDoubleSpinBox
+    spin_swing_v: QDoubleSpinBox
     spin_dq_num: QSpinBox
     spin_sq_num: QSpinBox
     spin_dp_num: QSpinBox
@@ -157,23 +172,29 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     action_generate_qmap: QAction
     action_toggle_qmap: QAction
     action_toggle_mask: QAction
+    action_show_center: QAction
+    action_log_scale: QAction
+    combo_colormap: QComboBox
     action_save_mask: QAction
     action_load_mask: QAction
     action_open_raw_file: QAction
     action_apply_to_viewer: QAction
     action_close: QAction
 
-    def __init__(self, parent_viewer: Any = None):
+    def __init__(self, parent_viewer: Any = None, *, standalone: bool = False):
         """Initialize SimpleMask window.
 
         Args:
             parent_viewer: Reference to parent XPCS Viewer instance
+            standalone: Run without a viewer: nothing can be sent back to one
         """
         super().__init__()
         self.parent_viewer = parent_viewer
+        self._standalone = standalone
+        self._start_directory: str | None = None
         self.kernel: SimpleMaskKernel | None = None
-        # The one current preview as (tab, result); assigned only by _set_preview.
-        self._preview: tuple[str, object] | None = None
+        # The one current preview as (tab, result); later set only by _set_preview.
+        self._preview: tuple[PreviewTab, object] | None = None
         self._unsaved_changes = False
         self._detector_image: NDArray[np.float64] | None = None
         self._current_tool: str | None = None
@@ -215,8 +236,14 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             "det_dist": self.spin_det_dist,
             "pix_dim": self.spin_pix_dim,
             "energy": self.spin_energy,
+            "swing_angle_horizontal": self.spin_swing_h,
+            "swing_angle_vertical": self.spin_swing_v,
         }
         self._committed_geometry: dict[str, float] = {}
+        if standalone:
+            self.action_apply_viewer.setEnabled(False)
+            self.action_apply_to_viewer.setEnabled(False)
+        self._ring_fit_note = ""  # convergence text for the refinement dialog
 
         # Connect signals
         self._connect_signals()
@@ -267,6 +294,15 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
         # Auto beam-center finder
         self.btn_find_beam_center.clicked.connect(self._on_find_beam_center)
+        self.btn_goto_max.clicked.connect(self._on_goto_max)
+        self.btn_swap_xy.clicked.connect(self._on_swap_xy)
+        self.btn_apply_beamstop.clicked.connect(self._on_apply_beamstop)
+        self.image_view.scene.sigMouseClicked.connect(self._on_scene_clicked)
+
+        self._default_gradient = self.image_view.ui.histogram.gradient.saveState()
+        self.combo_colormap.currentTextChanged.connect(self._on_colormap_changed)
+        self.action_show_center.toggled.connect(self._draw_center_marker)
+        self.action_log_scale.toggled.connect(lambda _on: self._refresh_display())
 
         self._connect_mask_panel()
 
@@ -800,13 +836,21 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         logger.warning(f"Failed to load mask from {name}: {reason}")
         return False
 
+    def set_start_directory(self, path: str) -> None:
+        """Start the Open Raw File dialog in ``path`` until a file is chosen."""
+        self._start_directory = path
+
     def _on_open_raw_file(self) -> None:
         """Choose an HDF5 detector file and its averaging range."""
         if not self._can_start_raw_open():
             return
 
         last_path = self._raw_source_path or self._last_save_path
-        start_path = Path(last_path).parent if last_path else Path.home()
+        start_path = (
+            Path(last_path).parent
+            if last_path
+            else Path(self._start_directory or Path.home())
+        )
         dialog = QFileDialog(self, "Open Raw File", str(start_path))
         dialog.setOption(QFileDialog.Option.DontUseNativeDialog)
         dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
@@ -935,12 +979,18 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             self.action_apply,
             *self.tool_actions.values(),
             self.image_view,
+            self.btn_find_beam_center,
+            self.btn_goto_max,
+            self.btn_swap_xy,
+            self.btn_apply_beamstop,
             # Enabling Open can synchronously start a new request.
             self.action_open_raw_file,
         ):
             if self._raw_file_worker is not worker:
                 return
             control.setEnabled(not busy)
+        if not busy:
+            self._on_geometry_changed()  # Find Beam Center stays off while pending
 
     def _owns_raw_open(self, request_id: str) -> bool:
         worker = self._raw_file_worker
@@ -1005,6 +1055,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 )
             else:
                 self.status_bar.showMessage("Raw file loaded", 3000)
+                self._show_geometry_warning()
         finally:
             self._raw_open_committing = False
             pending = self._pending_viewer_load
@@ -1235,16 +1286,19 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             self.status_bar.showMessage("Load data first")
             return
 
+        # A refused field still shows an older value: send it only once edited.
+        refused = self._unshowable_geometry()
         new_metadata = {
             key: field.value()
             for key, field in self._geometry_fields.items()
-            if self.kernel.qmap is None
+            if (self.kernel.qmap is None and key not in refused)
             or field.value() != self._committed_geometry[key]
         }
         # Pressing Generate accepts the shown value of every assumed field.
         for key in self.kernel.assumed_geometry():
             new_metadata[key] = self._geometry_fields[key].value()
 
+        shown_center = self.kernel.display_center()
         try:
             self.kernel.update_parameters(new_metadata)
         except ValueError as e:
@@ -1260,6 +1314,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
         self._set_preview(None)  # a geometry commit
         self._update_geometry_spinboxes()
+        moved = shown_center != self.kernel.display_center()
         qmap = self.kernel.qmap
         # Initialize mask_kernel if this is the first successful Q-map computation
         # (happens when initial load failed due to missing geometry)
@@ -1297,6 +1352,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 )
         else:
             self.status_bar.showMessage("Q-map generation failed")
+        if moved:
+            self._note_beamstop_left_behind()
 
     def _on_geometry_changed(self) -> None:
         """Track unapplied edits against the last displayed geometry values."""
@@ -1315,34 +1372,208 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self._refresh_partition_controls()
 
     def _on_find_beam_center(self) -> None:
-        """Auto-detect beam center from the diffraction ring pattern."""
-        if self.kernel is None or not self.kernel.is_ready():
+        """Compare two centre searches and commit the one the user picks."""
+        if self._raw_file_worker is not None:
+            return
+        if not self._ring_tools_allowed():
+            self.status_bar.showMessage("Not available for reflection geometry")
+            return
+        kernel = self.kernel
+        if kernel is None or kernel.detector_image is None or not kernel.is_ready():
             self.status_bar.showMessage("Load data first")
             return
 
+        ring: tuple[float, float] | str
+        symmetric: tuple[float, float] | str
+        self._ring_fit_note = ""
+        shown = kernel.display_center()
+        current = None if None in shown else cast(tuple[float, float], shown)
         try:
-            cx, cy, diagnostics = self.kernel.find_beam_center()
-        except RuntimeError as e:
-            logger.warning(f"Beam center detection unavailable: {e}")
-            self.status_bar.showMessage("Beam center detection unavailable")
-            QMessageBox.warning(self, "Beam Center Detection Unavailable", str(e))
-            return
-        except ValueError as e:
-            logger.warning(f"Beam center detection failed: {e}")
-            self._refresh_partition_controls()
-            self.status_bar.showMessage("Beam center detection failed")
-            QMessageBox.warning(self, "Beam Center Detection Failed", str(e))
-            return
+            x, y, diagnostics = kernel.ring_fit_center()
+            ring = (x, y)
+            state = (
+                "converged"
+                if diagnostics.get("converged")
+                else "stopped at max iterations"
+            )
+            self._ring_fit_note = (
+                f"{state} after {diagnostics.get('iterations', 0)} iterations"
+            )
+        except Exception as e:  # either method may fail; the other still counts
+            logger.warning(f"Ring fit failed: {e}", exc_info=True)
+            ring = str(e)
+        try:
+            # An assumed centre is no guess; the search starts at the centroid.
+            guess = None
+            if not {"bcx", "bcy"} & kernel.assumed_geometry():
+                guess = current
+            symmetric = find_center_symmetric(kernel.detector_image, kernel.mask, guess)
+        except Exception as e:
+            logger.warning(f"Symmetry search failed: {e}", exc_info=True)
+            symmetric = str(e)
 
+        image, metadata = kernel.detector_image, kernel.metadata
+        mask = np.array(kernel.mask)  # a copy
+        chosen = self._choose_refined_center(current, ring, symmetric)
+        if chosen is None:
+            return
+        # The dialog runs an event loop: a load can finish while it is open.
+        if (
+            kernel.detector_image is not image
+            or kernel.metadata is not metadata
+            or not np.array_equal(np.asarray(kernel.mask), mask)
+        ):
+            self.status_bar.showMessage(
+                "Beam center not applied: the data changed, run it again"
+            )
+            return
+        try:
+            kernel.set_display_center(*chosen, source="fit")
+        except ValueError as e:
+            self.status_bar.showMessage(str(e))
+            QMessageBox.warning(self, "Beam Center Not Applied", str(e))
+            return
+        cx, cy = kernel.get_center()
+        self.status_bar.showMessage(f"Beam center: ({cx:.2f}, {cy:.2f})")
+        self._after_center_change()
+
+    def _choose_refined_center(
+        self,
+        current: tuple[float, float] | None,
+        ring: tuple[float, float] | str,
+        symmetric: tuple[float, float] | str,
+    ) -> tuple[float, float] | None:
+        """Show both results and return the one to apply, or None."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Find Beam Center")
+        lines = [
+            "Positions on the image.",
+            "Current: unknown"
+            if current is None
+            else f"Current: ({current[0]:.2f}, {current[1]:.2f})",
+        ]
+        buttons: dict[object, tuple[float, float]] = {}
+        for name, result, note in (
+            ("Ring fit", ring, self._ring_fit_note),
+            ("Symmetry", symmetric, ""),
+        ):
+            if isinstance(result, str):
+                lines.append(f"{name}: failed ({result})")
+                continue
+            x, y = result
+            line = f"{name}: ({x:.2f}, {y:.2f})"
+            if current is not None:
+                line += f", shift {np.hypot(x - current[0], y - current[1]):.2f} px"
+            lines.append(f"{line}, {note}" if note else line)
+            button = box.addButton(
+                f"Apply {name.lower()}", QMessageBox.ButtonRole.AcceptRole
+            )
+            buttons[button] = result
+        box.setText("\n".join(lines))
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        return buttons.get(box.clickedButton())
+
+    def _ring_tools_allowed(self) -> bool:
+        """Whether ring and maximum searches suit the loaded pattern."""
+        return True  # reflection geometry is not supported yet
+
+    def _on_goto_max(self) -> None:
+        """Put the beam centre on the brightest unmasked pixel."""
+        if self._raw_file_worker is not None:
+            return
+        if not self._ring_tools_allowed():
+            self.status_bar.showMessage("Not available for reflection geometry")
+            return
+        kernel = self.kernel
+        if kernel is None or kernel.detector_image is None or kernel.mask is None:
+            self.status_bar.showMessage("No image loaded")
+            return
+        try:
+            col, row = max_intensity_pixel(kernel.detector_image, kernel.mask)
+            kernel.set_display_center(col, row, source="user")
+        except ValueError as e:
+            self.status_bar.showMessage(str(e))
+            return
+        self._after_center_change()
+
+    def _on_swap_xy(self) -> None:
+        """Exchange the stored beam-centre X and Y."""
+        if self._raw_file_worker is not None:
+            return
+        if self.kernel is None or self.kernel.detector_image is None:
+            self.status_bar.showMessage("No image loaded")
+            return
+        try:
+            self.kernel.swap_center()
+        except ValueError as e:
+            self.status_bar.showMessage(str(e))
+            return
+        self._after_center_change()
+
+    def _on_scene_clicked(self, event: MouseClickEvent) -> None:
+        """Double-click: Shift sets the centre, plain picks a pixel."""
+        if not event.double() or self._raw_file_worker is not None:
+            return
+        kernel = self.kernel
+        if kernel is None or kernel.shape is None:
+            return
+        point = self.image_view.getView().mapSceneToView(event.scenePos())
+        col, row = pixel_index_at(self.image_view.imageItem, point.x(), point.y())
+        if not (0 <= row < kernel.shape[0] and 0 <= col < kernel.shape[1]):
+            return
+        if event.modifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier:
+            try:
+                kernel.set_display_center(col, row, source="user")
+            except ValueError as e:
+                self.status_bar.showMessage(str(e))
+                return
+            self._after_center_change()
+        elif self.pixel_list_active():
+            self.add_pixels(np.array([[col, row]]))
+
+    def _after_center_change(self) -> None:
+        """Show a centre the kernel has just committed."""
         self._set_preview(None)  # a geometry commit
         self._update_geometry_spinboxes()
+        self._refresh_display()
+        self._note_beamstop_left_behind()
 
-        converged = diagnostics.get("converged", False)
-        iterations = diagnostics.get("iterations", 0)
-        state = "converged" if converged else "stopped at max iterations"
-        self.status_bar.showMessage(
-            f"Beam center: ({cx:.2f}, {cy:.2f}) [{state} after {iterations} iterations]"
-        )
+    def _note_beamstop_left_behind(self) -> None:
+        """Say that an applied beamstop does not follow a moved centre."""
+        kernel = self.kernel
+        if (
+            kernel is not None
+            and kernel.mask_kernel is not None
+            and kernel.mask_kernel.current_layer("mask_beamstop") is not None
+        ):
+            self.status_bar.showMessage(
+                "Beamstop not moved: apply it again to follow the new centre"
+            )
+
+    def _on_apply_beamstop(self) -> None:
+        """Mask a disc around the beam centre."""
+        if self._raw_file_worker is not None:
+            return
+        kernel = self.kernel
+        if kernel is None or kernel.detector_image is None:
+            self.status_bar.showMessage("No image loaded")
+            return
+        diameter = self.spin_beamstop_diameter.value()
+        try:
+            applied = self._apply_guarded(
+                "Beamstop", lambda: kernel.apply_beamstop(diameter)
+            )
+        except ValueError as e:
+            self.status_bar.showMessage(str(e))
+            return
+        if not applied:
+            return
+        self.mark_unsaved()
+        self._ensure_mask_overlay_visible()
+        self._set_preview(None)
+        self._refresh_mask_display()
+        self.status_bar.showMessage("Applied beamstop to mask")
 
     def _on_compute_partition(self) -> None:
         """Compute partition from current Q-map and binning parameters."""
@@ -1405,7 +1636,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     def _refresh_partition_controls(self) -> None:
         """Synchronize the overlay and export controls with the current result."""
         available = self.kernel is not None and self.kernel.new_partition is not None
-        self.btn_export_partition.setEnabled(available)
+        self.btn_export_partition.setEnabled(available and not self._standalone)
         self.btn_save_partition.setEnabled(available)
         self.btn_toggle_partition.setEnabled(available)
         if self._show_partition_overlay:
@@ -1445,9 +1676,13 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         if self.kernel is None:
             return
 
+        refused = self._unshowable_geometry()
         for key, field in self._geometry_fields.items():
             value = self.kernel.metadata.get(key)
-            if value is not None:
+            # A file without swing keys means no swing, not the last file's.
+            if value is None and key.startswith("swing_angle_"):
+                value = 0.0
+            if value is not None and key not in refused:
                 previous = field.blockSignals(True)
                 try:
                     field.setValue(float(value))
@@ -1455,6 +1690,51 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                     field.blockSignals(previous)
             self._committed_geometry[key] = field.value()
         self._on_geometry_changed()
+        self._refresh_assumed_markers()
+        if refused:
+            self._show_geometry_warning()
+
+    def _unshowable_geometry(self) -> list[str]:
+        """Geometry keys whose value its field cannot hold without clamping."""
+        if self.kernel is None:
+            return []
+        return [
+            key
+            for key, field in self._geometry_fields.items()
+            if (value := self.kernel.metadata.get(key)) is not None
+            and not field.minimum() <= float(value) <= field.maximum()
+        ]
+
+    def label_for(self, key: str) -> QLabel:
+        """Return the form label of a geometry field."""
+        field = self._geometry_fields[key]
+        layout = cast(QFormLayout, cast(QWidget, field.parentWidget()).layout())
+        return cast(QLabel, layout.labelForField(field))
+
+    def _refresh_assumed_markers(self) -> None:
+        """Mark the labels of assumed keys and of values their field cannot hold."""
+        assumed = self.kernel.assumed_geometry() if self.kernel else frozenset()
+        refused = self._unshowable_geometry()
+        for key in self._geometry_fields:
+            label = self.label_for(key)
+            text = label.text().removesuffix(" (assumed)").removesuffix(" (not shown)")
+            if key in refused:
+                text += " (not shown)"
+            elif key in assumed:
+                text += " (assumed)"
+            label.setText(text)
+
+    def _show_geometry_warning(self) -> None:
+        """Name assumed and unshown geometry in the status bar, if any."""
+        if self.kernel is None:
+            return
+        notes = []
+        if refused := self._unshowable_geometry():
+            notes.append(f"outside the field range, not shown: {', '.join(refused)}")
+        if assumed := sorted(self.kernel.assumed_geometry()):
+            notes.append(f"assumed: {', '.join(assumed)}")
+        if notes:
+            self.status_bar.showMessage("Geometry " + "; ".join(notes))
 
     def _refresh_mask_display(self) -> None:
         """Refresh display with optional mask overlay (legacy method)."""
@@ -1475,6 +1755,38 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         return None
 
     def _refresh_display(self) -> None:
+        """Redraw the image with its overlays and the centre marker."""
+        self._render_display()
+        self._draw_center_marker()
+
+    def _draw_center_marker(self, _checked: bool = False) -> None:
+        """Mark the beam centre, if wanted and near the image."""
+        self.image_view.remove_item("center")  # never leave a stale one
+        if (
+            not self.action_show_center.isChecked()
+            or self.kernel is None
+            or self._detector_image is None
+        ):
+            return
+        x, y = self.kernel.display_center()
+        if x is None or y is None:
+            return
+        rows, cols = self._detector_image.shape
+        if not (-cols < x < 2 * cols and -rows < y < 2 * rows):
+            return
+        px, py = pixel_centre(self.image_view.imageItem, x, y)
+        marker = pg.ScatterPlotItem(
+            x=[px], y=[py], symbol="+", size=15, pen=pg.mkPen("r", width=2)
+        )
+        self.image_view.add_item(marker, label="center")
+
+    def _on_colormap_changed(self, name: str) -> None:
+        if name == "Default":
+            self.image_view.ui.histogram.gradient.restoreState(self._default_gradient)
+        else:
+            self.image_view.set_colormap(name)
+
+    def _render_display(self) -> None:
         """Refresh display with optional overlays (mask, Q-map, or partition)."""
         if self._detector_image is None:
             return
@@ -1613,11 +1925,10 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
         return roi_map
 
-    @staticmethod
-    def _log_detector_image(image: NDArray) -> NDArray:
+    def _log_detector_image(self, image: NDArray) -> NDArray:
         """Render nonfinite counts and counts at or below -1 at the zero-count level."""
         counts = np.where(np.isfinite(image) & (image > -1), image, 0.0)
-        return np.log10(counts + 1)
+        return np.log10(counts + 1) if self.action_log_scale.isChecked() else counts
 
     def _create_masked_display(self, image: NDArray, mask: NDArray) -> NDArray:
         """Create display image with mask overlay.
@@ -1678,6 +1989,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         if detector_image is None:
             if self.kernel is not None:
                 self.kernel.clear_data()
+                self._refresh_assumed_markers()
             self._detector_image = None
             self._set_preview(None)
             self._committed_geometry.clear()
@@ -1742,6 +2054,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
             # Populate spinboxes with any available values
             self._update_geometry_spinboxes()
+            self._show_geometry_warning()
 
             logger.info(
                 f"Loaded detector image {shape} without Q-map (missing geometry)"
@@ -1753,6 +2066,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             self._detector_image = detector_image
             self._reset_image_controls()
             self._init_threshold_controls(detector_image)
+            self.spin_beamstop_diameter.setMaximum(
+                float(np.hypot(*detector_image.shape))
+            )
             self.image_view.remove_rois()
             self.btn_outlier_region.setChecked(False)  # its ROI went with the rest
 
@@ -1775,6 +2091,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 self.status_bar.showMessage(
                     f"Loaded {shape[1]}x{shape[0]} detector image"
                 )
+                self._show_geometry_warning()
             # Title-change listeners can synchronously load a different image.
             self.mark_saved()
 
@@ -1809,6 +2126,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
         # Set aspect ratio to 1:1 (square pixels)
         self.image_view.getView().setAspectLocked(True)
+        self._draw_center_marker()
 
     def refresh_display(self) -> None:
         """Refresh the image display with current mask overlay."""

@@ -53,5 +53,5 @@ def test_swing_with_absent_geometry_uses_defaults_instead_of_raising():
     )
     kernel.metadata["det_dist"] = None
     kernel.metadata["pix_dim"] = None
-    cx, _ = kernel._display_center()
+    cx, _ = kernel.display_center()
     assert cx == pytest.approx(100 + 5000.0 * np.tan(np.deg2rad(0.5)) / 0.075)

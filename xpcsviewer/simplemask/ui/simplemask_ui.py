@@ -160,6 +160,31 @@ def setup_ui(window) -> None:
     )
     geometry_layout.addRow(window.btn_find_beam_center)
 
+    window.btn_goto_max = QPushButton("Go to Maximum")
+    window.btn_goto_max.setToolTip(
+        "Put the beam center on the brightest unmasked pixel"
+    )
+    window.btn_swap_xy = QPushButton("Swap X/Y")
+    window.btn_swap_xy.setToolTip("Exchange the beam center X and Y values")
+    center_row = QHBoxLayout()
+    center_row.addWidget(window.btn_goto_max)
+    center_row.addWidget(window.btn_swap_xy)
+    geometry_layout.addRow(center_row)
+
+    window.spin_beamstop_diameter = QDoubleSpinBox()
+    window.spin_beamstop_diameter.setRange(1, 100000)  # narrowed on each load
+    window.spin_beamstop_diameter.setDecimals(1)
+    window.spin_beamstop_diameter.setSuffix(" px")
+    window.spin_beamstop_diameter.setToolTip("Beamstop diameter")
+    window.btn_apply_beamstop = QPushButton("Apply Beamstop")
+    window.btn_apply_beamstop.setToolTip(
+        "Mask a disc of this diameter around the beam center"
+    )
+    beamstop_row = QHBoxLayout()
+    beamstop_row.addWidget(window.spin_beamstop_diameter)
+    beamstop_row.addWidget(window.btn_apply_beamstop)
+    geometry_layout.addRow("Beamstop:", beamstop_row)
+
     # Detector distance
     window.spin_det_dist = QDoubleSpinBox()
     window.spin_det_dist.setRange(1, 100000)
@@ -186,6 +211,19 @@ def setup_ui(window) -> None:
     window.spin_energy.setValue(10.0)
     window.spin_energy.setToolTip("X-ray energy")
     geometry_layout.addRow("Energy:", window.spin_energy)
+
+    # Detector swing angles
+    for name, text, axis in (
+        ("spin_swing_h", "Swing H:", "horizontal"),
+        ("spin_swing_v", "Swing V:", "vertical"),
+    ):
+        spin = QDoubleSpinBox()
+        spin.setRange(-89.9, 89.9)
+        spin.setDecimals(6)
+        spin.setSuffix(" deg")
+        spin.setToolTip(f"Detector swing angle, {axis}")
+        setattr(window, name, spin)
+        geometry_layout.addRow(text, spin)
 
     right_layout.addWidget(geometry_group)
 
@@ -270,7 +308,16 @@ def setup_ui(window) -> None:
     set_button_style(window.btn_save_partition, "secondary")
     set_button_style(window.btn_toggle_partition, "secondary")
 
-    splitter.addWidget(right_panel)
+    # The panel scrolls when the window is short, instead of squeezing its fields.
+    right_scroll = QtWidgets.QScrollArea()
+    right_scroll.setWidgetResizable(True)
+    right_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+    right_scroll.setWidget(right_panel)
+    right_scroll.setMinimumWidth(
+        right_panel.minimumSizeHint().width()
+        + right_scroll.verticalScrollBar().sizeHint().width()
+    )
+    splitter.addWidget(right_scroll)
 
     # Set splitter sizes (70% image, 30% controls)
     splitter.setSizes([700, 300])
@@ -527,6 +574,28 @@ def _setup_toolbar(window) -> None:
     window.action_toggle_mask.setCheckable(True)
     window.action_toggle_mask.setToolTip("Toggle the mask overlay in Scattering")
     toolbar.addAction(window.action_toggle_mask)
+
+    toolbar.addSeparator()
+
+    window.action_show_center = QAction("Show Centre", window)
+    window.action_show_center.setCheckable(True)
+    window.action_show_center.setChecked(True)
+    window.action_show_center.setToolTip("Mark the beam centre on the image")
+    toolbar.addAction(window.action_show_center)
+
+    window.action_log_scale = QAction("Log Scale", window)
+    window.action_log_scale.setCheckable(True)
+    window.action_log_scale.setChecked(True)
+    window.action_log_scale.setToolTip("Show log10(counts + 1); off shows counts")
+    toolbar.addAction(window.action_log_scale)
+
+    window.combo_colormap = QComboBox()
+    window.combo_colormap.addItems(
+        ["Default", "viridis", "jet", "gray", "magma", "plasma", "inferno"]
+    )
+    window.combo_colormap.setToolTip("Image colormap")
+    window.combo_colormap.setAccessibleName("Colormap")
+    toolbar.addWidget(window.combo_colormap)
 
     window.toolbar = toolbar
 

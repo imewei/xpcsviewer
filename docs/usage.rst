@@ -158,21 +158,43 @@ CLI Output:
 
    usage: xpcsviewer [-h] [--version]
                      [--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
-                     {twotime,build-qmap} ...
+                     {mask-editor,twotime,build-qmap} ...
 
    XPCS Viewer CLI: Command-line tools for XPCS data analysis
 
    positional arguments:
-     {twotime,build-qmap}  Available commands
+     {mask-editor,twotime,build-qmap}
+                           Available commands
+       mask-editor         Open the mask editor
        twotime             Batch process twotime correlation data
        build-qmap          Build a Q-map partition file from a raw detector file
 
    options:
-     -h, --help            Show help message and exit
-     --version             Show program's version number and exit
-     --log-level LEVEL     Set logging level (default: INFO)
+     -h, --help            show this help message and exit
+     --version             show program's version number and exit
+     --log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}
+                           set logging level (default: INFO)
 
    Use 'xpcsviewer-gui' to launch the graphical interface.
+
+Mask Editor
+------------------------
+
+Open the mask editor on its own, without the viewer.
+
+.. code-block:: bash
+
+   # Start empty
+   xpcsviewer mask-editor
+
+   # Open a raw HDF5 file (APS 8-ID-I)
+   xpcsviewer mask-editor --path /path/to/raw.h5
+
+   # Start the Open Raw File dialog in a folder
+   xpcsviewer --log-level DEBUG mask-editor --path /path/to/data
+
+``--path`` must exist. Apply to Viewer and Export to Viewer are
+disabled, because no viewer is running.
 
 Twotime Batch Processing
 ------------------------

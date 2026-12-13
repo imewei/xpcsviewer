@@ -763,7 +763,7 @@ _LABEL_ALLOWED = {
     ): "diffusion works in, and says, inverse angstrom",
     (
         "simplemask/simplemask_kernel.py",
-        "show_location",
+        "location_text",
     ): "SimpleMask computes its Q map in inverse angstrom",
     (
         "simplemask/simplemask_window.py",

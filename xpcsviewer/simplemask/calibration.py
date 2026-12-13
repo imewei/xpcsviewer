@@ -14,6 +14,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import numpy as np
+from scipy import ndimage
 
 from xpcsviewer.backends import get_backend
 from xpcsviewer.backends._conversions import ensure_numpy
@@ -132,6 +133,32 @@ def refine_beam_center(
     )
 
     return final_cx, final_cy, diagnostics
+
+
+def max_intensity_pixel(image: np.ndarray, mask: np.ndarray) -> tuple[int, int]:
+    """Find the brightest eligible pixel of the smoothed log image.
+
+    Args:
+        image: 2D detector counts.
+        mask: Keep-mask, True where the pixel is valid.
+
+    Returns:
+        ``(col, row)``. A pixel is eligible when the mask keeps it and its
+        count is finite and positive.
+
+    Raises:
+        ValueError: If no pixel is eligible.
+    """
+    eligible = np.asarray(mask, bool) & np.isfinite(image) & (image > 0)
+    if not eligible.any():
+        raise ValueError("no positive unmasked pixel")
+    floored = np.where(eligible, image, image[eligible].min())
+    smooth = ndimage.median_filter(np.log10(floored), size=3)
+    smooth = ndimage.gaussian_filter(smooth, sigma=1)
+    # Filtering fills masked holes, so the winner is chosen among eligible pixels.
+    smooth[~eligible] = -np.inf
+    row, col = np.unravel_index(np.argmax(smooth), smooth.shape)
+    return int(col), int(row)
 
 
 def compute_center_from_ring(
