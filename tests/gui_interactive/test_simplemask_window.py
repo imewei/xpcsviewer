@@ -28,6 +28,9 @@ from xpcsviewer.simplemask.partition_file import (
 )
 from xpcsviewer.utils.atomic_publish import file_identity
 
+# The displayed image is float32, whose last bit differs between CPUs.
+FLOAT32_RTOL = 1e-6
+
 
 @pytest.fixture
 def partition_window(qtbot):
@@ -134,19 +137,19 @@ def test_raw_browse_uses_full_stack_and_preserves_calibration_input(qtbot, tmp_p
     zoom = window.image_view.getView().viewRange()
     qtbot.waitUntil(lambda: window.raw_frame_range_label.text() == "Frame 3")
     log_frame = np.log10(np.array([[31, 41]]))
-    np.testing.assert_allclose(window.image_view.image, log_frame)
+    np.testing.assert_allclose(window.image_view.image, log_frame, rtol=FLOAT32_RTOL)
     np.testing.assert_array_equal(window.kernel.detector_image, [[15, 15]])
 
     masked = np.array([[True, False]])
     window.kernel.mask_kernel.evaluate("mask_draw", arr=~masked)
     window.kernel.mask_apply("mask_draw")
     display.setCurrentIndex(2)
-    np.testing.assert_allclose(window.image_view.image, [[0, 0.3]])
+    np.testing.assert_allclose(window.image_view.image, [[0, 0.3]], rtol=FLOAT32_RTOL)
     display.setCurrentIndex(1)
-    np.testing.assert_allclose(window.image_view.image, log_frame)
+    np.testing.assert_allclose(window.image_view.image, log_frame, rtol=FLOAT32_RTOL)
     display.setCurrentIndex(2)
     window.action_undo.trigger()
-    np.testing.assert_allclose(window.image_view.image, [[0, 1]])
+    np.testing.assert_allclose(window.image_view.image, [[0, 1]], rtol=FLOAT32_RTOL)
     assert (window.raw_frame_start.value(), window.raw_frame_count.value()) == (3, 4)
     assert window.raw_frame_range_label.text() == "Frame 3"
     assert window.image_view.getView().viewRange() == zoom
@@ -157,7 +160,9 @@ def test_raw_browse_uses_full_stack_and_preserves_calibration_input(qtbot, tmp_p
     assert not display.isEnabled()
     assert not window.raw_frame_start.isEnabled()
     assert not window.raw_frame_count.isEnabled()
-    np.testing.assert_allclose(window.image_view.image, np.log10([[51, 51]]))
+    np.testing.assert_allclose(
+        window.image_view.image, np.log10([[51, 51]]), rtol=FLOAT32_RTOL
+    )
 
 
 @pytest.mark.parametrize(
@@ -187,7 +192,9 @@ def test_raw_browse_displays_invalid_detector_counts_without_hiding_valid_pixels
     opening_image = [[1, decoded_count, 2, 3, 4]]
     opening_display = np.log10([[2, 1, 3, 4, 5]])
     np.testing.assert_array_equal(window.kernel.detector_image, opening_image)
-    np.testing.assert_allclose(window.image_view.image, opening_display)
+    np.testing.assert_allclose(
+        window.image_view.image, opening_display, rtol=FLOAT32_RTOL
+    )
 
     zoom = window.image_view.getView().viewRange()
     display = window.raw_frame_display
@@ -195,17 +202,21 @@ def test_raw_browse_displays_invalid_detector_counts_without_hiding_valid_pixels
     window.raw_frame_start.setValue(1)
     qtbot.waitUntil(lambda: window.raw_frame_range_label.text() == "Frame 1")
     log_frame = np.log10([[1, 1, 11, 101, 1001]])
-    np.testing.assert_allclose(window.image_view.image, log_frame)
+    np.testing.assert_allclose(window.image_view.image, log_frame, rtol=FLOAT32_RTOL)
 
     invalid = np.array([[False, False, False, True, False]])
     window.kernel.mask_kernel.evaluate("mask_draw", arr=invalid)
     window.kernel.mask_apply("mask_draw")
     display.setCurrentIndex(2)
     np.testing.assert_allclose(
-        window.image_view.image, (log_frame / log_frame.max()) * [[1, 1, 1, 0.3, 1]]
+        window.image_view.image,
+        (log_frame / log_frame.max()) * [[1, 1, 1, 0.3, 1]],
+        rtol=FLOAT32_RTOL,
     )
     display.setCurrentIndex(0)
-    np.testing.assert_allclose(window.image_view.image, opening_display)
+    np.testing.assert_allclose(
+        window.image_view.image, opening_display, rtol=FLOAT32_RTOL
+    )
     np.testing.assert_array_equal(window.kernel.detector_image, opening_image)
     assert window.image_view.getView().viewRange() == zoom
 
@@ -219,12 +230,16 @@ def test_raw_browse_preserves_fractional_negative_detector_counts(qtbot, tmp_pat
     )
     window.load_from_raw_file(path, "APS_8IDI", num_frames=1)
     qtbot.waitUntil(lambda: window._raw_source_path == path)
-    np.testing.assert_allclose(window.image_view.image, np.log10([[0.5, 1, 2]]))
+    np.testing.assert_allclose(
+        window.image_view.image, np.log10([[0.5, 1, 2]]), rtol=FLOAT32_RTOL
+    )
 
     window.raw_frame_display.setCurrentIndex(1)
     window.raw_frame_start.setValue(1)
     qtbot.waitUntil(lambda: window.raw_frame_range_label.text() == "Frame 1")
-    np.testing.assert_allclose(window.image_view.image, np.log10([[0.25, 1, 3]]))
+    np.testing.assert_allclose(
+        window.image_view.image, np.log10([[0.25, 1, 3]]), rtol=FLOAT32_RTOL
+    )
 
 
 @pytest.mark.parametrize("old_terminal", ["success", "error"])
@@ -278,7 +293,7 @@ def test_raw_browse_discards_stale_work_across_navigation_and_new_load(
     qtbot.waitUntil(lambda: len(workers) == 1)
     workers.pop().run()
     assert window.raw_frame_range_label.text() == "Frame 0"
-    np.testing.assert_allclose(window.image_view.image, np.log10(23))
+    np.testing.assert_allclose(window.image_view.image, np.log10(23), rtol=FLOAT32_RTOL)
 
 
 @pytest.mark.parametrize("leave_raw_view", ["channel", "close"])
@@ -297,7 +312,7 @@ def test_raw_browse_ignores_pending_results_after_leaving_view(
         window.raw_frame_display.setCurrentIndex(0)
     worker.signals.finished.emit(result)
     assert window.raw_frame_range_label.text() != "Frame 0"
-    np.testing.assert_allclose(window.image_view.image, np.log10(12))
+    np.testing.assert_allclose(window.image_view.image, np.log10(12), rtol=FLOAT32_RTOL)
 
 
 def test_raw_browse_rejects_a_frame_with_changed_detector_dimensions(raw_editor, qtbot):
@@ -309,7 +324,9 @@ def test_raw_browse_rejects_a_frame_with_changed_detector_dimensions(raw_editor,
 
     assert "detector dimensions changed" in window.status_bar.currentMessage()
     assert not window.raw_frame_range_label.text()
-    np.testing.assert_allclose(window.image_view.image, np.full((4, 4), np.log10(12)))
+    np.testing.assert_allclose(
+        window.image_view.image, np.full((4, 4), np.log10(12)), rtol=FLOAT32_RTOL
+    )
 
 
 @pytest.mark.parametrize(("mode", "expected"), [(0, (0, -1)), (1, (0, 0)), (2, (2, 0))])
