@@ -1,7 +1,7 @@
 """SimpleMask window for mask editing.
 
 This module provides the main QMainWindow for SimpleMask integration
-with XPCS Viewer.
+with XPCS Viewer. The mask panel's tab handlers are in ``mask_panel``.
 """
 
 import logging
@@ -99,7 +99,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     """Main window for SimpleMask mask editor.
 
     This window provides mask creation and editing tools integrated
-    with XPCS Viewer.
+    with XPCS Viewer. The Threshold, Pixel list, Parameter and Outliers tabs
+    (preview and apply) are inherited from ``MaskPanelMixin``.
 
     Signals:
         mask_exported: Emitted with mask array when user clicks "Apply to Viewer"
@@ -142,8 +143,6 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     btn_swap_xy: QPushButton
     btn_apply_beamstop: QPushButton
     spin_beamstop_diameter: QDoubleSpinBox
-
-    # Mask panel (tabs Files, Threshold, Pixel list, Parameter, Outliers)
 
     # SpinBoxes
     spin_bcx: QDoubleSpinBox
