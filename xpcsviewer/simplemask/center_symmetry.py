@@ -72,7 +72,7 @@ def find_center_symmetric(
     Args:
         image: 2D detector counts.
         mask: Keep-mask, True where the pixel is valid, or None.
-        center_guess_xy: Starting ``(x, y)``; the centroid if None or outside.
+        center_guess_xy: Starting ``(x, y)``; the centroid if None.
         max_radius: Cap on the half-size of the compared square.
         tol: Stop when one iteration moves less than this, in pixels.
         max_iter: Maximum iterations.
@@ -81,8 +81,8 @@ def find_center_symmetric(
         ``(x, y)`` on the image.
 
     Raises:
-        ValueError: With no positive pixel, a flat image, or a centre too close
-            to the edge to compare.
+        ValueError: With no positive pixel, a flat image, a guess outside the
+            image, or a centre too close to the edge to compare.
     """
     image = np.asarray(image, float)
     valid = np.isfinite(image)
@@ -98,13 +98,14 @@ def find_center_symmetric(
         raise ValueError("the image is flat")
     work = (work - work.min()) / span
 
-    center = None
-    if center_guess_xy is not None:
-        x, y = center_guess_xy
-        if 0 <= y < image.shape[0] and 0 <= x < image.shape[1]:
-            center = np.array([y, x], float)
-    if center is None:
+    if center_guess_xy is None:
         center = _centroid(work)
+    else:
+        x, y = center_guess_xy
+        # Searching elsewhere would return a confident centre for another point.
+        if not (0 <= y < image.shape[0] and 0 <= x < image.shape[1]):
+            raise ValueError("the starting centre is outside the image")
+        center = np.array([y, x], float)
 
     for _ in range(max_iter):
         previous, center = center, _refine(work, valid, center, max_radius)

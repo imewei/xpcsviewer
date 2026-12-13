@@ -975,12 +975,18 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             self.action_apply,
             *self.tool_actions.values(),
             self.image_view,
+            self.btn_find_beam_center,
+            self.btn_goto_max,
+            self.btn_swap_xy,
+            self.btn_apply_beamstop,
             # Enabling Open can synchronously start a new request.
             self.action_open_raw_file,
         ):
             if self._raw_file_worker is not worker:
                 return
             control.setEnabled(not busy)
+        if not busy:
+            self._on_geometry_changed()  # Find Beam Center stays off while pending
 
     def _owns_raw_open(self, request_id: str) -> bool:
         worker = self._raw_file_worker
@@ -1361,6 +1367,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
     def _on_find_beam_center(self) -> None:
         """Compare two centre searches and commit the one the user picks."""
+        if self._raw_file_worker is not None:
+            return
         if not self._ring_tools_allowed():
             self.status_bar.showMessage("Not available for reflection geometry")
             return
@@ -1388,14 +1396,29 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             logger.warning(f"Ring fit failed: {e}")
             ring = str(e)
         try:
-            guess = None if None in current else cast(tuple[float, float], current)
+            # An assumed centre is no guess; the search starts at the centroid.
+            guess = None
+            if None not in current and not {"bcx", "bcy"} & kernel.assumed_geometry():
+                guess = cast(tuple[float, float], current)
             symmetric = find_center_symmetric(kernel.detector_image, kernel.mask, guess)
         except Exception as e:
             logger.warning(f"Symmetry search failed: {e}")
             symmetric = str(e)
 
+        image, metadata = kernel.detector_image, kernel.metadata
+        mask = np.array(kernel.mask)  # a copy
         chosen = self._choose_refined_center(current, ring, symmetric)
         if chosen is None:
+            return
+        # The dialog runs an event loop: a load can finish while it is open.
+        if (
+            kernel.detector_image is not image
+            or kernel.metadata is not metadata
+            or not np.array_equal(np.asarray(kernel.mask), mask)
+        ):
+            self.status_bar.showMessage(
+                "Beam center not applied: the data changed, run it again"
+            )
             return
         try:
             kernel.set_display_center(*chosen, source="fit")
@@ -1449,6 +1472,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
     def _on_goto_max(self) -> None:
         """Put the beam centre on the brightest unmasked pixel."""
+        if self._raw_file_worker is not None:
+            return
         if not self._ring_tools_allowed():
             self.status_bar.showMessage("Not available for reflection geometry")
             return
@@ -1466,6 +1491,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
     def _on_swap_xy(self) -> None:
         """Exchange the stored beam-centre X and Y."""
+        if self._raw_file_worker is not None:
+            return
         if self.kernel is None or self.kernel.detector_image is None:
             self.status_bar.showMessage("No image loaded")
             return
@@ -1518,6 +1545,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
     def _on_apply_beamstop(self) -> None:
         """Mask a disc around the beam centre."""
+        if self._raw_file_worker is not None:
+            return
         kernel = self.kernel
         if kernel is None or kernel.detector_image is None:
             self.status_bar.showMessage("No image loaded")

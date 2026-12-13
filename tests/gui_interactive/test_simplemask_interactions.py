@@ -568,3 +568,75 @@ def test_geometry_fields_are_not_squeezed_at_the_default_size(window, qtbot):
     qtbot.wait(50)
     for key, field in window._geometry_fields.items():
         assert field.height() >= field.sizeHint().height(), key
+
+
+@pytest.mark.parametrize("change", ["image", "mask"])
+def test_refinement_result_is_refused_if_the_data_changed_meanwhile(
+    window_ring, monkeypatch, change
+):
+    # The dialog runs a nested event loop, so a load can finish while it is open.
+    w = window_ring
+
+    def change_then_apply(current, ring, symmetric):
+        if change == "image":
+            w.load_from_viewer(_ring_image(90.0, 60.0), dict(GEOM))
+        else:
+            w.kernel.apply_beamstop(10.0)
+        return ring
+
+    monkeypatch.setattr(w, "_choose_refined_center", change_then_apply)
+    monkeypatch.setattr(
+        w.kernel, "set_display_center", lambda *a, **k: pytest.fail("stale")
+    )
+    w.btn_find_beam_center.click()
+    assert "changed" in w.status_bar.currentMessage()
+
+
+def test_centre_and_beamstop_actions_are_inert_while_a_raw_file_opens(
+    window, monkeypatch
+):
+    window.load_from_viewer(_peak_image(), dict(GEOM))
+    buttons = (
+        window.btn_find_beam_center,
+        window.btn_goto_max,
+        window.btn_swap_xy,
+        window.btn_apply_beamstop,
+    )
+    before = dict(window.kernel.metadata), window.kernel.mask.copy()
+    with monkeypatch.context() as running:  # undone before the window closes
+        running.setattr(window, "_raw_file_worker", object())
+        running.setattr(
+            window, "_choose_refined_center", lambda *a: pytest.fail("no dialog")
+        )
+        window._set_raw_open_busy(True)
+        assert not any(button.isEnabled() for button in buttons)
+        window.spin_beamstop_diameter.setValue(3)
+        window._on_find_beam_center()
+        window._on_goto_max()
+        window._on_swap_xy()
+        window._on_apply_beamstop()
+        assert window.kernel.metadata == before[0]
+        assert np.array_equal(window.kernel.mask, before[1])
+    window._set_raw_open_busy(False)
+    assert all(button.isEnabled() for button in buttons)
+
+
+def test_find_beam_center_stays_disabled_after_an_open_if_geometry_is_pending(window):
+    window.load_from_viewer(np.ones((8, 8)), GEOM)
+    window.spin_det_dist.setValue(window.spin_det_dist.value() + 1.0)
+    window._set_raw_open_busy(True)
+    window._set_raw_open_busy(False)  # the open failed or was cancelled
+    assert not window.btn_find_beam_center.isEnabled()
+
+
+def test_symmetry_search_ignores_an_assumed_centre(window, monkeypatch):
+    # A placeholder centre is no guess at all, and here it is off the image.
+    metadata = {**GEOM, "bcx": 512.0, "bcy": 256.0, "geometry_is_placeholder": True}
+    window.load_from_viewer(_ring_image(90.0, 60.0), metadata)
+    offered = []
+    monkeypatch.setattr(
+        window, "_choose_refined_center", lambda *args: offered.append(args)
+    )
+    window.btn_find_beam_center.click()
+    symmetric = offered[0][2]
+    assert symmetric == pytest.approx((90.0, 60.0), abs=1.0), symmetric

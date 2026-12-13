@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+
 from xpcsviewer.simplemask.center_symmetry import find_center_symmetric
 
 from ._centre_fixtures import make_kernel
@@ -51,3 +52,15 @@ def test_ring_fit_and_symmetry_agree_on_fixture():
     )
     assert (ring_x, ring_y) == pytest.approx((126.0, 94.0), abs=0.5)
     assert (sym_x, sym_y) == pytest.approx((126.0, 94.0), abs=0.5)
+
+
+@pytest.mark.parametrize("guess", [(-40.0, 97.0), (101.0, 500.0)])
+def test_a_guess_outside_the_image_raises_instead_of_searching_elsewhere(guess):
+    # An off-detector centre used to fall back to the centroid and report it.
+    with pytest.raises(ValueError, match="outside"):
+        find_center_symmetric(_symmetric((200, 220), 101, 97), None, guess)
+
+
+def test_without_a_guess_the_search_starts_at_the_centroid():
+    x, y = find_center_symmetric(_symmetric((200, 220), 101, 97), None, None)
+    assert (x, y) == pytest.approx((101, 97), abs=0.25)
