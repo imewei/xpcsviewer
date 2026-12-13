@@ -65,6 +65,7 @@ from xpcsviewer.simplemask.raw_file_worker import (
     RawFramePreviewWorker,
 )
 from xpcsviewer.simplemask.reader.formats import HDF5_SUFFIXES
+from xpcsviewer.simplemask.roi_geometry import pixel_index_at
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 from xpcsviewer.simplemask.ui.simplemask_ui import (
     setup_ui,
@@ -277,6 +278,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self.btn_find_beam_center.clicked.connect(self._on_find_beam_center)
         self.btn_goto_max.clicked.connect(self._on_goto_max)
         self.btn_swap_xy.clicked.connect(self._on_swap_xy)
+        self.image_view.scene.sigMouseClicked.connect(self._on_scene_clicked)
 
         self._connect_mask_panel()
 
@@ -1387,6 +1389,27 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             self.status_bar.showMessage(str(e))
             return
         self._after_center_change()
+
+    def _on_scene_clicked(self, event: Any) -> None:
+        """Double-click: Shift sets the centre, plain picks a pixel."""
+        if not event.double() or self._raw_file_worker is not None:
+            return
+        kernel = self.kernel
+        if kernel is None or kernel.shape is None:
+            return
+        point = self.image_view.getView().mapSceneToView(event.scenePos())
+        col, row = pixel_index_at(self.image_view.imageItem, point.x(), point.y())
+        if not (0 <= row < kernel.shape[0] and 0 <= col < kernel.shape[1]):
+            return
+        if event.modifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier:
+            try:
+                kernel.set_display_center(col, row, source="user")
+            except ValueError as e:
+                self.status_bar.showMessage(str(e))
+                return
+            self._after_center_change()
+        elif self.pixel_list_active():
+            self.add_pixels(np.array([[col, row]]))
 
     def _after_center_change(self) -> None:
         """Show a centre the kernel has just committed."""

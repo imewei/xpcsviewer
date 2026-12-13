@@ -192,3 +192,139 @@ def test_goto_max_refused_while_pending(window_swung):
     before = dict(w.kernel.metadata)
     w._on_goto_max()
     assert w.kernel.metadata == before and "Q-map" in w.status_bar.currentMessage()
+
+
+TAB_THRESHOLD, TAB_PIXELS = 1, 2  # mask-editing Task 6 tab indices
+
+
+def _show(w, qtbot):
+    w.resize(900, 700)
+    w.show()
+    qtbot.waitExposed(w)
+    return w
+
+
+def _click(w, col, row, *, double=True, shift=False):
+    item = w.image_view.imageItem
+    pos = w.image_view.getView().mapViewToScene(QPointF(*pixel_centre(item, col, row)))
+    mods = Qt.ShiftModifier if shift else Qt.NoModifier
+    w.image_view.scene.sigMouseClicked.emit(
+        SimpleNamespace(
+            double=lambda: double, modifiers=lambda: mods, scenePos=lambda: pos
+        )
+    )
+
+
+@pytest.fixture
+def clicks(window, qtbot, monkeypatch):
+    _show(window, qtbot)
+    window.load_from_viewer(np.ones((8, 8)), dict(GEOM))
+    seen = SimpleNamespace(centre=[], pixels=[])
+    real = window.kernel.set_display_center
+
+    def centre(x, y, **kw):
+        seen.centre.append((x, y, kw))
+        return real(x, y, **kw)
+
+    monkeypatch.setattr(window.kernel, "set_display_center", centre)
+    monkeypatch.setattr(
+        window, "add_pixels", lambda cr: seen.pixels.append(np.asarray(cr).tolist())
+    )
+    return seen
+
+
+def test_shift_double_click_sets_display_centre(window, clicks):
+    _click(window, 3, 2, shift=True)
+    assert clicks.centre == [(3, 2, {"source": "user"})] and clicks.pixels == []
+    assert window.kernel._display_center() == pytest.approx((3.0, 2.0))
+    assert window.kernel.geometry_source()["bcx"] == "user"
+    assert (window.spin_bcx.value(), window.spin_bcy.value()) == pytest.approx(
+        (3.0, 2.0)
+    )
+
+
+def test_shift_double_click_on_swung_detector_stores_the_unswung_centre(
+    window_swung, qtbot
+):
+    w = _show(window_swung, qtbot)
+    _click(w, 13, 6, shift=True)
+    assert w.kernel._display_center() == pytest.approx((13.0, 6.0))
+    assert w.kernel.metadata["bcx"] == pytest.approx(
+        13.0 - 11.64, abs=0.05
+    )  # swing subtracted
+    assert w.spin_bcx.value() == pytest.approx(w.kernel.metadata["bcx"], abs=0.005)
+
+
+def test_plain_double_click_adds_pixel_on_pixel_list_tab(window, clicks):
+    window.mask_tabs.setCurrentIndex(TAB_PIXELS)
+    assert window.pixel_list_active()
+    _click(window, 3, 2)
+    assert clicks.pixels == [[[3, 2]]] and clicks.centre == []
+
+
+def test_plain_double_click_elsewhere_does_nothing(window, clicks):
+    window.mask_tabs.setCurrentIndex(TAB_THRESHOLD)
+    before = dict(window.kernel.metadata)
+    _click(window, 3, 2)
+    assert (
+        clicks.pixels == [] and clicks.centre == [] and window.kernel.metadata == before
+    )
+
+
+def test_shift_double_click_does_not_add_a_pixel_on_pixel_list_tab(window, clicks):
+    window.mask_tabs.setCurrentIndex(TAB_PIXELS)
+    _click(window, 3, 2, shift=True)
+    assert clicks.pixels == [] and len(clicks.centre) == 1
+
+
+@pytest.mark.parametrize("shift", [True, False])
+def test_single_click_ignored(window, clicks, shift):
+    window.mask_tabs.setCurrentIndex(TAB_PIXELS)
+    before = dict(window.kernel.metadata)
+    _click(window, 3, 2, double=False, shift=shift)
+    assert (
+        clicks.pixels == [] and clicks.centre == [] and window.kernel.metadata == before
+    )
+
+
+@pytest.mark.parametrize("shift", [True, False])
+@pytest.mark.parametrize(
+    "col, row", [(-1, 0), (0, -1), (8, 0), (0, 8)]
+)  # the image is 8x8
+def test_click_outside_image_ignored(window, clicks, col, row, shift):
+    window.mask_tabs.setCurrentIndex(TAB_PIXELS)
+    before = dict(window.kernel.metadata)
+    _click(window, col, row, shift=shift)
+    assert (
+        clicks.pixels == [] and clicks.centre == [] and window.kernel.metadata == before
+    )
+
+
+def test_shift_double_click_refused_while_pending(window, clicks):
+    window.spin_det_dist.setValue(window.spin_det_dist.value() + 1.0)  # pending edit
+    before = dict(window.kernel.metadata)
+    _click(window, 3, 2, shift=True)
+    assert window.kernel.metadata == before
+    assert "Q-map" in window.status_bar.currentMessage()
+
+
+def test_double_click_on_an_unloaded_window_is_ignored(window):
+    assert window.kernel is None
+    for mods in (Qt.ShiftModifier, Qt.NoModifier):
+        window.image_view.scene.sigMouseClicked.emit(
+            SimpleNamespace(
+                double=lambda: True,
+                modifiers=lambda m=mods: m,
+                scenePos=lambda: QPointF(5.0, 5.0),
+            )
+        )
+    assert window.kernel is None
+
+
+def test_clicks_ignored_while_a_raw_open_is_running(window, clicks, monkeypatch):
+    window.mask_tabs.setCurrentIndex(TAB_PIXELS)
+    with monkeypatch.context() as running:  # undone before the window closes
+        running.setattr(window, "_raw_file_worker", object())
+        _click(window, 3, 2, shift=True)
+        _click(window, 3, 2)
+    assert clicks.centre == [] and clicks.pixels == []
