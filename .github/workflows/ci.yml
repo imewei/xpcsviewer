@@ -440,23 +440,24 @@ jobs:
         echo "| [BUILD] Build | ${{ needs.build.result }} | Package validation |" >> $GITHUB_STEP_SUMMARY
         echo "| [SECURITY] Security | ${{ needs.security.result }} | Vulnerability scan |" >> $GITHUB_STEP_SUMMARY
 
-        # Check critical paths. A job that hits its timeout reports "cancelled";
-        # "skipped" is normal (smoke tests do not run on pushes).
-        if [[ "${{ needs.smoke-test.result }}" =~ ^(failure|cancelled)$ ]]; then
-          echo "[ERROR] Smoke tests failed or were cancelled - blocking merge"
-          echo "::error::Smoke tests failed or were cancelled - critical path blocked"
+        # Check critical paths. Only "success" and "skipped" pass (smoke tests do not
+        # run on pushes). A timeout reports "cancelled", and a job that no runner
+        # picked up reports "abandoned".
+        if [[ ! "${{ needs.smoke-test.result }}" =~ ^(success|skipped)$ ]]; then
+          echo "[ERROR] Smoke tests did not pass - blocking merge"
+          echo "::error::Smoke tests did not pass - critical path blocked"
           exit 1
-        elif [[ "${{ needs.test.result }}" =~ ^(failure|cancelled)$ ]]; then
-          echo "[ERROR] Main tests failed or were cancelled - blocking merge"
-          echo "::error::Main test suite failed or was cancelled - merge blocked"
+        elif [[ ! "${{ needs.test.result }}" =~ ^(success|skipped)$ ]]; then
+          echo "[ERROR] Main tests did not pass - blocking merge"
+          echo "::error::Main test suite did not pass - merge blocked"
           exit 1
-        elif [[ "${{ needs.gui-test.result }}" =~ ^(failure|cancelled)$ ]]; then
-          echo "[ERROR] GUI tests failed or were cancelled - blocking merge"
-          echo "::error::GUI test suite failed or was cancelled - merge blocked"
+        elif [[ ! "${{ needs.gui-test.result }}" =~ ^(success|skipped)$ ]]; then
+          echo "[ERROR] GUI tests did not pass - blocking merge"
+          echo "::error::GUI test suite did not pass - merge blocked"
           exit 1
-        elif [[ "${{ needs.build.result }}" =~ ^(failure|cancelled)$ ]]; then
-          echo "[ERROR] Build failed or was cancelled - blocking merge"
-          echo "::error::Package build failed or was cancelled - merge blocked"
+        elif [[ ! "${{ needs.build.result }}" =~ ^(success|skipped)$ ]]; then
+          echo "[ERROR] Build did not pass - blocking merge"
+          echo "::error::Package build did not pass - merge blocked"
           exit 1
         else
           echo "[SUCCESS] All critical checks passed - ready for merge"
