@@ -1009,22 +1009,35 @@ class SimpleMaskKernel:
 
         mouse_point = self.hdl.getView().mapSceneToView(pos)
         col, row = pixel_index_at(self.hdl.imageItem, mouse_point.x(), mouse_point.y())
+        msg = self.location_text(col, row)
+        if msg is None or self.infobar is None:
+            return
+        # The value drawn under the cursor (log or linear); overlays are not 2D.
+        shown = self.hdl.imageItem.image
+        if shown is not None and shown.shape == self.shape:
+            msg += f", shown={shown[row, col]:.3f}"
+        self.infobar.clearMessage()
+        self.infobar.showMessage(msg)
 
-        if 0 <= row < self.shape[0] and 0 <= col < self.shape[1]:
-            msg = f"x={col}, y={row}"
-            q_val = (
-                self.qmap.get("q", self.qmap.get("sqmap"))
-                if self.qmap is not None
-                else None
-            )
-            if self.qmap is not None and q_val is not None:
-                msg += f", q={q_val[row, col]:.4f} {Q_UNIT_DISPLAY}"
-            if self.detector_image is not None:
-                intensity = self.detector_image[row, col]
-                msg += f", I={intensity:.1f}"
-            if self.infobar is not None:
-                self.infobar.clearMessage()
-                self.infobar.showMessage(msg)
+    def location_text(self, col: int, row: int) -> str | None:
+        """Describe pixel ``(col, row)``, or None outside the image."""
+        if self.shape is None or not (
+            0 <= row < self.shape[0] and 0 <= col < self.shape[1]
+        ):
+            return None
+        parts = [f"x={col}", f"y={row}"]
+        qmap = self.qmap or {}
+        parts += [
+            f"{key}={qmap[key][row, col]:.3f} deg"
+            for key in ("phi", "TTH")
+            if key in qmap
+        ]
+        q_map = qmap.get("q", qmap.get("sqmap"))
+        if q_map is not None:
+            parts.append(f"q={q_map[row, col]:.4f} {Q_UNIT_DISPLAY}")
+        if self.detector_image is not None:
+            parts.append(f"I={self.detector_image[row, col]:.1f}")
+        return ", ".join(parts)
 
     def show_saxs(
         self,

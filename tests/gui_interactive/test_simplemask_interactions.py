@@ -414,9 +414,14 @@ def test_cancel_changes_nothing(window_ring, monkeypatch):
 
 def test_apply_symmetric_commits_display_centre(window_ring, monkeypatch):
     # distinct from the ring fit's (126, 94), so the applied result is identifiable
-    monkeypatch.setattr(sm_window, "find_center_symmetric", lambda *a, **k: (130.0, 90.0))
-    monkeypatch.setattr(window_ring, "_choose_refined_center",
-                        lambda current, ring, symmetric: symmetric)
+    monkeypatch.setattr(
+        sm_window, "find_center_symmetric", lambda *a, **k: (130.0, 90.0)
+    )
+    monkeypatch.setattr(
+        window_ring,
+        "_choose_refined_center",
+        lambda current, ring, symmetric: symmetric,
+    )
     window_ring.btn_find_beam_center.click()
     assert window_ring.kernel._display_center() == pytest.approx((130.0, 90.0))
     source = window_ring.kernel.geometry_source()
@@ -466,3 +471,92 @@ def test_find_beam_center_without_kernel_says_load_data_first(window, monkeypatc
     window.kernel = None
     window._on_find_beam_center()
     assert window.status_bar.currentMessage() == "Load data first"
+
+
+def test_marker_at_display_centre_survives_redraw(window_swung):
+    window_swung._refresh_display()
+    xs, ys = window_swung.image_view.roi_items["center"].getData()
+    expected = pixel_centre(
+        window_swung.image_view.imageItem, *window_swung.kernel._display_center()
+    )
+    assert (xs[0], ys[0]) == pytest.approx(expected)
+
+
+def test_marker_hidden_when_far_outside(window):
+    window.load_from_viewer(
+        np.ones((8, 8)), {**GEOM, "bcx": -40.0}
+    )  # centre beyond one image size
+    window._refresh_display()
+    assert "center" not in window.image_view.roi_items
+
+
+def test_marker_toggle(window):
+    window.load_from_viewer(np.ones((8, 8)), GEOM)
+    window.action_show_center.setChecked(False)
+    assert "center" not in window.image_view.roi_items
+    window.action_show_center.setChecked(True)
+    assert "center" in window.image_view.roi_items
+
+
+def test_marker_removed_when_centre_moves_out_of_bounds(window, monkeypatch):
+    window.load_from_viewer(np.ones((8, 8)), GEOM)
+    assert "center" in window.image_view.roi_items
+    monkeypatch.setattr(window.kernel, "_display_center", lambda: (-40.0, 4.0))
+    window._refresh_display()
+    assert (
+        "center" not in window.image_view.roi_items
+    )  # the drawn marker does not linger
+
+
+def test_marker_toggle_without_data_is_a_noop(window):
+    window.action_show_center.setChecked(False)  # master starts with kernel None
+    window.action_show_center.setChecked(True)  # must not raise or draw
+    assert "center" not in window.image_view.roi_items
+
+
+def test_marker_toggle_after_clear_is_a_noop(window):
+    window.load_from_viewer(np.ones((8, 8)), GEOM)
+    window.kernel.clear_data()  # kernel stays, shape, centre and image are gone
+    window._detector_image = None
+    window.action_show_center.setChecked(False)
+    window.action_show_center.setChecked(True)
+    assert "center" not in window.image_view.roi_items
+
+
+def test_linear_mode_shows_counts(window):
+    img = np.arange(64, dtype=float).reshape(8, 8)
+    img[0, 0] = np.nan
+    window.load_from_viewer(img, GEOM)
+    window.action_log_scale.setChecked(False)
+    shown = window.image_view.imageItem.image
+    assert shown[3, 4] == img[3, 4] and shown[0, 0] == 0.0  # counts, nonfinite -> 0
+
+
+def test_colormap_change_applied(window, monkeypatch):
+    calls = []
+    window.load_from_viewer(np.ones((8, 8)), GEOM)
+    monkeypatch.setattr(window.image_view, "set_colormap", calls.append)
+    window.combo_colormap.setCurrentText("viridis")
+    assert calls == ["viridis"]
+    window.combo_colormap.setCurrentText("Default")
+    assert calls == ["viridis"]  # Default calls nothing
+
+
+def test_default_colormap_restores_the_original_look(window):
+    window.load_from_viewer(np.ones((8, 8)), GEOM)
+    gradient = window.image_view.ui.histogram.gradient
+    original = gradient.saveState()["ticks"]
+    window.combo_colormap.setCurrentText("viridis")
+    assert gradient.saveState()["ticks"] != original
+    window.combo_colormap.setCurrentText("Default")
+    assert gradient.saveState()["ticks"] == original
+
+
+def test_readout_shows_the_displayed_value(window, qtbot):
+    _show(window, qtbot)
+    window.load_from_viewer(np.full((8, 8), 99.0), GEOM)
+    view = window.image_view
+    pos = view.getView().mapViewToScene(QPointF(*pixel_centre(view.imageItem, 3, 2)))
+    window.kernel.show_location(pos)
+    message = window.status_bar.currentMessage()
+    assert "I=99.0" in message and "shown=2.000" in message  # log10(99 + 1)

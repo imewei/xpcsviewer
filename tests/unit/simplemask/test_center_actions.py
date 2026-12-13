@@ -191,3 +191,13 @@ def test_max_never_returns_a_masked_hole_in_a_bright_patch():
     mask[8, 8] = False
     col, row = max_intensity_pixel(img, mask)
     assert mask[row, col] and abs(col - 8) + abs(row - 8) == 1
+
+
+def test_location_text_includes_phi_and_q():
+    text = make_kernel().location_text(100, 80)
+    assert all(token in text for token in ("x", "y", "phi", "TTH", "q", "I"))
+
+
+def test_location_text_none_outside_image():
+    assert make_kernel().location_text(-1, 0) is None
+    assert make_kernel().location_text(0, SHAPE[0]) is None

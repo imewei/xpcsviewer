@@ -566,6 +566,28 @@ def _setup_toolbar(window) -> None:
     window.action_toggle_mask.setToolTip("Toggle the mask overlay in Scattering")
     toolbar.addAction(window.action_toggle_mask)
 
+    toolbar.addSeparator()
+
+    window.action_show_center = QAction("Show Centre", window)
+    window.action_show_center.setCheckable(True)
+    window.action_show_center.setChecked(True)
+    window.action_show_center.setToolTip("Mark the beam centre on the image")
+    toolbar.addAction(window.action_show_center)
+
+    window.action_log_scale = QAction("Log Scale", window)
+    window.action_log_scale.setCheckable(True)
+    window.action_log_scale.setChecked(True)
+    window.action_log_scale.setToolTip("Show log10(counts + 1); off shows counts")
+    toolbar.addAction(window.action_log_scale)
+
+    window.combo_colormap = QComboBox()
+    window.combo_colormap.addItems(
+        ["Default", "viridis", "jet", "gray", "magma", "plasma", "inferno"]
+    )
+    window.combo_colormap.setToolTip("Image colormap")
+    window.combo_colormap.setAccessibleName("Colormap")
+    toolbar.addWidget(window.combo_colormap)
+
     window.toolbar = toolbar
 
 

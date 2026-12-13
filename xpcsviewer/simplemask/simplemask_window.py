@@ -12,6 +12,7 @@ from typing import Any, Literal, cast
 from uuid import uuid4
 
 import numpy as np
+import pyqtgraph as pg
 from numpy.typing import NDArray
 
 from xpcsviewer.backends._conversions import ensure_numpy
@@ -66,7 +67,7 @@ from xpcsviewer.simplemask.raw_file_worker import (
     RawFramePreviewWorker,
 )
 from xpcsviewer.simplemask.reader.formats import HDF5_SUFFIXES
-from xpcsviewer.simplemask.roi_geometry import pixel_index_at
+from xpcsviewer.simplemask.roi_geometry import pixel_centre, pixel_index_at
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 from xpcsviewer.simplemask.ui.simplemask_ui import (
     setup_ui,
@@ -167,6 +168,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     action_generate_qmap: QAction
     action_toggle_qmap: QAction
     action_toggle_mask: QAction
+    action_show_center: QAction
+    action_log_scale: QAction
+    combo_colormap: QComboBox
     action_save_mask: QAction
     action_load_mask: QAction
     action_open_raw_file: QAction
@@ -284,6 +288,11 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self.btn_swap_xy.clicked.connect(self._on_swap_xy)
         self.btn_apply_beamstop.clicked.connect(self._on_apply_beamstop)
         self.image_view.scene.sigMouseClicked.connect(self._on_scene_clicked)
+
+        self._default_gradient = self.image_view.ui.histogram.gradient.saveState()
+        self.combo_colormap.currentTextChanged.connect(self._on_colormap_changed)
+        self.action_show_center.toggled.connect(self._draw_center_marker)
+        self.action_log_scale.toggled.connect(lambda _on: self._refresh_display())
 
         self._connect_mask_panel()
 
@@ -1691,6 +1700,38 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         return None
 
     def _refresh_display(self) -> None:
+        """Redraw the image with its overlays and the centre marker."""
+        self._render_display()
+        self._draw_center_marker()
+
+    def _draw_center_marker(self, _checked: bool = False) -> None:
+        """Mark the beam centre, if wanted and near the image."""
+        self.image_view.remove_item("center")  # never leave a stale one
+        if (
+            not self.action_show_center.isChecked()
+            or self.kernel is None
+            or self._detector_image is None
+        ):
+            return
+        x, y = self.kernel._display_center()
+        if x is None or y is None:
+            return
+        rows, cols = self._detector_image.shape
+        if not (-cols < x < 2 * cols and -rows < y < 2 * rows):
+            return
+        px, py = pixel_centre(self.image_view.imageItem, x, y)
+        marker = pg.ScatterPlotItem(
+            x=[px], y=[py], symbol="+", size=15, pen=pg.mkPen("r", width=2)
+        )
+        self.image_view.add_item(marker, label="center")
+
+    def _on_colormap_changed(self, name: str) -> None:
+        if name == "Default":
+            self.image_view.ui.histogram.gradient.restoreState(self._default_gradient)
+        else:
+            self.image_view.set_colormap(name)
+
+    def _render_display(self) -> None:
         """Refresh display with optional overlays (mask, Q-map, or partition)."""
         if self._detector_image is None:
             return
@@ -1829,11 +1870,10 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
         return roi_map
 
-    @staticmethod
-    def _log_detector_image(image: NDArray) -> NDArray:
+    def _log_detector_image(self, image: NDArray) -> NDArray:
         """Render nonfinite counts and counts at or below -1 at the zero-count level."""
         counts = np.where(np.isfinite(image) & (image > -1), image, 0.0)
-        return np.log10(counts + 1)
+        return np.log10(counts + 1) if self.action_log_scale.isChecked() else counts
 
     def _create_masked_display(self, image: NDArray, mask: NDArray) -> NDArray:
         """Create display image with mask overlay.
@@ -2031,6 +2071,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
         # Set aspect ratio to 1:1 (square pixels)
         self.image_view.getView().setAspectLocked(True)
+        self._draw_center_marker()
 
     def refresh_display(self) -> None:
         """Refresh the image display with current mask overlay."""
