@@ -20,6 +20,7 @@ Example:
 
 import argparse
 import atexit
+import os
 import signal
 import sys
 
@@ -273,6 +274,31 @@ def main_gui():
         sys.exit(1)
 
 
+def _existing_path(value: str) -> str:
+    """argparse type: a path that exists."""
+    if not os.path.exists(value):
+        raise argparse.ArgumentTypeError(f"path does not exist: {value}")
+    return value
+
+
+def _run_mask_editor(args: argparse.Namespace) -> int:
+    """Run the mask editor on its own; return the Qt exit code."""
+    from xpcsviewer.gui.qt_compat import QApplication, QtCore
+    from xpcsviewer.simplemask.simplemask_window import SimpleMaskWindow
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    window = SimpleMaskWindow(standalone=True)
+    is_folder = args.path is not None and os.path.isdir(args.path)
+    if is_folder:
+        window.set_start_directory(args.path)
+    window.show()
+    if args.path is not None and not is_folder:
+        QtCore.QTimer.singleShot(
+            0, lambda: window.load_from_raw_file(args.path, "APS_8IDI")
+        )
+    return app.exec()
+
+
 def main():
     """CLI entry point - provides command-line interface for XPCS Viewer."""
     argparser = argparse.ArgumentParser(
@@ -287,6 +313,15 @@ def main():
     # Create subparsers for different commands
     subparsers = argparser.add_subparsers(
         dest="command", help="Available commands", required=True
+    )
+
+    # Standalone mask editor
+    mask_parser = subparsers.add_parser("mask-editor", help="Open the mask editor")
+    mask_parser.add_argument(
+        "--path",
+        type=_existing_path,
+        default=None,
+        help="Raw HDF5 file to open, or folder to start the file dialog in",
     )
 
     # Twotime batch processing command
@@ -413,6 +448,20 @@ def main():
         except Exception as e:
             xpcs_error = convert_exception(e, "Error in twotime batch processing")
             logger.error(f"Twotime processing failed: {xpcs_error}", exc_info=True)
+            safe_shutdown()
+            sys.exit(1)
+    elif args.command == "mask-editor":
+        try:
+            exit_code = _run_mask_editor(args)
+            safe_shutdown()
+            sys.exit(exit_code)
+        except KeyboardInterrupt:
+            logger.info("Interrupted by user")
+            safe_shutdown()
+            sys.exit(0)
+        except Exception as e:
+            xpcs_error = convert_exception(e, "Error in the mask editor")
+            logger.error(f"Mask editor failed: {xpcs_error}", exc_info=True)
             safe_shutdown()
             sys.exit(1)
     elif args.command == "build-qmap":

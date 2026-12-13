@@ -177,14 +177,17 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     action_apply_to_viewer: QAction
     action_close: QAction
 
-    def __init__(self, parent_viewer: Any = None):
+    def __init__(self, parent_viewer: Any = None, *, standalone: bool = False):
         """Initialize SimpleMask window.
 
         Args:
             parent_viewer: Reference to parent XPCS Viewer instance
+            standalone: Run without a viewer: nothing can be sent back to one
         """
         super().__init__()
         self.parent_viewer = parent_viewer
+        self._standalone = standalone
+        self._start_directory: str | None = None
         self.kernel: SimpleMaskKernel | None = None
         # The one current preview as (tab, result); assigned only by _set_preview.
         self._preview: tuple[str, object] | None = None
@@ -233,6 +236,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             "swing_angle_vertical": self.spin_swing_v,
         }
         self._committed_geometry: dict[str, float] = {}
+        if standalone:
+            self.action_apply_viewer.setEnabled(False)
+            self.action_apply_to_viewer.setEnabled(False)
         self._ring_fit_note = ""  # convergence text for the refinement dialog
 
         # Connect signals
@@ -826,13 +832,21 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         logger.warning(f"Failed to load mask from {name}: {reason}")
         return False
 
+    def set_start_directory(self, path: str) -> None:
+        """Start the Open Raw File dialog in ``path`` until a file is chosen."""
+        self._start_directory = path
+
     def _on_open_raw_file(self) -> None:
         """Choose an HDF5 detector file and its averaging range."""
         if not self._can_start_raw_open():
             return
 
         last_path = self._raw_source_path or self._last_save_path
-        start_path = Path(last_path).parent if last_path else Path.home()
+        start_path = (
+            Path(last_path).parent
+            if last_path
+            else Path(self._start_directory or Path.home())
+        )
         dialog = QFileDialog(self, "Open Raw File", str(start_path))
         dialog.setOption(QFileDialog.Option.DontUseNativeDialog)
         dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
@@ -1586,7 +1600,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     def _refresh_partition_controls(self) -> None:
         """Synchronize the overlay and export controls with the current result."""
         available = self.kernel is not None and self.kernel.new_partition is not None
-        self.btn_export_partition.setEnabled(available)
+        self.btn_export_partition.setEnabled(available and not self._standalone)
         self.btn_save_partition.setEnabled(available)
         self.btn_toggle_partition.setEnabled(available)
         if self._show_partition_overlay:
