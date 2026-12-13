@@ -250,7 +250,9 @@ Build-qmap Options
                                 raw
 
    --num-frames N    frames to average (>= 1; default: all from --begin-idx)
-   --mask-key KEY    mask dataset key (default: mask)
+   --mask FILE       HDF5 or single-page TIFF mask (1 = valid); refused if it has
+                     non-finite values or would exclude every pixel
+   --mask-key KEY    HDF5 mask dataset key (default: mask; ignored for TIFF)
    --bcx, --bcy      beam center, pixels; each geometry flag is independent
    --dq-num ...      bins (defaults 10, 100, 36, 360)
    --overwrite       replace an existing output file

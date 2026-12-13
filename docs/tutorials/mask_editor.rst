@@ -11,7 +11,7 @@ XPCS analysis.
    - Load detector data with geometry metadata
    - Inspect and visualize the Q-map
    - Create and modify masks programmatically
-   - Save and load masks in HDF5 format
+   - Save and load masks in HDF5 or TIFF format
    - Compute Q-phi partitions for correlation analysis
    - Validate Q-map data with the schema system
 
@@ -138,10 +138,104 @@ In the GUI, you use the drawing tools instead of array indexing:
 
 .. include:: /_includes/drawing_tools_table.rst
 
+Mask editing
+~~~~~~~~~~~~
+
+The mask panel of the editor has the tabs **Files**, **Threshold**,
+**Pixel list**, **Parameter** and **Outliers**. Each of the last four has
+**Preview**, **Apply** and **Discard**: Preview shows the pixels the edit would
+newly exclude in red without changing the mask, Apply commits them as one undo
+step, Discard drops the preview. Only one preview exists at a time, and
+**Apply** is enabled only on the tab that owns it. Changing an input of a tab,
+switching tabs, or any other mask change drops the preview.
+
+**Polarity.** ``True`` (or a file value ``> 0``) is a valid pixel; ``False``
+(a file value ``<= 0``) is masked. Masks are written with 1 for valid and 0 for
+masked.
+
+**Refused Apply.** An Apply (drawings, threshold, pixel list, parameter,
+outliers, or an imported mask or blemish file) that would leave no valid pixel
+is refused with a status-bar message and changes nothing; pending drawings stay
+on the image.
+
+**Threshold.** *Low* excludes pixels below the value and *High* excludes pixels
+at or above it. A NaN pixel fails every comparison, so either bound excludes it;
+positive infinity is excluded by *High* only and negative infinity by *Low* only.
+The status bar reports how many non-finite pixels the Apply newly excluded, also
+when that is none. The bounds start at the
+finite image minimum (rounded down to the spin box precision) and the first value
+above the maximum that survives the spin box rounding and, for a float32 image,
+the narrowing to float32, so enabling a bound at its start value excludes no
+finite pixel.
+
+**Pixel list.** Pixels are typed or loaded as pairs of integers. By default a
+pair is ``x y``, that is ``column row``, counted from zero. *row, col order*
+reads a pair as ``row column``, and *1-based* subtracts one from every value.
+Brackets, parentheses, commas and whitespace all separate values. An integer
+may be typed as ``3``, ``3.0`` or ``1e2``; a value that is not exactly an
+integer (``2.5``, ``2.9999999999999999``), a value that is not plain ASCII
+decimal notation (``1_0``), an odd number of values, or a pixel outside the
+detector is an error that names the value as typed; nothing is rounded or
+clipped. Duplicate pixels count once. A text or CSV file may start with a UTF-8
+byte order mark. A file may be ``.txt`` or ``.csv`` (same syntax) or ``.json`` as
+``{"Bad pixels": [{"Pixel": [x, y]}, ...]}``, read with the same two options.
+
+**Mask file layouts.** *Writing*: an HDF5 file holds a ``uint8`` dataset
+``/mask`` (LZF-compressed, 1 valid, 0 masked); the attributes ``shape`` and
+``version`` belong to the file root, not to ``/mask``. A TIFF holds one LZW-compressed ``uint8`` page with the same
+values. *Reading* accepts a single-page TIFF (not a ``MINISWHITE`` one, where 0
+is white and the polarity would be inverted), or an HDF5 file with a dataset of
+shape ``(H, W)``, ``(W, H)``, ``(1, H, W)`` or ``(1, W, H)`` at most five levels deep, of
+type bool, integer or float (a float dataset must be finite). The paths
+``/qmap/mask``, ``/xpcs/qmap/mask`` and ``/mask`` are listed first; when the
+file has several candidates the editor asks which dataset to use, and nothing
+is chosen silently. An array that is the exact transpose of the detector shape
+is transposed back and the status bar says so; an ``(H, W)`` array of a square
+detector is taken as written. **Load Blemish** reads the same layouts and
+records the file and dataset, which are saved with the partition as
+``blemish_sources``.
+
+**Group labels.** Shapes drawn in *inclusive* mode keep only their own region.
+Overlapping inclusive shapes merge into one group; the groups are labelled
+``1..N`` (``int32``, 0 outside every inclusive shape), and a group is numbered
+by the earliest-created shape it contains. The labels are stored with the
+editor's mask history (undo and redo restore them) and are not written to mask
+files.
+
+**Outliers.** The tab flags pixels that deviate from their neighbours in
+equal-width q rings (*Rings*, 180 by default) or in adjacent square boxes
+(*Boxes*, 32 pixels by default; **Draw Region** limits the grid to the bounding
+box of a rectangle, and the rectangle is removed on Apply). Pixels that are
+already masked, and non-finite pixels, are not used for the statistics and are
+never flagged; boxes also ignore pixels with a value of zero or less. Within
+each region, a pixel is flagged when
+
+- *Percentile*: ``|x - mean| >= cutoff * std``, where mean and (population)
+  std are taken over the values between the 5th and 95th percentile of the
+  region;
+- *MAD*: ``|x - median| >= cutoff * MAD``, where ``MAD`` is the raw median
+  absolute deviation, ``median(|x - median|)``, without the 1.4826 scale factor.
+
+The default cutoff is 3. The flagged pixels are both tails: hot and dead
+pixels. The plot shows the reference (mean or median), the threshold and the
+maximum of each region against q (rings) or the box rank (the position of a
+box among the examined boxes, counted from 0 row by row), and the status bar
+shows ``examined <n>, degenerate <n>, flagged <n>``. A region with a spread
+below ``1e-16`` flags nothing; it is *degenerate* and is counted. This includes
+a region that is not constant, such as the values ``1, 1, 1, 100`` (median 1,
+MAD 0): its outlier is not flagged. In *Percentile* mode a region is also
+degenerate when no value lies between its 5th and 95th percentile, as with two
+pixels of distinct values: the clipped set is empty, so there is no spread to
+compare with. The rule is the one of pySimpleMask, whose
+outlier removal this is ported from, and the degenerate count is the check that
+no region was skipped unnoticed. A preview that flags no pixel is reported and
+cannot be applied. The search is refused while geometry edits are not applied to the
+Q-map, and when no pixel is eligible.
+
 Step 5 -- Save and Load Masks
 -------------------------------
 
-Masks are saved to HDF5 files for reuse across sessions and scripts:
+Masks are saved to HDF5 or TIFF files for reuse across sessions and scripts:
 
 .. code-block:: python
 
@@ -210,12 +304,18 @@ Saved Partition File
 
 In the editor, press **Save Partition...** (under Compute Partition; it is
 enabled exactly when **Export to Viewer** is, that is, while the partition is
-fresh). Choose the file name; ``.h5`` is appended when the name has no
+fresh). If the mask has edits that are not applied (a current preview or drawn
+regions), the editor first asks whether to apply them, continue without them
+or cancel. Applying them changes the mask and so discards the partition: the
+save is then abandoned with the message "Mask changed: compute the partition
+again before exporting". Compute Partition, Export to Viewer and Save Mask ask
+the same question. Choose the file name; ``.h5`` is appended when the name has no
 ``.h5``/``.hdf5`` suffix. If the final name already exists the editor asks once
 whether to replace it; a file that appears or changes after the question is
 never overwritten. A name that is an input is refused, and the dialog does not
 start on an input it can identify: the raw file and its metadata sidecar, files they link to
-(external links, external storage), every mask loaded with **Load Mask**,
+(external links, external storage), every mask loaded with **Load Mask**, every blemish
+file loaded with **Load Blemish**,
 and the files open in the Viewer. When the raw data, a metadata field or a loaded mask
 is an HDF5 virtual dataset, or reaches data through links or external storage
 that cannot be resolved, so that its source files cannot all be listed, an
@@ -288,7 +388,9 @@ Group attributes: ``content_sha256``, ``layout_version`` (1),
 ``xpcsviewer_artifact`` (``"partition"``), ``version``, ``partition_options``
 (JSON), ``stype``, ``swing_angle_horizontal``, ``swing_angle_vertical``,
 ``mask_source`` (``"applied"``), ``geometry_source`` (JSON: per geometry key
-``"file"``, ``"user"`` or ``"fit"``), and the frame provenance of an averaged
+``"file"``, ``"user"`` or ``"fit"``), ``blemish_sources`` (JSON list of the
+source label of each blemish file applied, in load order; ``[]`` when none),
+and the frame provenance of an averaged
 image. ``source_frames`` is JSON ``{"begin", "end", "total"}``: the zero-based,
 half-open range averaged (``end - begin`` frames) and ``total``, the frames in
 the stack, with ``0 <= begin < end <= total``. It is absent for a single 2-D

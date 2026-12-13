@@ -6,18 +6,15 @@ Q-map computation, partition generation, and ROI management.
 Adapted from pySimpleMask for integration with XPCS Viewer.
 """
 
-import contextlib
 import errno
 import json
 import logging
 import ntpath
 import numbers
 import os
-import stat
 from collections.abc import Iterable, Mapping
 from decimal import Decimal
 from typing import Any, Literal
-from uuid import uuid4
 
 import h5py
 import numpy as np
@@ -27,8 +24,15 @@ from skimage.draw import polygon2mask
 
 from xpcsviewer.backends._conversions import ensure_numpy
 from xpcsviewer.fileIO.qmap_utils import Q_UNIT_DISPLAY
-from xpcsviewer.simplemask.area_mask import MaskAssemble
+from xpcsviewer.simplemask import mask_io
+from xpcsviewer.simplemask.area_mask import EmptyMaskError, MaskAssemble
 from xpcsviewer.simplemask.calibration import compute_center_from_ring
+from xpcsviewer.simplemask.outlier_removal import (
+    MAX_RINGS,
+    OutlierReport,
+    box_outliers,
+    ring_outliers,
+)
 from xpcsviewer.simplemask.partition_file import (
     PartitionFile,
     PartitionUnavailableError,
@@ -37,6 +41,7 @@ from xpcsviewer.simplemask.partition_file import (
 )
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI, LineROI
 from xpcsviewer.simplemask.qmap import compute_qmap, validate_geometry_values
+from xpcsviewer.simplemask.rasterize import label_inclusive_groups
 from xpcsviewer.simplemask.reader.io_utils import file_ids, with_real_paths
 from xpcsviewer.simplemask.roi_geometry import (
     pixel_centre,
@@ -50,15 +55,12 @@ from xpcsviewer.simplemask.utils import (
     optimize_integer_array,
     validate_partition_maps,
 )
-from xpcsviewer.utils.atomic_publish import FileIdentity
-from xpcsviewer.utils.export_guard import ExportGuard
+from xpcsviewer.utils.atomic_publish import FileIdentity, file_identity, publish_file
+from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
 
 pg.setConfigOptions(imageAxisOrder="row-major")
 
 logger = logging.getLogger(__name__)
-
-# Version for partition file metadata
-__version__ = "1.0.0"
 
 GEOMETRY_KEYS: tuple[str, ...] = ("bcx", "bcy", "det_dist", "pix_dim", "energy")
 GeometrySource = Literal["file", "assumed", "user", "fit"]
@@ -193,6 +195,8 @@ class SimpleMaskKernel:
         self.seed_mask: np.ndarray | None = None
         self.mask_kernel: MaskAssemble | None = None
         self.new_partition: dict | None = None
+        # MaskAssemble.revision the installed partition was computed at.
+        self._partition_revision: int | None = None
         self._partition_options: dict[str, Any] | None = None
         self._geometry_pending = False
         self.metadata: dict[str, Any] = {}
@@ -203,6 +207,15 @@ class SimpleMaskKernel:
         self._source_real: tuple[str, ...] = ()
         self._source_ids: tuple[tuple[int, int], ...] = ()
         self.mask_input_ids: tuple[tuple[int, int], ...] = ()
+        # The blemish files among them: a mask save must not replace those either
+        # (the mask file itself may be replaced).
+        self.blemish_inputs: tuple[str, ...] = ()
+        self.blemish_inputs_complete = True
+        self.blemish_input_ids: tuple[tuple[int, int], ...] = ()
+        # Whether the last mask/blemish file applied was an exact transpose.
+        self.last_load_transposed = False
+        # Why the last mask/blemish load returned False (None after a success).
+        self.last_load_error: str | None = None
 
         self.hdl = pg_hdl
         self.infobar = infobar
@@ -221,7 +234,20 @@ class SimpleMaskKernel:
     def invalidate_partition(self) -> None:
         """Discard the partition derived from the previous inputs."""
         self.new_partition = None
+        self._partition_revision = None
         self._partition_options = None
+
+    def _install_partition(self, partition: dict) -> None:
+        """Store ``partition`` as current, stamped with the applied-state revision."""
+        self.new_partition = partition
+        self._partition_revision = (
+            self.mask_kernel.revision if self.mask_kernel is not None else None
+        )
+
+    @property
+    def geometry_pending(self) -> bool:
+        """True while geometry edits are not applied to the Q-map."""
+        return self._geometry_pending
 
     def set_geometry_pending(self, pending: bool) -> None:
         """Prevent partition computation while geometry edits are unapplied."""
@@ -240,6 +266,8 @@ class SimpleMaskKernel:
         self._geometry_source = {}
         self.mask_inputs, self.mask_inputs_complete = (), True
         self.mask_input_ids = ()
+        self.blemish_inputs, self.blemish_inputs_complete = (), True
+        self.blemish_input_ids = ()
         self._source_real = ()
         self._source_ids = ()
 
@@ -286,7 +314,7 @@ class SimpleMaskKernel:
         if seed is not None:
             seed = np.asarray(seed)
             if seed.shape == shape:
-                base_mask = seed != 0
+                base_mask = np.isfinite(seed) & (seed > 0)
             else:
                 logger.warning(
                     f"Ignoring the file's mask: its shape {seed.shape} differs "
@@ -388,23 +416,164 @@ class SimpleMaskKernel:
         self.mask_kernel.redo_undo(action=action)
         self.mask_apply()
 
-    def mask_apply(self, target: str | None = None) -> np.ndarray:
+    def mask_apply(
+        self,
+        target: str | None = None,
+        *,
+        blemish_source: str | None = None,
+        group_labels: np.ndarray | None = None,
+    ) -> np.ndarray:
         """Apply a mask type and update current mask.
 
         Args:
             target: Mask type to apply, or None to get current mask
+            blemish_source: ``"<file>:<dataset>"`` of a ``mask_blemish`` apply
+            group_labels: Labels stored with a ``mask_draw`` apply
 
         Returns:
             Current combined mask array
+
+        Raises:
+            ValueError: ``group_labels`` is given for a target other than
+                ``mask_draw``, or the labels or a blemish source are invalid.
+            EmptyMaskError: the apply would exclude every pixel; nothing changed.
         """
+        if group_labels is not None and target != "mask_draw":
+            msg = f"group_labels apply only to mask_draw, not {target!r}"
+            raise ValueError(msg)
         if self.mask_kernel is None or self.mask is None:
             return self.mask if self.mask is not None else np.zeros((0, 0), dtype=bool)
 
-        mask = self.mask_kernel.apply(target)
-        if self.new_partition is not None and not np.array_equal(self.mask, mask):
+        self.mask_kernel.apply(
+            target, blemish_source=blemish_source, group_labels=group_labels
+        )
+        # Any change of applied state (labels, blemish too) moves the revision.
+        if (
+            self.new_partition is not None
+            and self.mask_kernel.revision != self._partition_revision
+        ):
             self.invalidate_partition()
-        self.mask = mask
+        # A copy: the apply result is the stored history array.
+        self.mask = self.mask_kernel.get_mask()
         return self.mask
+
+    def preview_layer(self, target: str, **params: Any) -> np.ndarray:
+        """Evaluate ``target`` and return the combined mask applying it would give.
+
+        ``params`` are the worker's own parameters (``MaskBase.evaluate`` of the
+        ``target`` worker). History, mask and partition are untouched. A file
+        worker's read failure is not reported here: use ``load_mask`` /
+        ``load_blemish`` for files.
+        """
+        if self.mask_kernel is None:
+            msg = "no data loaded"
+            raise RuntimeError(msg)
+        self.mask_kernel.evaluate(target, **params)
+        return self.mask_kernel.combined_with(target)
+
+    def apply_layer(
+        self,
+        target: str,
+        *,
+        blemish_source: str | None = None,
+        group_labels: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Apply the last evaluated ``target`` worker; return a copy of the mask.
+
+        Raises:
+            ValueError: as ``mask_apply`` (``group_labels`` only for ``mask_draw``).
+            EmptyMaskError: the apply would exclude every pixel; nothing changed.
+        """
+        return self.mask_apply(
+            target, blemish_source=blemish_source, group_labels=group_labels
+        ).copy()
+
+    def find_outliers(
+        self,
+        kind: Literal["rings", "boxes"],
+        *,
+        num: int,
+        method: Literal["percentile", "mad"],
+        cutoff: float,
+        region: np.ndarray | None = None,
+    ) -> OutlierReport:
+        """Search the detector image for outlier pixels and stage them.
+
+        The ``mask_outlier`` worker is set to the flagged pixels; nothing is
+        applied. Applied exclusions are not eligible, so they never skew a
+        region's statistics.
+
+        Args:
+            kind: ``"rings"`` (linear q partition) or ``"boxes"`` (adjacent tiles).
+            num: Ring count for rings, box edge in pixels for boxes.
+            method: ``"percentile"`` or ``"mad"``.
+            cutoff: Multiple of the spread beyond which a pixel is flagged.
+            region: Boxes only: boolean array whose bounding box limits the grid.
+
+        Raises:
+            ValueError: no data or Q-map, geometry edits pending, no eligible
+                pixel, invalid parameters, more than ``MAX_RINGS`` rings or more
+                than ``MAX_BOX_TILES`` boxes.
+        """
+        if (
+            self.mask_kernel is None
+            or self.detector_image is None
+            or self.mask is None
+            or self.shape is None
+        ):
+            msg = "no data loaded"
+            raise ValueError(msg)
+        if self._geometry_pending:
+            msg = "geometry edits are not applied; generate the Q-map first"
+            raise ValueError(msg)
+        if kind not in ("rings", "boxes"):
+            msg = f"kind must be 'rings' or 'boxes', got {kind!r}"
+            raise ValueError(msg)
+        if int(num) != num or num < 1:
+            msg = f"num must be a positive integer, got {num!r}"
+            raise ValueError(msg)
+        image = self.detector_image
+        if kind == "rings":
+            if num > MAX_RINGS:
+                msg = f"at most {MAX_RINGS} rings, got {num}"
+                raise ValueError(msg)
+            if self.qmap is None:
+                msg = "no Q-map: generate the Q-map first"
+                raise ValueError(msg)
+            q = self.qmap["q"]
+            eligible = self.mask & np.isfinite(image) & np.isfinite(q)
+            if not eligible.any():
+                msg = "no eligible pixel (valid in the mask with a finite value and q)"
+                raise ValueError(msg)
+            pack = generate_partition("q", eligible, q, int(num), style="linear")
+            report = ring_outliers(
+                pack["v_list"], pack["partition"], image, method, cutoff
+            )
+        else:
+            if not (self.mask & np.isfinite(image) & (image > 0)).any():
+                msg = "no eligible pixel (valid in the mask with a finite value > 0)"
+                raise ValueError(msg)
+            report = box_outliers(
+                image, self.mask, int(num), method, cutoff, region=region
+            )
+            if not report.examined:  # eligible pixels, but none inside the region
+                msg = "no eligible pixel in the region"
+                raise ValueError(msg)
+        self.mask_kernel.evaluate("mask_outlier", zero_loc=report.zero_loc)
+        return report
+
+    def roi_region(self, label: str) -> np.ndarray | None:
+        """Boolean image of the pixels under the ROI ``label``; None if absent."""
+        if self.hdl is None or self.shape is None:
+            return None
+        roi = self.hdl.roi_items.get(label)
+        if roi is None:
+            return None
+        return polygon2mask(self.shape, roi_to_polygon(roi, self.hdl.imageItem))
+
+    def blemish_sources(self) -> tuple[str, ...]:
+        """Blemish files applied up to the current history state, in order."""
+        return self.mask_kernel.blemish_sources() if self.mask_kernel else ()
 
     def _claim_output(
         self,
@@ -422,9 +591,13 @@ class SimpleMaskKernel:
             ExportCollisionError: ``path`` resolves to one of those files.
         """
         return ExportGuard(
-            [*input_paths, *self.source_inputs()],
+            self._protected_inputs(input_paths),
             self.source_identities() if identities is None else identities,
         ).claim(path, what)
+
+    def _protected_inputs(self, input_paths: Iterable[str]) -> list[str]:
+        """``input_paths`` plus the loaded source file: what no export may replace."""
+        return [*input_paths, *self.source_inputs()]
 
     def source_identities(self) -> tuple[tuple[int, int], ...]:
         """Device and inode of the source file as installed (empty if unknown)."""
@@ -443,75 +616,185 @@ class SimpleMaskKernel:
         spelled = [text] if text else []
         return list(dict.fromkeys([*with_real_paths(spelled), *self._source_real]))
 
-    def save_mask(self, save_name: str, input_paths: Iterable[str] = ()) -> None:
-        """Save mask to HDF5 file.
+    def save_mask(
+        self,
+        save_name: str,
+        input_paths: Iterable[str] = (),
+        fmt: Literal["hdf5", "tiff"] = "hdf5",
+        *,
+        replace: bool = True,
+        confirmed_identity: FileIdentity | None = None,
+        input_identities: Iterable[tuple[int, int]] = (),
+    ) -> None:
+        """Save the mask (True = valid) as HDF5 or TIFF, atomically.
+
+        The loaded blemish files are protected here too (path and inode), but the
+        loaded mask file may be replaced.
 
         Args:
-            save_name: Output file path (.h5/.hdf5)
+            save_name: Output file path
             input_paths: Files that must never be overwritten (see `_claim_output`)
+            fmt: ``"hdf5"`` (``/mask``, uint8) or ``"tiff"`` (uint8, 1 = valid)
+            replace: Replace an existing file (default True; the editor passes False
+                when it publishes a new name)
+            confirmed_identity: Identity of the file the user confirmed replacing;
+                a file that was deleted, changed or re-linked since is not written.
+                Needs ``replace=True``.
+            input_identities: Device and inode of further inputs the caller read
+                (the raw loader's files), protected whatever they were renamed to
 
-        The mask is written to a temporary file beside the target and renamed
-        over it, so a failed save leaves the previous file as it was. A link is
-        followed and the file's permission bits are kept. In a directory the user
-        cannot write, the file is written in place instead.
+        The mask is staged beside the target and published by ``publish_file``,
+        so a failed save leaves the previous file as it was. A link is followed
+        and the file's permission bits are kept. In a directory the user cannot
+        write, an existing file is written in place instead.
 
         Raises:
+            ValueError: ``confirmed_identity`` is given with ``replace=False``.
             ExportCollisionError: ``save_name`` is one of the input files.
+            FileExistsError: the file exists and ``replace`` is False, or it
+                changed after ``confirmed_identity`` was taken, or ``replace`` is
+                set over an existing file while the loaded blemish files cannot
+                all be listed.
             OSError: the file cannot be written, or is read-only
                 (``PermissionError``).
         """
+        if confirmed_identity is not None and not replace:
+            msg = "confirmed_identity confirms a replacement: pass replace=True"
+            raise ValueError(msg)
         if self.mask is None:
             logger.warning("No mask to save")
             return
 
-        save_name = self._claim_output(save_name, "mask", input_paths)
-        mask = self.mask.astype(np.uint8)
+        input_paths = (*input_paths, *self.blemish_inputs)  # a generator is used up
+        ids = (
+            *self.source_identities(),
+            *input_identities,
+            *self.blemish_input_ids,
+        )
+        save_name = self._claim_output(save_name, "mask", input_paths, ids)
+        if not self.blemish_inputs_complete:
+            # as save_partition does for the loaded masks: an existing destination
+            # might be one of the unlisted files, a new name is published unreplaced
+            if replace and os.path.lexists(save_name):
+                raise FileExistsError(
+                    f"{save_name}: not replaced, because the files the loaded "
+                    "blemish was read from cannot all be determined; choose a new "
+                    "file name"
+                )
+            if confirmed_identity is not None:
+                raise FileExistsError(
+                    f"{save_name} changed after you confirmed replacing it"
+                )
+            replace = False
+        keep = self.mask
+        inputs = self._protected_inputs(input_paths)
 
-        # Written beside the target and renamed over it, so a failed save keeps
-        # the previous file. A link is followed, as an in-place write would.
+        # Only for the identity and permission checks and the in-place fallback:
+        # publish_file gets the name itself, so it can see a link re-pointed
+        # while the mask was written.
         target = os.path.realpath(save_name)
         directory = os.path.dirname(target)
-        temporary = os.path.join(directory, f".mask-{uuid4().hex}.tmp")
-        # shortcut: a directory the user cannot write (shared data) keeps the old
-        # in-place write; upgrade if such a save must also survive a failure.
-        atomic = os.access(directory, os.W_OK | os.X_OK)
         try:
             exists = os.path.exists(target)
+            if confirmed_identity is not None:
+                if not replace or file_identity(target) != confirmed_identity:
+                    raise FileExistsError(
+                        errno.EEXIST,
+                        "file changed after you confirmed replacing it",
+                        target,
+                    )
+            elif exists and not replace:
+                raise FileExistsError(errno.EEXIST, "file exists", target)
             if exists and not os.access(target, os.W_OK):
                 raise PermissionError(errno.EACCES, "file is read-only", target)
-            with h5py.File(temporary if atomic else target, "w") as hf:
-                hf.create_dataset("mask", data=mask, compression="lzf")
-                hf.attrs["shape"] = self.shape
-                hf.attrs["version"] = __version__
-            if atomic:
-                if exists:
-                    os.chmod(temporary, stat.S_IMODE(os.stat(target).st_mode))
-                os.replace(temporary, target)
+            if not exists or os.access(directory, os.W_OK | os.X_OK):
+                publish_file(
+                    save_name,
+                    lambda path: mask_io.write_mask(path, keep, fmt),
+                    replace=replace,
+                    input_paths=inputs,
+                    confirmed_identity=confirmed_identity,
+                )
+            else:
+                # shortcut: a directory the user cannot write keeps the in-place
+                # write; upgrade if such a save must also survive a failure.
+                # Opened once, without truncating, and checked on the handle: a
+                # file swapped in from here on is never written.
+                with open(target, "r+b") as handle:
+                    opened = os.fstat(handle.fileno())
+                    if os.path.realpath(save_name) != target or (
+                        confirmed_identity is not None
+                        and file_identity(handle.fileno()) != confirmed_identity
+                    ):
+                        raise FileExistsError(
+                            errno.EEXIST,
+                            "file changed after you confirmed replacing it",
+                            save_name,
+                        )
+                    if fmt == "hdf5" and h5py.is_hdf5(target):
+                        # HDF5 refuses this while a reader or writer has the file
+                        # open; a plain handle would truncate it under them
+                        h5py.File(target, "r+").close()
+                    handle.truncate(0)
+                    mask_io.write_mask(handle, keep, fmt)
+                if not os.path.samestat(os.stat(save_name), opened):
+                    raise FileExistsError(
+                        errno.EEXIST,
+                        "file changed while the mask was written",
+                        save_name,
+                    )
+        except ExportCollisionError:
+            raise  # a ValueError, but not a failed write
         except (OSError, RuntimeError, ValueError, TypeError) as e:
             logger.error(f"Failed to save mask to {save_name}: {e}")
             if not isinstance(e, OSError):  # how h5py reports some write errors
                 raise OSError(str(e)) from e
             raise
-        finally:
-            with contextlib.suppress(OSError):  # gone already after a rename
-                os.unlink(temporary)
 
-    def load_mask(self, fname: str, key: str = "mask") -> bool:
-        """Load mask from HDF5 file.
+    def load_mask(self, fname: str, key: str | None = "mask") -> bool:
+        """Load mask from an HDF5 or TIFF file.
 
         Args:
-            fname: Path to HDF5 file
-            key: Dataset key for mask data
+            fname: Path to the mask file (.h5/.hdf5/.hdf or .tif/.tiff)
+            key: Dataset key for mask data; None for a TIFF file, or to take an
+                HDF5 file's only candidate
 
         Returns:
             True if a mask of the detector shape (or its transpose) was read
-            and applied; False leaves the current mask and history unchanged.
+            and applied; False leaves the current mask and history unchanged
+            (including a file that would exclude every pixel).
         """
+        return self._load_layer("mask_file", fname, key)
+
+    def load_blemish(self, fname: str, key: str | None, *, source: str) -> bool:
+        """Load a blemish layer from ``fname``/``key`` and apply it.
+
+        Args:
+            fname: Path to the file
+            key: Dataset key (None lets the reader choose)
+            source: ``"<file>:<dataset>"`` recorded with the applied layer
+
+        Returns:
+            True if the layer was read and applied; False changes nothing and
+            records no source.
+        """
+        return self._load_layer("mask_blemish", fname, key, blemish_source=source)
+
+    def _load_layer(
+        self,
+        target: str,
+        fname: str,
+        key: str | None,
+        blemish_source: str | None = None,
+    ) -> bool:
+        self.last_load_transposed = False
+        self.last_load_error = None
         if self.mask_kernel is None:
+            self.last_load_error = "no data is loaded"
             return False
 
         # MaskAssemble.evaluate returns a description, not a success flag.
-        worker = self.mask_kernel.workers["mask_file"]
+        worker = self.mask_kernel.workers[target]
         loaded = worker.evaluate(fname=fname, key=key)
         # Even a refused file was read, and nothing may replace it while its
         # content could have shaped the partition.
@@ -522,9 +805,25 @@ class SimpleMaskKernel:
         self.mask_input_ids = tuple(
             dict.fromkeys([*self.mask_input_ids, *worker.input_ids])
         )
+        if target == "mask_blemish":
+            self.blemish_inputs = tuple(
+                dict.fromkeys([*self.blemish_inputs, *worker.input_files])
+            )
+            self.blemish_inputs_complete = (
+                self.blemish_inputs_complete and worker.inputs_complete
+            )
+            self.blemish_input_ids = tuple(
+                dict.fromkeys([*self.blemish_input_ids, *worker.input_ids])
+            )
         if not loaded:
+            self.last_load_error = worker.last_error
             return False
-        self.mask_apply("mask_file")
+        try:
+            self.mask_apply(target, blemish_source=blemish_source)
+        except EmptyMaskError:
+            self.last_load_error = "it would exclude every pixel"
+            return False
+        self.last_load_transposed = worker.transposed
         return True
 
     @staticmethod
@@ -568,6 +867,8 @@ class SimpleMaskKernel:
         attrs: dict[str, Any] = {
             "partition_options": _options_json(self._partition_options),
             "geometry_source": json.dumps(self.geometry_source(), sort_keys=True),
+            # Any blemish change drops the partition, so these match the saved mask.
+            "blemish_sources": json.dumps(list(self.blemish_sources())),
         }
         if "source_frames" in self.metadata:
             attrs["source_frames"] = json.dumps(self.metadata["source_frames"])
@@ -802,6 +1103,18 @@ class SimpleMaskKernel:
 
         if drawn is None:
             drawn = self.drawable_masks()
+        keep = self.drawing_layer(drawn)
+        self.clear_drawings()
+        return keep
+
+    def drawing_layer(self, drawn: list[tuple[str, np.ndarray]]) -> np.ndarray:
+        """Keep-mask of ``drawn`` composed with the current draw layer.
+
+        Exclusive shapes are OR-ed with the exclusions already in the current
+        ``mask_draw`` layer, erase shapes are subtracted from that union, and
+        inclusive shapes, if any, restrict the result to their union. The order
+        of ``drawn`` does not matter. Nothing is rasterised or removed here.
+        """
         # Same rule as rasterize.rasterize, on the already filled polygons.
         exclusive = np.zeros(self.shape, dtype=bool)
         inclusive = np.zeros(self.shape, dtype=bool)
@@ -822,9 +1135,35 @@ class SimpleMaskKernel:
             exclusive |= ~previous
         exclusive &= ~erase
         keep_inclusive = inclusive if has_inclusive else np.ones(self.shape, bool)
-        keep = np.logical_and(~exclusive, keep_inclusive)
-        self.hdl.remove_rois(filter_str="roi_")
-        return keep
+        return np.logical_and(~exclusive, keep_inclusive)
+
+    def drawing_groups(self, drawn: list[tuple[str, np.ndarray]]) -> np.ndarray | None:
+        """Group labels of the inclusive shapes in ``drawn`` (None if there are none)."""
+        inclusive = [filled for mode, filled in drawn if mode == "inclusive"]
+        return label_inclusive_groups(inclusive) if inclusive else None
+
+    def commit_drawing(self, drawn: list[tuple[str, np.ndarray]]) -> np.ndarray:
+        """Apply ``drawn`` as the draw layer in one history state; ROIs stay.
+
+        Raises:
+            EmptyMaskError: it would exclude every pixel; nothing changed.
+        """
+        self.preview_layer("mask_draw", arr=~self.drawing_layer(drawn))
+        return self.apply_layer("mask_draw", group_labels=self.drawing_groups(drawn))
+
+    def group_labels(self) -> np.ndarray | None:
+        """Copy of the stored group labels: int32 of detector shape, 0 = no group.
+
+        Raw labels, not combined with the mask (a group the mask removes keeps
+        its label). None when no group has been applied.
+        """
+        labels = self.mask_kernel.current_group_labels() if self.mask_kernel else None
+        return None if labels is None else labels.copy()
+
+    def clear_drawings(self) -> None:
+        """Remove the pending drawing ROIs."""
+        if self.hdl is not None:
+            self.hdl.remove_rois(filter_str="roi_")
 
     def add_drawing(
         self,
@@ -1088,7 +1427,7 @@ class SimpleMaskKernel:
             "symmetry_fold": symmetry_fold,
         }
         self._partition_options = {k: _plain_option(v) for k, v in options.items()}
-        self.new_partition = partition
+        self._install_partition(partition)
         return partition
 
     def update_parameters(

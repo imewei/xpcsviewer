@@ -531,14 +531,17 @@ class TestSaveMask:
         save_to(window, tmp_path / "out")
         assert root_keys(existing) == ["mask"] and not window.has_unsaved_changes()
 
-    def test_dialog_confirmed_overwrite_is_not_asked_twice(
+    def test_existing_file_is_asked_about_once_on_the_final_name(
         self, qtbot, tmp_path, _no_modal_dialogs
     ):
         window = make_window(qtbot)
         existing = tmp_path / "out.h5"
         existing.write_bytes(b"x")
-        save_to(window, existing)  # the file dialog already asked
-        assert not _no_modal_dialogs.question.called
+        question = _no_modal_dialogs.question
+        question.return_value = QMessageBox.StandardButton.Yes
+        # the native question is suppressed: this is the only one
+        save_to(window, existing)
+        assert question.call_count == 1 and "out.h5" in question.call_args.args[2]
         assert root_keys(existing) == ["mask"]
 
     def test_plain_save_still_works_and_clears_the_dirty_flag(self, qtbot, tmp_path):
@@ -566,6 +569,11 @@ class TestSaveMask:
 WRITE_MODES = re.compile(r"[wax+]")
 # (module path relative to the package, function) -> reason it is not gated
 UNGATED_WRITES: dict[tuple[str, str], str] = {
+    ("mask_io.py", "write_mask"): (
+        "writes only the path it is given: the temporary file publish_file "
+        "hands it, or the destination itself on save_mask's in-place fallback "
+        "(unwritable folder); save_mask claims the destination first either way"
+    ),
     ("partition_file.py", "_write"): (
         "writes the staging file publish_file hands over; publish_file claims "
         "the destination on a fresh guard before and after it, and "
@@ -641,7 +649,9 @@ def test_every_file_write_in_the_package_is_behind_a_claim():
             )
             if not gated and (rel, name) not in UNGATED_WRITES:
                 ungated.append((rel, name, call.lineno))
-    assert ("simplemask_kernel.py", "save_mask") in found
+    assert ("mask_io.py", "write_mask") in found
+    source = inspect.getsource(SimpleMaskKernel.save_mask)
+    assert "_claim_output(" in source and "publish_file(" in source
     assert ("partition_file.py", "_write") in found
     assert "_claim_output(" in inspect.getsource(SimpleMaskKernel.save_partition)
     assert not ungated, f"file writes without ExportGuard.claim: {ungated}"

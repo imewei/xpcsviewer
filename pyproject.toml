@@ -101,6 +101,8 @@ dependencies = [
     # Data handling
     "h5py>=3.15",
     "hdf5plugin>=6.0",
+    "tifffile>=2026.11",  # mask TIFF I/O
+    "imagecodecs>=2026.11.11",  # LZW codec for mask TIFF read and write
     # Plotting
     "matplotlib>=3.10",
     # System utilities

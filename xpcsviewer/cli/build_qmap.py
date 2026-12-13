@@ -33,8 +33,14 @@ def add_build_qmap_parser(
         default=None,
         help="frames to average (default: all from --begin-idx)",
     )
-    p.add_argument("--mask", help="HDF5 mask file")
-    p.add_argument("--mask-key", default="mask", help="mask dataset key")
+    p.add_argument(
+        "--mask",
+        help="mask file, HDF5 or single-page TIFF (1 = valid); refused if it has "
+        "non-finite values or would exclude every pixel",
+    )
+    p.add_argument(
+        "--mask-key", default="mask", help="HDF5 mask dataset key (ignored for TIFF)"
+    )
     p.add_argument("--bcx", type=float, help="beam center x (column), pixels")
     p.add_argument("--bcy", type=float, help="beam center y (row), pixels")
     p.add_argument("--det-dist-mm", type=float, help="detector distance, mm")
@@ -129,7 +135,8 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             )
         if args.mask and not kernel.load_mask(args.mask, key=args.mask_key):
             return _fail(
-                f"could not load a mask of the detector shape from {args.mask}"
+                f"could not load a mask from {args.mask}: "
+                f"{kernel.last_load_error or 'unknown error, see the log'}"
             )
         if args.overwrite and not kernel.mask_inputs_complete:
             return _fail(
@@ -152,6 +159,7 @@ def run_build_qmap(args: argparse.Namespace) -> int:
                 args.output,
                 input_paths=[*load["input_paths"], *([args.mask] if args.mask else [])],
                 replace=args.overwrite,
+                input_identities=load["input_ids"],  # a renamed input stays one
             )
         except PartitionValidationError as exc:
             return _fail(f"{args.output}: {exc}")

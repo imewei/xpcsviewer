@@ -19,6 +19,7 @@ from xpcsviewer.cli.build_qmap import add_build_qmap_parser, run_build_qmap
 from xpcsviewer.simplemask.partition_file import read_partition_file
 from xpcsviewer.simplemask.reader import SUPPORTED_BEAMLINES
 from xpcsviewer.simplemask.reader.beamlines.aps_8idi import METADATA_KEYMAPS
+from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 
 BINS = [
     "--bcx",
@@ -143,6 +144,49 @@ def test_metadata_sidecar_is_protected(tmp_path, capsys):
     assert sidecar.read_bytes() == before and "input file" in capsys.readouterr().err
 
 
+def test_sidecar_renamed_onto_the_output_is_protected(tmp_path, capsys, monkeypatch):
+    bare = tmp_path / "scan.h5"
+    with h5py.File(bare, "w") as f:
+        f["/entry/data/data"] = np.full((8, 8), 10.0)
+    sidecar = Path(
+        _write_raw_scan(tmp_path / "scan_metadata.hdf", np.zeros((8, 8)), distance=4.0)
+    )
+    before = sidecar.read_bytes()
+    output = tmp_path / "out.h5"
+    compute = SimpleMaskKernel.compute_partition
+
+    def compute_then_rename(self, *args, **kwargs):  # the rename races the save
+        result = compute(self, *args, **kwargs)
+        os.replace(sidecar, output)
+        return result
+
+    monkeypatch.setattr(SimpleMaskKernel, "compute_partition", compute_then_rename)
+    assert run([str(bare), "-o", str(output), "--overwrite", *BINS]) == 1
+    assert output.read_bytes() == before and "input file" in capsys.readouterr().err
+
+
+def test_renamed_external_detector_file_is_protected(
+    tmp_path, raw, capsys, monkeypatch
+):
+    frames = tmp_path / "frames.h5"
+    with h5py.File(raw, "r+") as f, h5py.File(frames, "w") as data:
+        data["data"] = f["/entry/data/data"][()]
+        del f["/entry/data/data"]
+        f["/entry/data/data"] = h5py.ExternalLink("frames.h5", "/data")
+    before = frames.read_bytes()
+    output = tmp_path / "out.h5"
+    compute = SimpleMaskKernel.compute_partition
+
+    def compute_then_rename(self, *args, **kwargs):  # the rename races the save
+        result = compute(self, *args, **kwargs)
+        os.replace(frames, output)
+        return result
+
+    monkeypatch.setattr(SimpleMaskKernel, "compute_partition", compute_then_rename)
+    assert run([str(raw), "-o", str(output), "--overwrite", *BINS]) == 1
+    assert output.read_bytes() == before and "input file" in capsys.readouterr().err
+
+
 def test_nondefault_mask_key(tmp_path, raw):
     mask = tmp_path / "mask.h5"
     m = np.ones((8, 8), np.uint8)
@@ -165,6 +209,17 @@ def test_nondefault_mask_key(tmp_path, raw):
         == 0
     )
     assert read_partition_file(tmp_path / "q.h5").mask[0, 0] == 0
+
+
+def test_unreadable_mask_names_the_cause(tmp_path, raw, capsys):
+    mask = tmp_path / "mask.h5"
+    with h5py.File(mask, "w") as f:
+        f["/a"] = np.ones((8, 8), np.uint8)  # no dataset named by --mask-key
+    assert run([str(raw), "--mask", str(mask), "-o", str(tmp_path / "q.h5")]) == 1
+    err = capsys.readouterr().err
+    assert str(mask) in err and "doesn't exist" in err
+    assert "detector shape" not in err
+    assert not (tmp_path / "q.h5").exists()
 
 
 def test_placeholder_geometry_without_flags_fails(tmp_path, capsys):

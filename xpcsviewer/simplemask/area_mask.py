@@ -5,7 +5,7 @@ Supports various mask types including file-based, threshold-based, parameter-bas
 and drawing-based masks.
 
 Ported from pySimpleMask with modifications:
-- Removed TIFF support for initial release (HDF5 only)
+- MaskFile reads HDF5 and TIFF through ``mask_io``
 - Removed skimage.io dependency
 - Uses backend abstraction for GPU acceleration when available.
 """
@@ -19,6 +19,13 @@ import numpy as np
 
 from xpcsviewer.backends import get_backend
 from xpcsviewer.backends._conversions import ensure_numpy
+from xpcsviewer.simplemask.mask_io import (
+    H5_EXTENSIONS,
+    MaskFileError,
+    pick_dataset,
+    read_hdf5_mask,
+    read_mask,
+)
 from xpcsviewer.simplemask.reader.io_utils import (
     file_ids,
     hdf5_inputs,
@@ -158,12 +165,38 @@ class MaskList(MaskBase):
 
         Args:
             zero_loc: Array of shape (2, N) with [rows, cols] of masked pixels
+
+        Raises:
+            ValueError: zero_loc is not a (2, N) integer array, or an index lies
+                outside the detector.
         """
+        if zero_loc is not None:
+            loc = np.asarray(zero_loc)
+            if loc.ndim != 2 or loc.shape[0] != 2:
+                msg = f"zero_loc must have shape (2, N), got {loc.shape}"
+                raise ValueError(msg)
+            # An empty array has no indices to type-check, but is stored as int too.
+            if loc.size and loc.dtype.kind not in "iu":
+                msg = f"zero_loc must hold integer indices, got dtype {loc.dtype}"
+                raise ValueError(msg)
+            for axis, size, name in (
+                (0, self.shape[0], "row"),
+                (1, self.shape[1], "column"),
+            ):
+                bad = np.flatnonzero((loc[axis] < 0) | (loc[axis] >= size))
+                if bad.size:
+                    msg = (
+                        f"zero_loc {name} index {loc[axis][bad[0]]} (position "
+                        f"{bad[0]}) is outside [0, {size})"
+                    )
+                    raise ValueError(msg)
+            # The validated copy: later edits of the caller's array cannot leak in.
+            zero_loc = loc.astype(np.intp)
         self.zero_loc = zero_loc
 
 
 class MaskFile(MaskBase):
-    """Mask loaded from an HDF5 file."""
+    """Mask loaded from an HDF5 or TIFF file."""
 
     def __init__(
         self,
@@ -179,6 +212,10 @@ class MaskFile(MaskBase):
         self.input_files: tuple[str, ...] = ()
         self.input_ids: tuple[tuple[int, int], ...] = ()
         self.inputs_complete = True
+        # True when the last successful read swapped an exact transpose back.
+        self.transposed = False
+        # Why the last ``evaluate`` returned False (None after a success).
+        self.last_error: str | None = None
 
     def evaluate(
         self,
@@ -186,68 +223,60 @@ class MaskFile(MaskBase):
         key: str | None = None,
         **kwargs: Any,
     ) -> bool:
-        """Load mask from an HDF5 file.
+        """Load mask from an HDF5 or TIFF file.
 
         Args:
-            fname: Path to HDF5 file
-            key: Dataset key within the HDF5 file containing the mask
+            fname: Path to the mask file (.h5/.hdf5/.hdf or .tif/.tiff)
+            key: HDF5 dataset holding the mask; None takes the file's only
+                candidate. Ignored for TIFF.
 
         Returns:
             True only when a mask of the detector shape (or its transpose)
             was read; otherwise False and ``zero_loc`` is cleared.
         """
         self.zero_loc = None
+        self.transposed = False
+        self.last_error = None
         self.input_files, self.inputs_complete = (), True
         self.input_ids = ()
-        if fname is None or key is None or not os.path.isfile(fname):
-            logger.error(f"Mask file not found: {fname}")
-            return False
-
-        _, ext = os.path.splitext(fname)
-        if ext.lower() not in [".hdf", ".h5", ".hdf5"]:
-            logger.error(f"MaskFile only supports HDF5 files. Found: {fname}")
+        if fname is None or not os.path.isfile(fname):
+            self.last_error = f"Mask file not found: {fname}"
+            logger.error(self.last_error)
             return False
 
         try:
-            with h5py.File(fname, "r") as f:
-                # Recorded before the read: a mask that is then refused was still read.
-                self.input_files = with_real_paths([fname])
-                self.input_ids = file_ids(self.input_files)
-                files, self.inputs_complete = hdf5_inputs(f, key)
-                # Merged into the first snapshot: a later lookup (the file moved
-                # meanwhile) must not discard what was already identified.
-                self.input_files = tuple(
-                    dict.fromkeys(
-                        [*self.input_files, *with_real_paths([fname, *files])]
+            # Recorded before the read: a mask that is then refused was still read.
+            self.input_files = with_real_paths([fname])
+            self.input_ids = file_ids(self.input_files)
+            if os.path.splitext(fname)[1].lower() in H5_EXTENSIONS:
+                # One handle for both the inputs and the data, so a file renamed
+                # meanwhile is still read as the file that was identified.
+                with h5py.File(fname, "r") as f:
+                    key = pick_dataset(f, self.shape, key)
+                    files, self.inputs_complete = hdf5_inputs(f, key)
+                    # Merged into the first snapshot: a later lookup (the file
+                    # moved meanwhile) must not discard what was identified.
+                    self.input_files = tuple(
+                        dict.fromkeys(
+                            [*self.input_files, *with_real_paths([fname, *files])]
+                        )
                     )
-                )
-                self.input_ids = tuple(
-                    dict.fromkeys([*self.input_ids, *file_ids(self.input_files)])
-                )
-                mask = np.asarray(f[key][()])
-        except Exception as exc:
-            logger.error(f"Cannot read HDF file: {fname}, key: {key}: {exc!r}")
-            return False
-
-        # Handle transposed masks (swap only an exact transpose, so the error
-        # below reports the file's real shape)
-        if mask.shape != self.shape and mask.shape == tuple(self.shape)[::-1]:
-            mask = np.swapaxes(mask, 0, 1)
-
-        if mask.shape != self.shape:
-            logger.error(
-                f"Mask shape {mask.shape} doesn't match detector shape {self.shape}"
-            )
-            return False
-
-        # bool/int/uint/float only: bytes, strings and objects cannot be
-        # compared with 0, and complex values have no ordering.
-        if mask.dtype.kind not in "biuf":
-            logger.error(f"Unsupported mask dtype {mask.dtype} in {fname}:{key}")
+                    self.input_ids = tuple(
+                        dict.fromkeys([*self.input_ids, *file_ids(self.input_files)])
+                    )
+                    keep, transposed = read_hdf5_mask(f, self.shape, key)
+            else:
+                keep, transposed = read_mask(fname, self.shape)
+        except (MaskFileError, OSError, ValueError, KeyError, RuntimeError) as exc:
+            # What the readers raise (h5py: KeyError, ValueError, RuntimeError); a
+            # programming error is not one of them and propagates.
+            self.last_error = str(exc)
+            logger.error(f"Cannot read mask file: {fname}, key: {key}: {exc!r}")
             return False
 
         # Masked pixels have value <= 0
-        self.zero_loc = np.array(np.nonzero(mask <= 0))
+        self.zero_loc = np.array(np.nonzero(~keep))
+        self.transposed = transposed
         return True
 
 
@@ -289,7 +318,9 @@ class MaskThreshold(MaskBase):
         if low_enable:
             mask = mask * (data >= low)
         if high_enable:
-            mask = mask * (data < high)
+            # nothing finite lies above the largest float: there High drops +inf only
+            top = high >= np.finfo(np.float64).max
+            mask = mask * (data < (np.inf if top else high))
         mask = backend.logical_not(mask)
 
         # Convert to NumPy at I/O boundary
@@ -368,6 +399,10 @@ class MaskArray(MaskBase):
             self.zero_loc = np.array(np.nonzero(arr))
 
 
+class EmptyMaskError(ValueError):
+    """An Apply would exclude every pixel of the detector."""
+
+
 class MaskAssemble:
     """Manager for combining multiple mask types with undo/redo support.
 
@@ -382,10 +417,16 @@ class MaskAssemble:
         mask_record: List of historical mask states.
         mask_ptr: Index into *mask_record* for the current state.
         layer_record: Per-state layer arrays; the combined mask is their AND.
+        side_record: Per-state ``{"blemish_sources", "group_labels"}``, parallel
+            to *layer_record*.
+        revision: Counts every change of the applied state (a push, or an
+            undo, redo or reset that moves *mask_ptr*).
     """
 
     # Re-applying one of these replaces its previous layer instead of adding to it.
-    REPLACING_TARGETS: frozenset[str] = frozenset({"mask_draw", "mask_parameter"})
+    REPLACING_TARGETS: frozenset[str] = frozenset(
+        {"mask_draw", "mask_parameter", "mask_threshold"}
+    )
 
     def __init__(
         self,
@@ -430,6 +471,10 @@ class MaskAssemble:
             base = np.ones(shape, dtype=bool)
         self.mask_record: list[np.ndarray] = [base]
         self.layer_record: list[dict[str, np.ndarray]] = [{"accumulated": base}]
+        self.side_record: list[dict[str, Any]] = [
+            {"blemish_sources": (), "group_labels": None}
+        ]
+        self.revision = 0
         self.mask_ptr = 0
         # 0: no mask; 1: apply the default mask
         self.mask_ptr_min = 0
@@ -442,30 +487,97 @@ class MaskAssemble:
         """
         self.qmap = qmap_all
 
-    def apply(self, target: str | None) -> np.ndarray:
+    def _layer_key(self, target: str) -> str:
+        """History layer a target is written to; only some targets replace theirs."""
+        if target in self.REPLACING_TARGETS or target == "mask_blemish":
+            return target
+        return "accumulated"
+
+    def _stage(self, target: str) -> tuple[dict[str, np.ndarray], np.ndarray]:
+        """Return the layers and combined mask that applying *target* would give."""
+        new_layer = self.get_one_mask(target)
+        # Unchanged layers are shared by reference with the previous state.
+        layers = dict(self._layers_at(self.mask_ptr))
+        key = self._layer_key(target)
+        old_layer = layers.get(key)
+        if target not in self.REPLACING_TARGETS and old_layer is not None:
+            new_layer = np.logical_and(old_layer, new_layer)
+        layers[key] = new_layer
+        # np.logical_and.reduce allocates, so the result is safe to push to history.
+        return layers, np.logical_and.reduce(list(layers.values()))
+
+    def combined_with(self, target: str) -> np.ndarray:
+        """Return the combined mask ``apply(target)`` would give, without applying."""
+        return self._stage(target)[1]
+
+    def apply(
+        self,
+        target: str | None,
+        *,
+        blemish_source: str | None = None,
+        group_labels: np.ndarray | None = None,
+    ) -> np.ndarray:
         """Apply a mask type and add to history.
 
         Args:
             target: Mask type key (e.g., "mask_draw", "mask_threshold")
                    or None to return current mask
+            blemish_source: ``"<file>:<dataset>"`` the blemish layer came from;
+                required for ``"mask_blemish"``, ignored otherwise.
+            group_labels: Integer labels of ``self.shape``, stored with this
+                state; None keeps the previous state's labels.
 
         Returns:
             Current combined mask array
+
+        Raises:
+            ValueError: a blemish apply has no source, or group_labels is not an
+                int32-representable integer array of ``self.shape`` with labels
+                0 (no group) and contiguous 1..N.
+            EmptyMaskError: the result would exclude every pixel. Nothing is
+                changed in that case.
         """
         if target is None:
             return self.get_mask()
+        if target == "mask_blemish" and not blemish_source:
+            msg = "applying mask_blemish needs blemish_source (file and dataset)"
+            raise ValueError(msg)
+        labels = None
+        if group_labels is not None:
+            raw = np.asarray(group_labels)
+            if raw.shape != self.shape:
+                msg = f"group_labels shape {raw.shape} does not match {self.shape}"
+                raise ValueError(msg)
+            info = np.iinfo(np.int32)
+            if raw.dtype.kind not in "iub" or (
+                raw.size and (raw.min() < info.min or raw.max() > info.max)
+            ):
+                msg = f"group_labels must be integers within int32, got {raw.dtype}"
+                raise ValueError(msg)
+            if raw.size:
+                positive = np.unique(raw[raw > 0])
+                if raw.min() < 0:
+                    msg = "group_labels must not be negative (0 means no group)"
+                    raise ValueError(msg)
+                if not np.array_equal(positive, np.arange(1, positive.size + 1)):
+                    msg = "group_labels must be contiguous 1..N (0 means no group)"
+                    raise ValueError(msg)
+            labels = raw.astype(np.int32)  # astype copies; later edits can't leak in
+            labels.flags.writeable = False
 
-        new_layer = self.get_one_mask(target)
-        # Unchanged layers are shared by reference with the previous state.
-        layers = dict(self._layers_at(self.mask_ptr))
-        key = target if target in self.REPLACING_TARGETS else "accumulated"
-        old_layer = layers.get(key)
-        if key == "accumulated" and old_layer is not None:
-            new_layer = np.logical_and(old_layer, new_layer)
-        layers[key] = new_layer
-        # np.logical_and.reduce allocates, so `combined` is safe to push to history.
-        combined = np.logical_and.reduce(list(layers.values()))
+        layers, combined = self._stage(target)
+        if not combined.any():
+            msg = f"applying {target} would exclude every pixel"
+            raise EmptyMaskError(msg)
 
+        prior = self._layers_at(self.mask_ptr)
+        old_layer = prior.get(self._layer_key(target))
+        new_layer = layers[self._layer_key(target)]
+        sides = self._sides_at(self.mask_ptr)
+        sources = sides["blemish_sources"]
+        if target == "mask_blemish":
+            sources = (*sources, blemish_source)
+        kept = sides["group_labels"]
         # A missing layer excludes nothing, i.e. it is all True. Comparing the
         # layer itself keeps edits hidden under existing exclusions undoable.
         layer_changed = (
@@ -473,11 +585,16 @@ class MaskAssemble:
             if old_layer is None
             else not np.array_equal(old_layer, new_layer)
         )
+        labels_changed = labels is not None and (
+            kept is None or not np.array_equal(kept, labels)
+        )
         # Short-circuit change detection: compare nonzero counts first (integer
         # comparison) before falling back to the full O(H*W) element scan.
         last = self.mask_record[self.mask_ptr]
         changed = (
             layer_changed
+            or sources != sides["blemish_sources"]
+            or labels_changed
             or combined.sum() != last.sum()
             or not np.array_equal(last, combined)
         )
@@ -486,23 +603,37 @@ class MaskAssemble:
             # mask_record may have been extended directly; keep the lists aligned.
             while len(self.layer_record) < self.mask_ptr + 1:
                 self.layer_record.append(self._layers_at(len(self.layer_record)))
+            while len(self.side_record) < self.mask_ptr + 1:
+                self.side_record.append(self._sides_at(len(self.side_record)))
             # Remove any redo states beyond current pointer
             while len(self.mask_record) > self.mask_ptr + 1:
                 self.mask_record.pop()
             while len(self.layer_record) > self.mask_ptr + 1:
                 self.layer_record.pop()
+            while len(self.side_record) > self.mask_ptr + 1:
+                self.side_record.pop()
             self.mask_record.append(combined)
             self.layer_record.append(layers)
+            self.side_record.append(
+                {
+                    "blemish_sources": sources,
+                    "group_labels": kept if labels is None else labels,
+                }
+            )
             self.mask_ptr += 1
+            self.revision += 1
 
             # Enforce bounded history. Pop the oldest undo state after the
             # baseline so reset still returns to it, and never the new state.
+            # The ptr drop is a trim, not a state change: revision stays.
             cap = max(self.max_history, 2) + self.mask_ptr_min
             oldest = self.mask_ptr_min + 1
             while len(self.mask_record) > cap:
                 self.mask_record.pop(oldest)
                 if len(self.layer_record) > oldest:
                     self.layer_record.pop(oldest)
+                if len(self.side_record) > oldest:
+                    self.side_record.pop(oldest)
                 self.mask_ptr -= 1
         return combined
 
@@ -531,6 +662,7 @@ class MaskAssemble:
         Args:
             action: One of "undo", "redo", or "reset"
         """
+        before = self.mask_ptr
         if action == "undo":
             if self.mask_ptr > self.mask_ptr_min:
                 self.mask_ptr -= 1
@@ -543,7 +675,11 @@ class MaskAssemble:
                 self.mask_record.pop()
             while len(self.layer_record) > 1 + self.mask_ptr_min:
                 self.layer_record.pop()
+            while len(self.side_record) > 1 + self.mask_ptr_min:
+                self.side_record.pop()
             self.mask_ptr = self.mask_ptr_min
+        if self.mask_ptr != before:
+            self.revision += 1
 
     def _layers_at(self, ptr: int) -> dict[str, np.ndarray]:
         """Return the layers of history entry *ptr*.
@@ -554,6 +690,23 @@ class MaskAssemble:
         if ptr < len(self.layer_record):
             return self.layer_record[ptr]
         return {"accumulated": self.mask_record[ptr]}
+
+    def _sides_at(self, ptr: int) -> dict[str, Any]:
+        """Return the side record (blemish sources, group labels) of entry *ptr*.
+
+        Entries added to ``mask_record`` directly have none: the empty record.
+        """
+        if ptr < len(self.side_record):
+            return self.side_record[ptr]
+        return {"blemish_sources": (), "group_labels": None}
+
+    def blemish_sources(self) -> tuple[str, ...]:
+        """Blemish files applied up to the current history state, in order."""
+        return self._sides_at(self.mask_ptr)["blemish_sources"]
+
+    def current_group_labels(self) -> np.ndarray | None:
+        """The group labels stored with the current state (read-only; None if none)."""
+        return self._sides_at(self.mask_ptr)["group_labels"]
 
     def current_layer(self, name: str) -> np.ndarray | None:
         """The layer ``name`` of the current history state (None if never applied)."""
@@ -596,6 +749,10 @@ class MaskAssemble:
         """Get the blemish mask (pixels marked as bad in blemish file).
 
         Returns:
-            Boolean array where True = valid pixel, False = blemish pixel
+            Boolean array where True = valid pixel, False = blemish pixel. Only an
+            applied blemish layer counts; an evaluated one is not yet in history.
         """
-        return self.workers["mask_blemish"].get_mask()
+        layer = self._layers_at(self.mask_ptr).get("mask_blemish")
+        if layer is None:
+            return np.ones(self.mask_record[self.mask_ptr].shape, dtype=bool)
+        return layer.copy()

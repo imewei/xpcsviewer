@@ -115,6 +115,37 @@ def group_index_map(shape, rois):
     return gmap
 
 
+def label_inclusive_groups(filled):
+    """Label inclusive shapes, merging overlapping ones into one group.
+
+    Args:
+        filled: Boolean masks of one detector shape, in creation order.
+
+    Returns:
+        int32 array, 0 outside every shape and 1..N inside; a group is numbered
+        by the earliest-created shape it contains.
+    """
+    parent = list(range(len(filled)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, a in enumerate(filled):
+        for j in range(i):
+            if np.any(a & filled[j]):
+                # The lower index stays the root, so a group keeps its first member.
+                parent[max(find(i), find(j))] = min(find(i), find(j))
+
+    labels = np.zeros(filled[0].shape if filled else (0, 0), dtype=np.int32)
+    number = {}
+    for i, mask in enumerate(filled):
+        labels[mask] = number.setdefault(find(i), len(number) + 1)
+    return labels
+
+
 def group_masks(shape, rois):
     """Per-group raw filled masks, keyed by group_index, for inclusive ROIs
     with group_index != 0 — kept separate (unlike group_index_map) so overlap

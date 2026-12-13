@@ -1737,3 +1737,84 @@ def test_a_renamed_raw_sidecar_is_still_protected_by_save_partition(
     window.btn_save_partition.click()
     assert renamed.read_bytes() == before
     assert "refusing to write" in window.status_bar.currentMessage()
+
+
+def test_a_renamed_raw_sidecar_is_still_protected_by_save_mask(
+    qtbot, tmp_path, monkeypatch
+):
+    raw = tmp_path / "scan.h5"
+    with h5py.File(raw, "w") as f:
+        f["/entry/data/data"] = np.full((8, 8), 10.0)
+    sidecar = Path(
+        _write_raw_scan(
+            tmp_path / "scan_metadata.hdf", np.full((8, 8), 10.0), distance=4.0
+        )
+    )
+    window = _open_raw_with_partition(qtbot, raw)
+    renamed = tmp_path / "renamed-calibration.h5"
+    sidecar.rename(renamed)
+    before = renamed.read_bytes()
+    chooser(monkeypatch, renamed)
+    no_question(monkeypatch)  # refused by the dialog's own check, before asking
+    window._on_save_mask()
+    message = window.status_bar.currentMessage()
+    assert renamed.read_bytes() == before
+    assert "refusing to write" in message and str(renamed) in message
+    assert sorted(p.name for p in tmp_path.iterdir() if p.suffix != ".tmp") == sorted(
+        ["scan.h5", "renamed-calibration.h5"]
+    )
+
+
+def test_save_mask_refuses_a_loaded_blemish_file_but_not_the_loaded_mask(
+    partition_window, tmp_path, monkeypatch
+):
+    mask, blemish = tmp_path / "loaded-mask.h5", tmp_path / "blemish.h5"
+    with h5py.File(mask, "w") as f:
+        f["mask"] = np.ones((4, 4), np.uint8)
+    values = np.ones((4, 4), np.uint8)
+    values[0, 1] = 0
+    with h5py.File(blemish, "w") as f:
+        f["mask"] = values
+    _load_mask_file(partition_window, monkeypatch, mask)
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", lambda *a, **k: (str(blemish), "")
+    )
+    partition_window._on_load_blemish()
+    assert partition_window.kernel.blemish_sources() == ("blemish.h5:/mask",)
+
+    before = blemish.read_bytes()
+    chooser(monkeypatch, blemish)
+    no_question(monkeypatch)  # refused by the dialog's own check, before asking
+    partition_window._on_save_mask()
+    assert blemish.read_bytes() == before
+    assert "refusing to write" in partition_window.status_bar.currentMessage()
+
+    chooser(monkeypatch, mask)
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes
+    )
+    partition_window._on_save_mask()
+    with h5py.File(mask) as f:
+        assert "version" in f.attrs  # replaced: the loaded mask file stays allowed
+
+
+def test_save_mask_may_replace_the_mask_file_it_was_loaded_from(
+    partition_window, tmp_path, monkeypatch
+):
+    mask = tmp_path / "loaded-mask.h5"
+    with h5py.File(mask, "w") as f:
+        f["mask"] = np.ones((4, 4), np.uint8)
+    _load_mask_file(partition_window, monkeypatch, mask)
+    before = mask.read_bytes()
+    chooser(monkeypatch, mask)
+    asked = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *a, **k: asked.append(a[2]) or QMessageBox.StandardButton.Yes,
+    )
+    partition_window._on_save_mask()
+    assert len(asked) == 1 and "loaded-mask.h5" in asked[0]
+    assert mask.read_bytes() != before
+    with h5py.File(mask) as f:
+        assert f["mask"].shape == (4, 4) and "version" in f.attrs
