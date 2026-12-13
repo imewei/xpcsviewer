@@ -1503,6 +1503,20 @@ class SimpleMaskKernel:
             return (bcy, bcx)
         return (bcx, bcy)
 
+    def _swing_shift(self) -> tuple[float, float]:
+        """``D * tan(swing) / pixel`` per axis: display minus metadata centre."""
+        swing_h = float(self.metadata.get("swing_angle_horizontal") or 0.0)
+        swing_v = float(self.metadata.get("swing_angle_vertical") or 0.0)
+        if swing_h == 0.0 and swing_v == 0.0:
+            return (0.0, 0.0)
+        scale = (self.metadata.get("det_dist") or 5000.0) / (
+            self.metadata.get("pix_dim") or 0.075
+        )
+        return (
+            scale * float(np.tan(np.deg2rad(swing_h))),
+            scale * float(np.tan(np.deg2rad(swing_v))),
+        )
+
     def _display_center(self) -> tuple[float | None, float | None]:
         """Beam position on the detector, as pySimpleMask saves it.
 
@@ -1513,65 +1527,116 @@ class SimpleMaskKernel:
         bcx, bcy = self.get_center()
         if bcx is None or bcy is None:
             return (bcx, bcy)
-        swing_h = float(self.metadata.get("swing_angle_horizontal") or 0.0)
-        swing_v = float(self.metadata.get("swing_angle_vertical") or 0.0)
-        if swing_h == 0.0 and swing_v == 0.0:
+        shift_x, shift_y = self._swing_shift()
+        if shift_x == 0.0 and shift_y == 0.0:
             return (bcx, bcy)
-        scale = (self.metadata.get("det_dist") or 5000.0) / (
-            self.metadata.get("pix_dim") or 0.075
-        )
-        return (
-            bcx + scale * float(np.tan(np.deg2rad(swing_h))),
-            bcy + scale * float(np.tan(np.deg2rad(swing_v))),
+        return (bcx + shift_x, bcy + shift_y)
+
+    def display_to_metadata(self, x: float, y: float) -> tuple[float, float]:
+        """Invert ``_display_center``: detector position to stored centre."""
+        shift_x, shift_y = self._swing_shift()
+        return (x - shift_x, y - shift_y)
+
+    def _require_current_qmap(self) -> None:
+        if self._geometry_pending or self.qmap is None:
+            raise ValueError("Generate Q-map to apply geometry changes first.")
+
+    def set_display_center(
+        self, x: float, y: float, *, source: Literal["user", "fit"] = "user"
+    ) -> None:
+        """Put the beam centre at detector position ``(x, y)``.
+
+        Args:
+            x: Column, on the image as displayed.
+            y: Row, on the image as displayed.
+            source: Provenance recorded for ``bcx``/``bcy``.
+
+        Raises:
+            ValueError: For a non-finite position or another source, while
+                geometry is pending or there is no Q-map, or with a swung
+                detector whose distance or pixel size is assumed.
+        """
+        if not (np.isfinite(x) and np.isfinite(y)):
+            raise ValueError("The beam centre must be finite.")
+        if source not in ("user", "fit"):
+            raise ValueError(f"A centre source is 'user' or 'fit', not {source!r}.")
+        self._require_current_qmap()
+        if self._swing_shift() != (0.0, 0.0):
+            assumed = self.assumed_geometry() & {"det_dist", "pix_dim"}
+            if assumed:
+                raise ValueError(
+                    f"Confirm {', '.join(sorted(assumed))} first: the swing "
+                    "correction depends on it."
+                )
+        bcx, bcy = self.display_to_metadata(float(x), float(y))
+        self.update_parameters({"bcx": bcx, "bcy": bcy}, source=source)
+
+    def swap_center(self) -> None:
+        """Exchange the stored ``bcx`` and ``bcy``.
+
+        Raises:
+            ValueError: While geometry is pending or there is no Q-map, or
+                while either value is assumed.
+        """
+        self._require_current_qmap()
+        assumed = self.assumed_geometry() & {"bcx", "bcy"}
+        if assumed:
+            raise ValueError(f"Cannot swap an assumed {', '.join(sorted(assumed))}.")
+        self.update_parameters(
+            {"bcx": self.metadata["bcy"], "bcy": self.metadata["bcx"]},
+            source="user",
         )
 
-    def find_beam_center(
+    def ring_fit_center(
         self, intensity_threshold: float | None = None
     ) -> tuple[float, float, dict]:
-        """Auto-detect beam center from the diffraction ring pattern.
-
-        Detects ring pixels in the detector image and refines the center
-        via gradient-based (JAX) optimization. Updates ``self.metadata``
-        with the result on success.
+        """Fit the beam position to the diffraction ring, committing nothing.
 
         Args:
             intensity_threshold: Threshold for detecting ring pixels.
                 If None, uses mean + 2*std of the (masked) image.
 
         Returns:
-            Tuple of (bcx, bcy, diagnostics_dict). The centre is the stored
-            one, of the unswung detector, as the geometry fields show it.
+            Tuple of (x, y, diagnostics_dict), ``(x, y)`` on the image.
 
         Raises:
             RuntimeError: If no detector image is loaded, or the JAX
                 backend is unavailable.
-            ValueError: If insufficient ring pixels are detected.
+            ValueError: If the Q-map is not current, or insufficient ring
+                pixels are detected.
         """
         if self.detector_image is None:
             raise RuntimeError("No detector image loaded.")
-        if self._geometry_pending or self.qmap is None:
-            raise ValueError("Generate Q-map to apply geometry changes first.")
+        self._require_current_qmap()
 
-        # The fit works on the image; metadata holds the unswung centre.
-        bcx, bcy = self.get_center()
         shown_x, shown_y = self._display_center()
-        initial_center, swing_x, swing_y = None, 0.0, 0.0
-        if (
-            bcx is not None
-            and bcy is not None
-            and shown_x is not None
-            and shown_y is not None
-        ):
+        initial_center = None
+        if shown_x is not None and shown_y is not None:
             initial_center = (shown_x, shown_y)
-            swing_x, swing_y = shown_x - bcx, shown_y - bcy
 
-        cx, cy, diagnostics = compute_center_from_ring(
+        return compute_center_from_ring(
             self.detector_image,
             mask=self.mask,
             intensity_threshold=intensity_threshold,
             initial_center=initial_center,
         )
-        cx, cy = cx - swing_x, cy - swing_y
 
-        self.update_parameters({"bcx": cx, "bcy": cy}, source="fit")
-        return cx, cy, diagnostics
+    def find_beam_center(
+        self, intensity_threshold: float | None = None
+    ) -> tuple[float, float, dict]:
+        """Auto-detect the beam centre from the ring pattern and commit it.
+
+        Args:
+            intensity_threshold: As for ``ring_fit_center``.
+
+        Returns:
+            Tuple of (bcx, bcy, diagnostics_dict). The centre is the stored
+            one, of the unswung detector, as the geometry fields show it.
+
+        Raises:
+            RuntimeError: As ``ring_fit_center``.
+            ValueError: As ``ring_fit_center`` and ``set_display_center``.
+        """
+        x, y, diagnostics = self.ring_fit_center(intensity_threshold)
+        self.set_display_center(x, y, source="fit")
+        return (*self.get_center(), diagnostics)
