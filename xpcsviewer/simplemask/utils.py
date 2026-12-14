@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -388,6 +388,68 @@ def generate_partition(
         symmetry_fold,
         int(subdivisions),
     )
+
+
+def generate_group_partitions(
+    map_name: str,
+    mask: np.ndarray,
+    group_labels: np.ndarray,
+    group_ids: Sequence[int],
+    xmap: np.ndarray,
+    num_pts: int,
+    style: str = "linear",
+    phi_offset: float | None = None,
+    symmetry_fold: int = 1,
+    subdivisions: int = 1,
+) -> dict[str, str | int | np.ndarray]:
+    """Partition each group over its own value range, offset by group.
+
+    Args:
+        group_labels: 2D array of group ids, 0 = no group
+        group_ids: Groups to partition, in output order
+        num_pts: Number of bins per group
+
+    The other arguments are those of ``generate_partition``; no pixel of ``xmap``
+    outside ``mask`` sets a range or gets a label.
+
+    Returns:
+        As ``generate_partition``, with ``num_pts = len(group_ids) * num_pts``:
+        group ``i`` (0-based) holds labels offset by ``i * num_pts`` and the
+        ``v_list`` entries of the same slice.
+
+    Raises:
+        PartitionValidationError: a group has no pixel in ``mask``, or
+            subdivisions is not a positive integer.
+    """
+    valid = np.asarray(mask) > 0
+    partition = np.zeros(valid.shape, dtype=np.uint32)
+    v_lists = []
+    for i, group_id in enumerate(group_ids):
+        region = valid & (group_labels == group_id)
+        if not region.any():
+            raise PartitionValidationError(
+                f"group {group_id} has no pixel in the effective mask"
+            )
+        pack = generate_partition(
+            map_name,
+            region,
+            xmap,
+            num_pts,
+            style,
+            phi_offset,
+            symmetry_fold,
+            subdivisions,
+        )
+        labels = np.asarray(pack["partition"])
+        partition[labels > 0] = labels[labels > 0] + i * num_pts
+        v_lists.append(pack["v_list"])
+
+    return {
+        "map_name": map_name,
+        "num_pts": len(group_ids) * num_pts,
+        "partition": partition,
+        "v_list": np.concatenate(v_lists),
+    }
 
 
 def _combine_partitions_backend(

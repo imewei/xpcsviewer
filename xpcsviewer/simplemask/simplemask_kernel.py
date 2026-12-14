@@ -60,6 +60,7 @@ from xpcsviewer.simplemask.utils import (
     ANGULAR_AXES,
     PartitionValidationError,
     combine_partitions,
+    generate_group_partitions,
     generate_partition,
     optimize_integer_array,
     validate_partition_maps,
@@ -1377,7 +1378,8 @@ class SimpleMaskKernel:
             TypeError: ``options`` together with a legacy argument.
             PartitionValidationError: invalid options, no pixel left to bin, or
                 no ellipse to fit (under 3 pixels, all on one line, image too large).
-            NotImplementedError: per-group partition.
+                Per group also: no groups, a group with no pixel left to bin, or
+                too many bins over all groups for the 32-bit labels.
         """
         legacy: dict[str, Any] = {
             "mode": mode,
@@ -1409,8 +1411,6 @@ class SimpleMaskKernel:
                 **{k: None if v is _UNSET else v for k, v in legacy.items()}
             )
         options.validate(self.qmap.keys())
-        if options.per_group:
-            raise NotImplementedError("per-group partitions are not implemented yet")
 
         # validate() does not convert: compute and record these, never the raw fields
         used: dict[str, Any] = {
@@ -1434,16 +1434,61 @@ class SimpleMaskKernel:
         name0, name1 = options.axes
         logger.info(f"Computing partition on axes {name0}, {name1}")
 
+        if options.per_group:
+            labels = self.group_labels()
+            if labels is None:
+                raise PartitionValidationError("no groups defined")
+            raw = labels
+            # before any masking, so a group the mask empties is still known
+            group_ids = np.unique(raw[raw > 0]).tolist()
+            if not group_ids:
+                raise PartitionValidationError("no groups defined")
+            if len(group_ids) * sq * sp >= 2**32:
+                raise PartitionValidationError(
+                    f"{len(group_ids)} groups x {sq} x {sp} static bins "
+                    "do not fit the 32-bit labels"
+                )
+
+            def require_every_group(region: np.ndarray) -> None:
+                empty = np.setdiff1d(group_ids, raw[region])
+                if empty.size:
+                    raise PartitionValidationError(
+                        f"group {empty[0]} has no pixel in the effective mask"
+                    )
+
         # The effective mask; the editor's applied mask stays as it is
         names = ("x", "y") if options.is_ellipse else options.axes
         values = [ensure_numpy(self.qmap[name]) for name in names]
         applied = ensure_numpy(self.mask) > 0
-        base = applied & np.isfinite(values[0]) & np.isfinite(values[1])
+        finite = applied & np.isfinite(values[0]) & np.isfinite(values[1])
+        base = finite
+        if options.per_group:
+            base = finite & (raw > 0)
+            require_every_group(base)
         if options.is_ellipse:
             # eq and ephi are derived from x and y by the fit, not Q-map keys
-            fit = fit_ellipse(base)
-            values = list(ellipse_coordinates(fit, *values))
-            record["ellipse"] = dataclasses.asdict(fit)
+            if options.per_group:
+                # every pixel of a group holds the coordinates of that group's fit
+                x, y = values
+                values = [np.zeros(x.shape), np.zeros(x.shape)]
+                fits = []
+                for group_id in group_ids:
+                    member = raw == group_id
+                    try:
+                        fit = fit_ellipse(base & member)
+                    except PartitionValidationError as error:
+                        raise PartitionValidationError(
+                            f"group {group_id}: {error}"
+                        ) from error
+                    values[0][member], values[1][member] = ellipse_coordinates(
+                        fit, x[member], y[member]
+                    )
+                    fits.append(dataclasses.asdict(fit))
+                record["ellipse"] = fits
+            else:
+                fit = fit_ellipse(base)
+                values = list(ellipse_coordinates(fit, *values))
+                record["ellipse"] = dataclasses.asdict(fit)
             units = ["1", "deg"]
         else:
             units = [
@@ -1453,11 +1498,14 @@ class SimpleMaskKernel:
         if options.style == "logarithmic":
             effective = base & (values[0] > 0)
         excluded = {
-            "nonfinite": int(np.count_nonzero(applied & ~base)),
-            "outside_groups": 0,
+            "nonfinite": int(np.count_nonzero(applied & ~finite)),
+            "outside_groups": int(np.count_nonzero(finite & ~base)),
             "nonpositive": int(np.count_nonzero(base & ~effective)),
         }
-        if not effective.any():
+        if options.per_group:
+            require_every_group(effective)
+            record["group_count"] = len(group_ids)
+        elif not effective.any():
             raise PartitionValidationError(
                 f"no pixel left to partition (excluded: {excluded})"
             )
@@ -1469,15 +1517,16 @@ class SimpleMaskKernel:
                 if name in ANGULAR_AXES
                 else {}
             )
-            return generate_partition(
-                name,
-                effective,
-                values[axis],
-                num_pts,
-                style=options.style if axis == 0 else "linear",
-                subdivisions=subdivisions,
+            binning: dict[str, Any] = {
+                "style": options.style if axis == 0 else "linear",
+                "subdivisions": subdivisions,
                 **angular,
-            )
+            }
+            if options.per_group:
+                return generate_group_partitions(
+                    name, effective, raw, group_ids, values[axis], num_pts, **binning
+                )
+            return generate_partition(name, effective, values[axis], num_pts, **binning)
 
         # Same fine grid for both, so static bins nest in dynamic bins
         dynamic_map = combine_partitions(

@@ -1,0 +1,245 @@
+"""Per-group partition: each group gets its own bins, offset by group."""
+
+import json
+
+import numpy as np
+import pytest
+
+from xpcsviewer.simplemask.ellipse import EllipseFit, ellipse_coordinates
+from xpcsviewer.simplemask.partition_file import read_partition_file
+from xpcsviewer.simplemask.partition_options import PartitionOptions
+from xpcsviewer.simplemask.utils import (
+    PartitionValidationError,
+    generate_group_partitions,
+    generate_partition,
+)
+
+OPTS = dict(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+ROW = np.array([[1.0, 2.0, 3.0, 4.0, 100.0]])
+
+
+@pytest.fixture
+def kernel_with_groups(kernel9, monkeypatch):
+    labels = np.zeros((9, 9), np.int32)
+    labels[:, :4] = 1  # group 1: left four columns
+    labels[:, 5:] = (
+        2  # group 2: right four columns; column 4 stays 0 (9 unlabelled pixels)
+    )
+    monkeypatch.setattr(
+        kernel9, "group_labels", lambda: labels
+    )  # replaces 02's accessor on this instance only; no 02 UI needed
+    return kernel9
+
+
+def test_helper_ignores_masked_extreme_values():
+    mask = np.array([[True, True, True, True, False]])  # the 100 is masked out
+    out = generate_group_partitions("q", mask, np.ones((1, 5), np.int32), [1], ROW, 2)
+    assert out["partition"].tolist() == [[1, 1, 2, 2, 0]]
+    assert np.allclose(
+        out["v_list"], [1.75, 3.25]
+    )  # edges 1, 2.5, 4: range excludes 100
+
+
+def test_helper_groups_have_independent_ranges_and_label_offsets():
+    labels = np.array([[1, 1, 1, 2, 2]], np.int32)
+    out = generate_group_partitions("q", np.ones((1, 5), bool), labels, [1, 2], ROW, 2)
+    assert out["num_pts"] == 4 and out["partition"].tolist() == [[1, 2, 2, 3, 4]]
+    assert np.allclose(
+        out["v_list"], [1.5, 2.5, 28.0, 76.0]
+    )  # group 1: edges 1, 2, 3; group 2: edges 4, 52, 100
+
+
+def test_helper_empty_group_is_named():
+    with pytest.raises(PartitionValidationError, match="group 2"):
+        generate_group_partitions(
+            "q",
+            np.array([[True, True, True, True, False]]),
+            np.array([[1, 1, 1, 1, 2]], np.int32),
+            [1, 2],
+            ROW,
+            2,
+        )
+
+
+def test_helper_edge_value_near_shared_boundary():
+    x = np.array([[0.0, 1.9999999999996, 2.0, 4.0]])  # one group, edges 0, 2, 4
+    out = generate_group_partitions(
+        "q", np.ones((1, 4), bool), np.ones((1, 4), np.int32), [1], x, 2
+    )
+    assert out["partition"].tolist() == [
+        [1, 2, 2, 2]
+    ]  # same rule as generate_partition
+
+
+def test_two_groups_get_their_own_bins(
+    kernel_with_groups,
+):  # labels 1 left half, 2 right half
+    p = kernel_with_groups.compute_partition(
+        options=PartitionOptions(per_group=True, dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    )
+    assert (
+        list(p["dynamic_num_pts"]) == [4, 2]
+        and kernel_with_groups.partition_options["group_count"] == 2
+    )
+    left, right = p["dynamic_roi_map"][:, :4], p["dynamic_roi_map"][:, 5:]
+    assert set(np.unique(left[left > 0])).isdisjoint(np.unique(right[right > 0]))
+
+
+def test_pixels_outside_groups_are_excluded_and_counted(kernel_with_groups):
+    p = kernel_with_groups.compute_partition(
+        options=PartitionOptions(per_group=True, **OPTS)
+    )
+    assert (
+        kernel_with_groups.partition_options["excluded_pixels"]["outside_groups"] == 9
+    )  # the unlabelled middle column
+    assert np.all(p["dynamic_roi_map"][:, 4] == 0) and not p["mask"][:, 4].any()
+
+
+def test_masked_extreme_pixels_do_not_set_a_group_range(kernel_with_groups):
+    k = kernel_with_groups
+    m = k.mask.copy()
+    m[0, 0] = m[8, 0] = False  # the two farthest-from-centre pixels of group 1
+    k.mask = m
+    p = k.compute_partition(options=PartitionOptions(per_group=True, **OPTS))
+    q, g1 = k.qmap["q"], (p["mask"] & (k.group_labels() == 1))
+    lo, hi = q[g1].min(), q[g1].max()
+    assert hi < q[0, 0] and p["dynamic_roi_map"][0, 0] == 0
+    assert np.allclose(
+        p["dynamic_v_list_dim0"][:2], [lo + 0.25 * (hi - lo), lo + 0.75 * (hi - lo)]
+    )  # range ends at the unmasked max
+
+
+def test_nan_pixel_inside_a_group_is_excluded(kernel_with_groups):
+    k = kernel_with_groups
+    k.qmap = {
+        **k.qmap,
+        "q": np.where(np.arange(81).reshape(9, 9) == 0, np.nan, k.qmap["q"]),
+    }
+    p = k.compute_partition(options=PartitionOptions(per_group=True, **OPTS))
+    assert (
+        k.partition_options["excluded_pixels"]["nonfinite"] == 1
+        and np.isfinite(p["dynamic_v_list_dim0"]).all()
+    )
+
+
+def test_empty_highest_group_is_named(kernel_with_groups):
+    k = kernel_with_groups  # group 2 is the highest label and fully masked out
+    m = k.mask.copy()
+    m[:, 5:] = False
+    k.mask = m
+    with pytest.raises(PartitionValidationError, match="group 2"):
+        k.compute_partition(options=PartitionOptions(per_group=True, **OPTS))
+
+
+def test_group_removed_by_log_eligibility_is_named(
+    kernel9, monkeypatch
+):  # x = 0 only in column 0
+    labels = np.full((9, 9), 2, np.int32)
+    labels[:, 0] = 1  # group 1 has no x > 0 pixel
+    monkeypatch.setattr(kernel9, "group_labels", lambda: labels)
+    opts = PartitionOptions(
+        axes=("x", "y"),
+        style="logarithmic",
+        per_group=True,
+        dq_num=1,
+        sq_num=1,
+        dp_num=1,
+        sp_num=1,
+    )
+    with pytest.raises(PartitionValidationError, match="group 1 "):
+        kernel9.compute_partition(options=opts)
+
+
+def test_ellipse_per_group_bins_each_group_on_its_own_fit(kernel9, monkeypatch):
+    labels = np.zeros((9, 9), np.int32)
+    labels[:, :3] = 1  # tall group
+    labels[:4, 4:] = 2  # wide group: another centre and axis
+    monkeypatch.setattr(kernel9, "group_labels", lambda: labels)
+    opts = PartitionOptions(
+        axes=("eq", "ephi"), dq_num=2, sq_num=4, dp_num=2, sp_num=4, per_group=True
+    )
+    p = kernel9.compute_partition(options=opts)
+    fits = kernel9.partition_options["ellipse"]
+    for i, gid in enumerate((1, 2)):
+        region = p["mask"] & (labels == gid)
+        eq, ephi = ellipse_coordinates(
+            EllipseFit(**fits[i]), kernel9.qmap["x"], kernel9.qmap["y"]
+        )
+        for dim, (name, values, offset) in enumerate(
+            (("eq", eq, None), ("ephi", ephi, 0.0))
+        ):
+            expected = generate_partition(
+                name, region, values, 2, subdivisions=2, phi_offset=offset
+            )
+            np.testing.assert_allclose(
+                p[f"dynamic_v_list_dim{dim}"][2 * i : 2 * i + 2], expected["v_list"]
+            )
+
+
+def test_degenerate_group_fit_names_the_group(kernel9, monkeypatch):
+    labels = np.zeros((9, 9), np.int32)
+    labels[:5, :] = 1
+    labels[7, :] = 2  # one row: no ellipse
+    monkeypatch.setattr(kernel9, "group_labels", lambda: labels)
+    opts = PartitionOptions(
+        axes=("eq", "ephi"), dq_num=1, sq_num=1, dp_num=1, sp_num=1, per_group=True
+    )
+    with pytest.raises(
+        PartitionValidationError, match="group 2: cannot fit an ellipse"
+    ):
+        kernel9.compute_partition(options=opts)
+
+
+def test_no_groups_defined_is_an_error(kernel9):  # group_labels() is None
+    assert kernel9.group_labels() is None
+    with pytest.raises(PartitionValidationError, match="no groups defined"):
+        kernel9.compute_partition(options=PartitionOptions(per_group=True, **OPTS))
+
+
+def test_all_zero_group_labels_is_an_error(kernel9, monkeypatch):
+    monkeypatch.setattr(kernel9, "group_labels", lambda: np.zeros((9, 9), np.int32))
+    with pytest.raises(PartitionValidationError, match="no groups defined"):
+        kernel9.compute_partition(options=PartitionOptions(per_group=True, **OPTS))
+
+
+def test_ellipse_per_group_fits_each_group(kernel_with_groups):
+    p = kernel_with_groups.compute_partition(
+        options=PartitionOptions(per_group=True, axes=("eq", "ephi"), **OPTS)
+    )
+    fits = kernel_with_groups.partition_options["ellipse"]
+    assert (
+        len(fits) == 2 and fits[0]["x0"] < 4 < fits[1]["x0"]
+    )  # left and right group centroids differ
+
+
+def test_group_file_round_trips(kernel_with_groups, tmp_path):
+    kernel_with_groups.compute_partition(
+        options=PartitionOptions(per_group=True, **OPTS)
+    )
+    kernel_with_groups.save_partition(str(tmp_path / "g.h5"))
+    rec = read_partition_file(tmp_path / "g.h5")  # runs 01's validator
+    assert json.loads(rec.attrs["partition_options"])["group_count"] == 2
+
+    # every saved flat index must decode into its own group's bin block on both axes
+    labels = kernel_with_groups.group_labels()
+    for prefix, per_group in (("dynamic", (2, 1)), ("static", (4, 1))):
+        roi = getattr(rec, f"{prefix}_roi_map")
+        num_pts = getattr(rec, f"{prefix}_num_pts")
+        assert tuple(num_pts) == (2 * per_group[0], 2 * per_group[1])
+        seen = set()
+        for label, flat in enumerate(getattr(rec, f"{prefix}_index_mapping"), start=1):
+            (group,) = np.unique(
+                labels[roi == label]
+            )  # one index never spans two groups
+            for index, n in zip(divmod(int(flat), num_pts[1]), per_group, strict=True):
+                assert divmod(int(index), n)[0] == group - 1
+            seen.add(int(group))
+        assert seen == {1, 2}
+
+
+def test_group_count_counts_against_the_label_limit(kernel_with_groups):
+    opts = PartitionOptions(
+        dq_num=1, sq_num=2**16, dp_num=1, sp_num=2**15, per_group=True
+    )  # 2**31 per group
+    with pytest.raises(PartitionValidationError, match="32-bit"):
+        kernel_with_groups.compute_partition(options=opts)
