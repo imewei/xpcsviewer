@@ -220,18 +220,16 @@ def _generate_partition_backend(
     """
     backend = get_backend()
 
-    # Convert inputs to backend arrays
-    mask_b: Any = backend.array(mask)
-    xmap_b: Any = backend.array(xmap)
+    # float64 NumPy on the host up to the digitizer, so both backends bin the same numbers
+    values = np.asarray(xmap, dtype=np.float64)
+    binned = np.asarray(mask) > 0
 
     if phi_offset is not None:
         phi_offset = float(phi_offset) % 360.0
 
     if map_name in ANGULAR_AXES:
-        # float64 on the host: a float32 angle just below +180 must not round across the seam
-        angle = np.where(
-            np.asarray(mask) > 0, np.asarray(xmap, dtype=np.float64), 0.0
-        )  # no arithmetic on unbinned NaN
+        # a float32 angle just below +180 must not round across the seam (hence float64)
+        angle = np.where(binned, values, 0.0)  # no arithmetic on unbinned NaN
         if phi_offset is not None:
             # in degrees: a sin/cos round trip turned -90 into -90.00000000000001
             angle = angle + phi_offset
@@ -247,31 +245,25 @@ def _generate_partition_backend(
             # A tolerance, not np.round: rounding a large exact multiple of 360 changes it.
             part = np.mod((angle + 180.0) * symmetry_fold, 360.0)
             angle = np.where(360.0 - part < 1e-9, 0.0, part) / symmetry_fold
-        xmap_b = backend.array(angle)
+        values = angle
 
     logarithmic = style == "logarithmic"
     if logarithmic:  # in NumPy: XLA flushes subnormals to zero
-        # float64: log10 of a float32 map would merge neighbours
-        values = np.asarray(ensure_numpy(xmap_b), dtype=np.float64)
-        positive = (ensure_numpy(mask_b) > 0) & (values > 0)
-        if not positive.any():
+        binned = binned & (values > 0)
+        if not binned.any():
             raise ValueError(
                 "Invalid xmap values for logarithmic binning. All values are non-positive."
             )
-        x_lo, x_hi = values[positive].min(), values[positive].max()
-        mask_b = backend.array(positive)
-        xmap_b = backend.array(np.log10(np.where(positive, values, np.nan)))
+        x_lo, x_hi = values[binned].min(), values[binned].max()
+        values = np.log10(np.where(binned, values, np.nan))
 
-    roi = mask_b > 0
-
-    # Use where to extract valid values for min/max computation
-    valid_values = backend.where(roi, xmap_b, backend.array(float("nan")))
-    v_min = backend.nanmin(valid_values)
-    v_max = backend.nanmax(valid_values)
-
-    # Pre-compute v_span (needs concrete num_pts value)
+    valid_values = np.where(binned, values, np.nan)
+    v_min, v_max = np.nanmin(valid_values), np.nanmax(valid_values)
     n_fine = num_pts * subdivisions
-    v_span: Any = backend.linspace(v_min, v_max, n_fine + 1)
+    v_span = np.linspace(v_min, v_max, n_fine + 1)
+
+    mask_b: Any = backend.array(binned)
+    xmap_b: Any = backend.array(values)
 
     # Try JIT-compiled partition
     jit_fn = _get_partition_linear_jit()
@@ -299,18 +291,12 @@ def _generate_partition_backend(
 
     # Convert to NumPy for output (I/O boundary); astype copies, so it is writable
     partition_np = ensure_numpy(partition).astype(np.uint32)
-    partition_np = _repair_edge_labels(
-        partition_np,
-        ensure_numpy(xmap_b),
-        ensure_numpy(mask_b) > 0,
-        ensure_numpy(v_span),
-        n_fine,
-    )
+    partition_np = _repair_edge_labels(partition_np, values, binned, v_span, n_fine)
     # collapse `subdivisions` fine bins into one; 0 stays 0
     partition_np = np.where(
         partition_np > 0, (partition_np - 1) // subdivisions + 1, 0
     ).astype(np.uint32)
-    edges = ensure_numpy(v_span)[::subdivisions]
+    edges = v_span[::subdivisions]
     v_list_np = (edges[1:] + edges[:-1]) / 2.0
     if logarithmic:
         with np.errstate(over="ignore"):  # can round to inf at the float maximum

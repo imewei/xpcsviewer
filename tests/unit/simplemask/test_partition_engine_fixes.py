@@ -331,3 +331,38 @@ def test_logarithmic_q_phi_keeps_the_angle_axis_linear(kernel):
         dq_num=2, sq_num=4, dp_num=2, sp_num=4, style="logarithmic"
     )
     assert pack is not None  # negative phi stays labelled, so validation passes
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax"])
+def test_float32_linear_map_is_binned_in_float64(use_backend, backend):
+    use_backend(backend)
+    q = np.array([[0.1, 0.2, 0.3]], np.float32)  # float32 0.2 is below the float64 edge
+    pack = generate_partition("q", np.ones_like(q, bool), q, 2)
+    assert pack["partition"].tolist() == [[1, 1, 2]]
+    assert pack["v_list"].dtype == np.float64
+
+
+@pytest.mark.parametrize(
+    "dtype", ["uint8", "int16", "int32", "int64", "uint64", "float16", "float32"]
+)
+@pytest.mark.parametrize("style", ["linear", "logarithmic"])
+def test_map_dtype_changes_nothing_on_either_backend(use_backend, dtype, style):
+    pytest.importorskip("jax")
+    x = np.arange(0, 101, dtype=dtype)[None, :]
+    use_backend("numpy")
+    ref = generate_partition("x", x > 0, x.astype(np.float64), 7, style=style)
+    for backend in ("numpy", "jax"):
+        use_backend(backend)
+        pack = generate_partition("x", x > 0, x, 7, style=style)
+        assert pack["v_list"].dtype == np.float64
+        np.testing.assert_array_equal(pack["v_list"], ref["v_list"])
+        np.testing.assert_array_equal(pack["partition"], ref["partition"])
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax"])
+def test_non_boolean_mask_does_not_scale_the_labels(use_backend, backend):
+    use_backend(backend)
+    x = np.arange(1.0, 9.0)[None, :]
+    mask = np.full(x.shape, 2, np.uint8)
+    pack = generate_partition("x", mask, x, 2)
+    assert pack["partition"].tolist() == [[1, 1, 1, 1, 2, 2, 2, 2]]
