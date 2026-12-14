@@ -267,3 +267,13 @@ def test_a_saved_offset_replays_the_same_partition(
     first = compute(represent(value))
     saved = _saved_options(kernel9, tmp_path)["phi_offset"]
     assert compute(saved) == first
+
+
+class _DisagreeingInt(int):
+    def __int__(self):
+        return 3
+
+
+def test_legacy_record_holds_the_count_that_was_binned(kernel9, tmp_path):
+    kernel9.compute_partition("q-phi", _DisagreeingInt(2), 4, 1, 1)
+    assert _saved_options(kernel9, tmp_path)["dq_num"] == 2

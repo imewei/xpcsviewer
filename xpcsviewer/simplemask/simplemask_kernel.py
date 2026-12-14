@@ -13,6 +13,7 @@ import json
 import logging
 import ntpath
 import numbers
+import operator
 import os
 from collections.abc import Iterable, Mapping
 from decimal import Decimal
@@ -85,7 +86,7 @@ def _plain_option(value: Any) -> Any:
     if isinstance(value, (bool, np.bool_)):
         return bool(value)
     if isinstance(value, (int, np.integer)):
-        return int(value)
+        return operator.index(value)  # as binned; a subclass can redefine int()
     if isinstance(value, (float, np.floating)):
         return float(value)
     return value
