@@ -7,6 +7,7 @@ Adapted from pySimpleMask for integration with XPCS Viewer.
 """
 
 import copy
+import dataclasses
 import errno
 import json
 import logging
@@ -32,6 +33,7 @@ from xpcsviewer.simplemask.area_mask import (
     beamstop_disc,
 )
 from xpcsviewer.simplemask.calibration import compute_center_from_ring
+from xpcsviewer.simplemask.ellipse import ellipse_coordinates, fit_ellipse
 from xpcsviewer.simplemask.outlier_removal import (
     MAX_RINGS,
     OutlierReport,
@@ -1373,8 +1375,9 @@ class SimpleMaskKernel:
 
         Raises:
             TypeError: ``options`` together with a legacy argument.
-            PartitionValidationError: invalid options, or no pixel left to bin.
-            NotImplementedError: ellipse or per-group partition.
+            PartitionValidationError: invalid options, no pixel left to bin, or
+                no ellipse to fit (under 3 pixels, all on one line, image too large).
+            NotImplementedError: per-group partition.
         """
         legacy: dict[str, Any] = {
             "mode": mode,
@@ -1406,10 +1409,8 @@ class SimpleMaskKernel:
                 **{k: None if v is _UNSET else v for k, v in legacy.items()}
             )
         options.validate(self.qmap.keys())
-        if options.is_ellipse or options.per_group:
-            raise NotImplementedError(
-                "ellipse and per-group partitions are not implemented yet"
-            )
+        if options.per_group:
+            raise NotImplementedError("per-group partitions are not implemented yet")
 
         # validate() does not convert: compute and record these, never the raw fields
         used: dict[str, Any] = {
@@ -1434,9 +1435,20 @@ class SimpleMaskKernel:
         logger.info(f"Computing partition on axes {name0}, {name1}")
 
         # The effective mask; the editor's applied mask stays as it is
-        values = [ensure_numpy(self.qmap[name]) for name in options.axes]
+        names = ("x", "y") if options.is_ellipse else options.axes
+        values = [ensure_numpy(self.qmap[name]) for name in names]
         applied = ensure_numpy(self.mask) > 0
         base = applied & np.isfinite(values[0]) & np.isfinite(values[1])
+        if options.is_ellipse:
+            # eq and ephi are derived from x and y by the fit, not Q-map keys
+            fit = fit_ellipse(base)
+            values = list(ellipse_coordinates(fit, *values))
+            record["ellipse"] = dataclasses.asdict(fit)
+            units = ["1", "deg"]
+        else:
+            units = [
+                self.qmap_unit[name] if self.qmap_unit else "" for name in options.axes
+            ]
         effective = base
         if options.style == "logarithmic":
             effective = base & (values[0] > 0)
@@ -1499,10 +1511,7 @@ class SimpleMaskKernel:
             "energy": self.metadata.get("energy", 10.0),
             "detector_distance": self.metadata.get("det_dist", 5000.0),
             "map_names": [name0, name1],
-            "map_units": [
-                self.qmap_unit[name0] if self.qmap_unit else "",
-                self.qmap_unit[name1] if self.qmap_unit else "",
-            ],
+            "map_units": units,
             "source_file": self.metadata.get("source_file", ""),
         }
         partition.update(dynamic_map)
