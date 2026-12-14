@@ -1,0 +1,137 @@
+# tests/unit/simplemask/test_partition_options.py
+from fractions import Fraction
+
+import numpy as np
+import pytest
+
+from xpcsviewer.simplemask.partition_options import PartitionOptions, least_multiple
+from xpcsviewer.simplemask.utils import PartitionValidationError
+
+KEYS = {"q", "phi", "x", "y", "qx", "qy", "TTH"}
+
+
+def test_defaults_are_valid():
+    PartitionOptions().validate(KEYS)
+
+
+@pytest.mark.parametrize(
+    "kw,msg",
+    [
+        (
+            {"sq_num": 15},
+            "sq_num=15 must be a multiple of dq_num=10; next valid value is 20",
+        ),
+        (
+            {"sp_num": 40},
+            "sp_num=40 must be a multiple of dp_num=36; next valid value is 72",
+        ),
+        ({"axes": ("q", "q")}, "axes must differ"),
+        ({"axes": ("q", "qz")}, "unknown axis 'qz'"),
+        ({"style": "logarithmic", "axes": ("phi", "q")}, "logarithmic.*angular"),
+        ({"symmetry_fold": 0}, "symmetry_fold"),
+        (
+            {"symmetry_fold": 2**32},
+            r"symmetry_fold=4294967296 must be less than 2\*\*32",
+        ),
+        ({"phi_offset": float("nan")}, "phi_offset"),
+        ({"axes": ("x", "y"), "symmetry_fold": 2}, "no angular axis"),
+        ({"dq_num": 0}, "dq_num"),
+        ({"axes": ("eq", "phi")}, "only as the ellipse pair"),
+        ({"axes": ("q", "ephi")}, "only as the ellipse pair"),
+        ({"axes": ("ephi", "eq")}, "only as the ellipse pair"),
+        ({"dq_num": 10.5}, "dq_num=10.5 must be an integer"),
+        ({"style": "log"}, "style='log' must be"),
+        ({"axes": ("q",)}, "two axis names"),
+        ({"axes": ("q", "")}, "two axis names"),
+        ({"symmetry_fold": 2.5}, "symmetry_fold=2.5 must be an integer"),
+        ({"phi_offset": "north"}, "phi_offset='north' must be a number"),
+        ({"phi_offset": 10**400}, "must be a number"),
+        ({"per_group": 1}, "per_group"),
+        (
+            {"dq_num": 65536, "sq_num": 65536, "dp_num": 65536, "sp_num": 65536},
+            "32-bit labels",
+        ),
+    ],
+)
+def test_invalid_options(kw, msg):
+    with pytest.raises(PartitionValidationError, match=msg):
+        PartitionOptions(**kw).validate(KEYS)
+
+
+def test_ellipse_axes_are_always_known():
+    PartitionOptions(axes=("eq", "ephi")).validate({"x", "y"})
+
+
+def test_ellipse_pair_still_gets_the_generic_checks():
+    with pytest.raises(PartitionValidationError, match="next valid value is 20"):
+        PartitionOptions(axes=("eq", "ephi"), sq_num=15).validate({"x", "y"})
+    PartitionOptions(axes=("eq", "ephi"), phi_offset=30.0, symmetry_fold=2).validate(
+        {"x", "y"}
+    )  # ephi is angular
+
+
+def test_ellipse_needs_x_and_y():
+    with pytest.raises(PartitionValidationError, match="requires 'x' and 'y'"):
+        PartitionOptions(axes=("eq", "ephi")).validate({"q", "phi"})
+
+
+def test_derived_name_check_precedes_key_check():
+    # 'eq' is not in KEYS; the message must be the ellipse-pair one, not "unknown axis 'eq'"
+    with pytest.raises(PartitionValidationError, match="only as the ellipse pair"):
+        PartitionOptions(axes=("eq", "phi")).validate(KEYS)
+
+
+def test_offset_and_fold_defaults_are_not_a_setting():
+    PartitionOptions(axes=("x", "y")).validate(KEYS)  # phi_offset=0.0, symmetry_fold=1
+    with pytest.raises(PartitionValidationError, match="no angular axis"):
+        PartitionOptions(axes=("x", "y"), phi_offset=30.0).validate(KEYS)
+
+
+def test_angular_axis_zero_is_allowed_with_offset():
+    PartitionOptions(axes=("phi", "q"), phi_offset=30.0, symmetry_fold=2).validate(KEYS)
+
+
+@pytest.mark.parametrize(
+    "mode,axes",
+    [
+        ("q-phi", ("q", "phi")),
+        ("x-y", ("x", "y")),
+        ("eq-ephi", ("eq", "ephi")),
+        ("ellipse", ("eq", "ephi")),
+        ("TTH-q", ("TTH", "q")),
+    ],
+)
+def test_from_legacy_modes(mode, axes):
+    assert (
+        PartitionOptions.from_legacy(
+            mode, None, None, None, None, None, None, None
+        ).axes
+        == axes
+    )
+
+
+@pytest.mark.parametrize("mode", ["general", "q", "q-phi-x", "q-", 7])
+def test_from_legacy_rejects_bad_mode(mode):
+    with pytest.raises(PartitionValidationError, match="mode"):
+        PartitionOptions.from_legacy(mode, None, None, None, None, None, None, None)
+
+
+def test_from_legacy_none_means_default():
+    assert (
+        PartitionOptions.from_legacy(None, None, None, None, None, None, None, None)
+        == PartitionOptions()
+    )
+
+
+def test_least_multiple():
+    assert least_multiple(10, 15) == 20 and least_multiple(36, 360) == 360
+
+
+def test_largest_fold_is_accepted():
+    PartitionOptions(symmetry_fold=2**32 - 1).validate(KEYS)
+
+
+def test_integer_like_values_are_accepted():
+    PartitionOptions(
+        dq_num=np.int64(10), phi_offset=Fraction(1, 2), symmetry_fold=True
+    ).validate(KEYS)
