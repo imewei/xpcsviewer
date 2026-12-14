@@ -897,3 +897,207 @@ def test_a_literal_dotdot_group_does_not_hide_a_hop(tmp_path):
     assert run([str(scan), "-o", str(mid), "--overwrite", *BINS]) == 1
     assert mid.read_bytes() == before
     assert run([str(scan), "-o", str(tmp_path / "new.h5"), *BINS]) == 0
+
+
+def _bins(dq, sq, dp, sp):
+    return [
+        "--bcx",
+        "4",
+        "--bcy",
+        "4",
+        "--dq-num",
+        str(dq),
+        "--sq-num",
+        str(sq),
+        "--dp-num",
+        str(dp),
+        "--sp-num",
+        str(sp),
+    ]
+
+
+@pytest.fixture
+def raw9(tmp_path):
+    return _write_raw_scan(tmp_path / "scan9.h5", np.ones((9, 9)))
+
+
+def test_log_style_flag(tmp_path, raw9):
+    out = tmp_path / "q.h5"
+    assert (
+        run(
+            [
+                raw9,
+                "-o",
+                str(out),
+                "--mode",
+                "q-phi",
+                "--style",
+                "logarithmic",
+                *_bins(2, 4, 1, 1),
+            ]
+        )
+        == 0
+    )
+    rec = read_partition_file(out)
+    opts = json.loads(rec.attrs["partition_options"])
+    assert (
+        opts["style"] == "logarithmic" and opts["excluded_pixels"]["nonpositive"] == 1
+    )  # q == 0 at the beam centre
+    assert (
+        rec.dynamic_num_pts == (2, 1)
+        and rec.static_num_pts == (4, 1)
+        and not rec.mask[4, 4]
+    )
+
+
+def test_x_y_mode_flag(tmp_path, raw9):
+    out = tmp_path / "q.h5"
+    assert run([raw9, "-o", str(out), "--mode", "x-y", *_bins(3, 9, 3, 9)]) == 0
+    rec = read_partition_file(out)
+    assert rec.map_names == ("x", "y") and rec.map_units == ("pixel", "pixel")
+    assert rec.dynamic_num_pts == (3, 3) and rec.static_num_pts == (9, 9)
+
+
+def test_general_axes_flag(tmp_path, raw9):
+    out = tmp_path / "q.h5"
+    assert (
+        run(
+            [
+                raw9,
+                "-o",
+                str(out),
+                "--mode",
+                "general",
+                "--axes",
+                "TTH,q",
+                *_bins(2, 4, 1, 1),
+            ]
+        )
+        == 0
+    )
+    rec = read_partition_file(out)
+    assert (
+        rec.map_names == ("TTH", "q")
+        and rec.dynamic_num_pts == (2, 1)
+        and rec.static_num_pts == (4, 1)
+    )
+
+
+def test_ellipse_mode_flag(tmp_path, raw9):
+    out = tmp_path / "q.h5"
+    assert run([raw9, "-o", str(out), "--mode", "ellipse", *_bins(2, 4, 2, 4)]) == 0
+    rec = read_partition_file(out)
+    assert rec.map_names == ("eq", "ephi") and rec.map_units == ("1", "deg")
+    assert rec.dynamic_num_pts == (2, 2) and rec.static_num_pts == (4, 4)
+    assert set(json.loads(rec.attrs["partition_options"])["ellipse"]) == {
+        "x0",
+        "y0",
+        "angle_deg",
+        "major",
+        "minor",
+        "pixels",
+    }
+
+
+def test_offset_and_fold_flags_reach_the_options(tmp_path, raw9):
+    out = tmp_path / "q.h5"
+    assert (
+        run(
+            [
+                raw9,
+                "-o",
+                str(out),
+                "--phi-offset",
+                "45",
+                "--symmetry-fold",
+                "4",
+                *_bins(2, 4, 4, 8),
+            ]
+        )
+        == 0
+    )
+    opts = json.loads(read_partition_file(out).attrs["partition_options"])
+    assert opts["phi_offset"] == 45.0 and opts["symmetry_fold"] == 4
+
+
+def test_axes_syntax_is_checked_before_the_raw_file(tmp_path, capsys):
+    assert (
+        run(
+            [
+                str(tmp_path / "missing.h5"),
+                "-o",
+                str(tmp_path / "q.h5"),
+                "--mode",
+                "general",
+            ]
+        )
+        == 2
+    )
+    assert "--axes" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--mode", "general"],
+        ["--mode", "q-phi", "--axes", "q,x"],
+        ["--mode", "general", "--axes", "q"],
+        ["--mode", "general", "--axes", "q,"],
+    ],
+)
+def test_axes_usage_errors_exit_2(tmp_path, raw9, capsys, argv):
+    out = tmp_path / "q.h5"
+    assert run([raw9, "-o", str(out), *argv, *_bins(2, 4, 1, 1)]) == 2
+    assert "--axes" in capsys.readouterr().err and not out.exists()
+
+
+def test_non_multiple_is_not_rounded(tmp_path, raw9, capsys):
+    out = tmp_path / "q.h5"
+    assert run([raw9, "-o", str(out), *_bins(10, 15, 1, 1)]) == 1
+    assert "next valid value is 20" in capsys.readouterr().err and not out.exists()
+
+
+def test_offset_without_angular_axis_is_refused(tmp_path, raw9, capsys):
+    out = tmp_path / "q.h5"
+    assert (
+        run(
+            [
+                raw9,
+                "-o",
+                str(out),
+                "--mode",
+                "x-y",
+                "--phi-offset",
+                "30",
+                *_bins(3, 9, 3, 9),
+            ]
+        )
+        == 1
+    )
+    assert "no angular axis" in capsys.readouterr().err and not out.exists()
+
+
+def test_general_mode_may_not_name_the_ellipse_axes(tmp_path, raw9, capsys):
+    out = tmp_path / "q.h5"
+    assert (
+        run(
+            [
+                raw9,
+                "-o",
+                str(out),
+                "--mode",
+                "general",
+                "--axes",
+                "eq,ephi",
+                *_bins(2, 4, 1, 1),
+            ]
+        )
+        == 2
+    )
+    assert "--mode ellipse" in capsys.readouterr().err and not out.exists()
+
+
+def test_unrecognised_argument_is_a_usage_error(tmp_path, raw9):
+    with pytest.raises(SystemExit) as exc:  # argparse rejects it: per-group is GUI-only
+        run([raw9, "-o", str(tmp_path / "q.h5"), "--per-group", *_bins(2, 4, 1, 1)])
+    assert exc.value.code == 2

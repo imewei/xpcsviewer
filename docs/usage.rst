@@ -267,6 +267,9 @@ Build-qmap Options
                                 [--mask FILE] [--mask-key KEY]
                                 [--bcx PX] [--bcy PX] [--det-dist-mm MM]
                                 [--pix-dim-mm MM] [--energy-kev KEV]
+                                [--mode {q-phi,x-y,ellipse,general}]
+                                [--axes A,B] [--style {linear,logarithmic}]
+                                [--phi-offset DEG] [--symmetry-fold N]
                                 [--dq-num N] [--sq-num N] [--dp-num N]
                                 [--sp-num N] [--overwrite]
                                 raw
@@ -276,7 +279,19 @@ Build-qmap Options
                      non-finite values or would exclude every pixel
    --mask-key KEY    HDF5 mask dataset key (default: mask; ignored for TIFF)
    --bcx, --bcy      beam center, pixels; each geometry flag is independent
-   --dq-num ...      bins (defaults 10, 100, 36, 360)
+   --mode MODE       partition axes (default: q-phi). ellipse fits an ellipse to
+                     the valid pixels and bins its radius (eq) and angle (ephi)
+   --axes A,B        two different Q-map keys (phi, TTH, q, qx, qy, x, y);
+                     required with, and only valid with, --mode general
+   --style STYLE     linear (default) or logarithmic binning of the first axis;
+                     logarithmic leaves pixels with a value <= 0 out of the saved
+                     partition mask and is refused on an angular axis (phi, ephi)
+   --phi-offset DEG  offset of the angular axis, degrees (default: 0)
+   --symmetry-fold N symmetry fold of the angular axis (default: 1)
+   --dq-num ...      bins (defaults 10, 100, 36, 360): --dq-num/--sq-num are the
+                     dynamic/static counts of the first axis, --dp-num/--sp-num
+                     those of the second; a static count must be a multiple of
+                     its dynamic count and is not rounded
    --overwrite       replace an existing output file
 
 Any geometry value the raw file does not provide must be given by its flag;
@@ -287,9 +302,18 @@ overwritten. When the raw data, a metadata field or the mask is an HDF5
 virtual dataset, or reaches data through links or external storage that cannot
 be resolved, its source files cannot all be determined, so ``--overwrite``
 is refused (write to a new file instead); without ``--overwrite`` an existing
-output is never replaced. Exit status: 0 on success, 1 on a load, validation
-or write failure (exactly one line on stderr, naming the file; line breaks in
-a path are escaped), 2 on bad arguments, 130 if interrupted.
+output is never replaced. A nonzero ``--phi-offset`` or a ``--symmetry-fold``
+other than 1 is refused when neither axis is angular. Per-group partitions are
+available in the Mask Editor only.
+
+Exit status: 0 on success, 1 on a load, validation or write failure (exactly
+one line on stderr, naming the file; line breaks in a path are escaped), 2 on
+bad arguments, 130 if interrupted. A static bin count that is not a multiple of
+its dynamic count is a validation failure (status 1); the message gives the
+next valid value. Status 2 includes ``--axes`` missing with ``--mode general``,
+given with another mode or not naming exactly two axes, and ``eq`` or ``ephi``
+in ``--axes`` (use ``--mode ellipse``); these are reported before the raw file
+is read.
 
 Python API
 ==========

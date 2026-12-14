@@ -14,6 +14,8 @@ All notable changes to this project will be documented in this file.
 
 - Two-time batch CLI: `--q-unit` states the unit of the q selector
 - Every export refuses to write through a path that is one of its inputs, or a file already written in the same run
+- Mask Editor: partition options: mode (`q-phi`, `x-y`, `ellipse` fitted to the valid pixels, or `general` with any two Q-map keys), linear or logarithmic binning of the first axis, phi offset and symmetry fold for an angular axis, and per-group partitions when pixel groups are defined; static bin counts are rounded up to a multiple of the dynamic counts and the status message says so; pixels a partition cannot bin (non-finite values, outside every group, values <= 0 in logarithmic style) are left out of the saved partition mask and counted in the status message
+- `build-qmap`: `--mode`, `--axes`, `--style`, `--phi-offset` and `--symmetry-fold`; per-group partitions are not available on the command line
 
 ### Changed
 
@@ -28,6 +30,12 @@ All notable changes to this project will be documented in this file.
 - Worker processes: simplemask frame averaging (when a caller does not request a single process), `do_average` and the two-time C2 helpers now start their workers from the fork server on Linux and spawn them elsewhere, and initialised workers exit when the process that owns the pool dies; by default simplemask and `do_average` size their pool from physical cores and available memory (an explicit process count is still honoured); the viewer's own loading path is unchanged; a script that starts one of these pools needs an `if __name__ == "__main__":` guard on Linux too
 - Mask Editor: a custom frame range outside a single 2-D HDF5 image (start other than 0, or more than one frame) is now an error instead of being ignored
 - Q-map: `q` is now the momentum-transfer magnitude `2*k0*sin(alpha/2)` instead of `k0*sin(alpha)`; `qx`/`qy` keep the `k0*sin(alpha)` projection. Saved zero-swing transmission Q-maps and q-based partitions shift slightly, by about `alpha^2/8` relative (more at wide angle). The interactive viewer's hover q readout (`fileIO/qmap_utils.py`, used via `xpcs_file`) still uses `k0*sin(alpha)` like upstream pyXpcsViewer, so at wide angle (about 1.5% at 20 deg) it no longer equals the SimpleMask partition q; aligning the viewer is a separate decision
+- Partitions (`compute_partition` and `build-qmap`): a static bin count that is not a multiple of its dynamic count is now refused (`PartitionValidationError`; `build-qmap` exits 1 and names the next valid value, without rounding), also where the two binnings happened to nest before; for example `--dq-num 3` with the default `--sq-num 100`
+- Partitions: now refused with `PartitionValidationError`: a bin count below 1; a nonzero phi offset or a symmetry fold other than 1 with no angular axis (previously ignored); a symmetry fold that is not an integer or is 2**32 or more; 2**32 or more static bins (times the group count); and an ellipse fit on an image too large for exact moments
+- `build-qmap`: exits 2 when `--axes` does not match `--mode`, including `--mode general` naming `eq` or `ephi` (use `--mode ellipse`)
+- Partitions: with an offset applied, an angle of exactly +180 is binned as -180; with a fold, pixels exactly on a sector boundary all fold to 0 and share a bin (the lowest, when the region also has pixels inside the sector; a region of all-equal values still takes the last bin)
+- Partitions of float32 maps and of folded angles can differ from earlier releases
+- Direct callers of `generate_partition` get different results for logarithmic bins (binned in `log10`, so values within rounding distance of an edge and very small or large values can move) and for offsets outside `[0, 360)` that are equivalent modulo 360 (they now give the same result)
 
 ### Fixed
 

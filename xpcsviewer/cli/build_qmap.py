@@ -46,29 +46,70 @@ def add_build_qmap_parser(
     p.add_argument("--det-dist-mm", type=float, help="detector distance, mm")
     p.add_argument("--pix-dim-mm", type=float, help="pixel size, mm")
     p.add_argument("--energy-kev", type=float, help="X-ray energy, keV")
-    p.add_argument("--dq-num", type=int, default=10, help="dynamic q bins")
-    p.add_argument("--sq-num", type=int, default=100, help="static q bins")
-    p.add_argument("--dp-num", type=int, default=36, help="dynamic phi bins")
-    p.add_argument("--sp-num", type=int, default=360, help="static phi bins")
+    p.add_argument(
+        "--mode",
+        choices=("q-phi", "x-y", "ellipse", "general"),  # partition_options.MODES
+        default="q-phi",
+        help="partition axes (default: q-phi)",
+    )
+    p.add_argument("--axes", metavar="A,B", help="two Q-map keys, --mode general only")
+    p.add_argument(
+        "--style",
+        choices=("linear", "logarithmic"),
+        default="linear",
+        help="binning of the first axis",
+    )
+    p.add_argument(
+        "--phi-offset",
+        type=float,
+        default=0.0,
+        metavar="DEG",
+        help="offset of the angular axis, degrees",
+    )
+    p.add_argument(
+        "--symmetry-fold",
+        type=int,
+        default=1,
+        metavar="N",
+        help="symmetry fold of the angular axis",
+    )
+    p.add_argument("--dq-num", type=int, default=10, help="dynamic bins, first axis")
+    p.add_argument("--sq-num", type=int, default=100, help="static bins, first axis")
+    p.add_argument("--dp-num", type=int, default=36, help="dynamic bins, second axis")
+    p.add_argument("--sp-num", type=int, default=360, help="static bins, second axis")
     p.add_argument(
         "--overwrite", action="store_true", help="replace an existing output file"
     )
     return p
 
 
-def _fail(message: str) -> int:
+def _fail(message: str, status: int = 1) -> int:
     # One line: a name or an HDF5 error may hold line breaks.
     text = message.replace("\r", "\\r").replace("\n", "\\n")
     print(f"build-qmap: {text}", file=sys.stderr)
-    return 1
+    return status
 
 
 def run_build_qmap(args: argparse.Namespace) -> int:
-    """Run ``build-qmap``: 0 on success, 1 on any load, validation or write failure."""
+    """Run ``build-qmap``.
+
+    Returns 0 on success, 1 on any load, validation or write failure, and 2 on
+    a bad ``--mode``/``--axes`` combination.
+    """
+    names: list[str] = []
+    if args.mode == "general":
+        names = [name.strip() for name in (args.axes or "").split(",")]
+        if len(names) != 2 or not all(names):
+            return _fail("--mode general needs --axes A,B (two axis names)", 2)
+        if {"eq", "ephi"} & set(names):
+            return _fail("--axes may not name eq or ephi; use --mode ellipse", 2)
+    elif args.axes is not None:
+        return _fail("--axes is only valid with --mode general", 2)
     clean: tuple[type[BaseException], ...] = (OSError,)  # messages that stand alone
     try:
         # Imported here so that ``--help`` and the other commands need no Qt.
         from xpcsviewer.simplemask.partition_file import PartitionUnavailableError
+        from xpcsviewer.simplemask.partition_options import MODES, PartitionOptions
         from xpcsviewer.simplemask.raw_file_worker import load_raw_average
         from xpcsviewer.simplemask.reader.exceptions import RawDataReadError
         from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
@@ -145,12 +186,18 @@ def run_build_qmap(args: argparse.Namespace) -> int:
                 "using --overwrite"
             )
         try:
+            first, second = MODES[args.mode] or names
             kernel.compute_partition(
-                mode="q-phi",
-                dq_num=args.dq_num,
-                sq_num=args.sq_num,
-                dp_num=args.dp_num,
-                sp_num=args.sp_num,
+                options=PartitionOptions(
+                    axes=(first, second),
+                    dq_num=args.dq_num,
+                    sq_num=args.sq_num,
+                    dp_num=args.dp_num,
+                    sp_num=args.sp_num,
+                    style=args.style,
+                    phi_offset=args.phi_offset,
+                    symmetry_fold=args.symmetry_fold,
+                )
             )
         except ValueError as exc:  # PartitionValidationError, or a bad bin count
             return _fail(f"{args.raw}: {exc}")
