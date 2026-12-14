@@ -291,7 +291,8 @@ def test_non_nesting_bins_fail(tmp_path, raw, capsys):
     ]
     assert (
         run(argv) == 1
-        and "static bin 2 spans dynamic bins 1 and 2" in capsys.readouterr().err
+        and "sq_num=5 must be a multiple of dq_num=3; next valid value is 6"
+        in capsys.readouterr().err
     )
 
 
@@ -793,7 +794,7 @@ def test_diagnostics_name_the_raw_file(tmp_path, raw, capsys):
         == 1
     )
     line = _stderr_line(capsys.readouterr().err)
-    assert str(raw) in line and "static bin" in line
+    assert str(raw) in line and "next valid value is 6" in line
 
 
 def test_assumed_geometry_diagnostic_names_the_raw_file(tmp_path, capsys):
@@ -832,7 +833,7 @@ def test_a_negative_bin_count_names_the_raw_file(tmp_path, raw, capsys):
     assert run(argv) == 1
     err = capsys.readouterr().err
     assert err.startswith(f"build-qmap: {raw}: ")
-    assert "must be non-negative" in err and "ValueError" not in err
+    assert "must be at least 1" in err and "ValueError" not in err
     assert not (tmp_path / "q.h5").exists()
 
 

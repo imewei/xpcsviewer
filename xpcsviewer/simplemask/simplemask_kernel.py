@@ -6,6 +6,7 @@ Q-map computation, partition generation, and ROI management.
 Adapted from pySimpleMask for integration with XPCS Viewer.
 """
 
+import copy
 import errno
 import json
 import logging
@@ -43,6 +44,7 @@ from xpcsviewer.simplemask.partition_file import (
     is_windows_rooted,
     write_partition_file,
 )
+from xpcsviewer.simplemask.partition_options import PartitionOptions, as_integer
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI, LineROI
 from xpcsviewer.simplemask.qmap import compute_qmap, validate_geometry_values
 from xpcsviewer.simplemask.rasterize import label_inclusive_groups
@@ -53,6 +55,7 @@ from xpcsviewer.simplemask.roi_geometry import (
     roi_to_polygon,
 )
 from xpcsviewer.simplemask.utils import (
+    ANGULAR_AXES,
     PartitionValidationError,
     combine_partitions,
     generate_partition,
@@ -68,6 +71,7 @@ logger = logging.getLogger(__name__)
 
 GEOMETRY_KEYS: tuple[str, ...] = ("bcx", "bcy", "det_dist", "pix_dim", "energy")
 GeometrySource = Literal["file", "assumed", "user", "fit"]
+_UNSET: Any = object()  # a legacy argument that was not passed
 
 
 def _plain_option(value: Any) -> Any:
@@ -247,6 +251,11 @@ class SimpleMaskKernel:
         self._partition_revision = (
             self.mask_kernel.revision if self.mask_kernel is not None else None
         )
+
+    @property
+    def partition_options(self) -> dict | None:
+        """A copy of the options of the current partition, or ``None``."""
+        return copy.deepcopy(self._partition_options)
 
     @property
     def geometry_pending(self) -> bool:
@@ -1331,30 +1340,57 @@ class SimpleMaskKernel:
 
     def compute_partition(
         self,
-        mode: str = "q-phi",
-        dq_num: int = 10,
-        sq_num: int = 100,
-        dp_num: int = 36,
-        sp_num: int = 360,
-        style: str = "linear",
-        phi_offset: float = 0.0,
-        symmetry_fold: int = 1,
+        mode: str | None = _UNSET,
+        dq_num: int | None = _UNSET,
+        sq_num: int | None = _UNSET,
+        dp_num: int | None = _UNSET,
+        sp_num: int | None = _UNSET,
+        style: str | None = _UNSET,
+        phi_offset: float | None = _UNSET,
+        symmetry_fold: int | None = _UNSET,
+        *,
+        options: PartitionOptions | None = None,
     ) -> dict | None:
         """Compute Q-space partition for XPCS analysis.
 
+        Pass either ``options`` or the legacy arguments; for a legacy argument,
+        omitted and ``None`` both mean the ``PartitionOptions`` default.
+
         Args:
-            mode: Partition mode (e.g., "q-phi", "x-y")
-            dq_num: Number of dynamic Q bins
-            sq_num: Number of static Q bins
-            dp_num: Number of dynamic phi bins
-            sp_num: Number of static phi bins
-            style: Binning style - "linear" or "logarithmic"
-            phi_offset: Phi angle offset
-            symmetry_fold: Symmetry fold for phi
+            mode: "q-phi", "x-y", "ellipse" or "A-B" for any two Q-map keys
+            dq_num: Number of dynamic bins on axis 0
+            sq_num: Number of static bins on axis 0, a multiple of ``dq_num``
+            dp_num: Number of dynamic bins on axis 1
+            sp_num: Number of static bins on axis 1, a multiple of ``dp_num``
+            style: Axis 0 binning, "linear" or "logarithmic"
+            phi_offset: Offset in degrees of an angular axis
+            symmetry_fold: Symmetry fold of an angular axis
+            options: All of the above as one object
 
         Returns:
-            Partition dictionary or None if data or applied geometry is missing
+            Partition dictionary or None if data or applied geometry is missing.
+            Its "mask" is the applied mask without the pixels left unbinned.
+
+        Raises:
+            TypeError: ``options`` together with a legacy argument.
+            PartitionValidationError: invalid options, or no pixel left to bin.
+            NotImplementedError: ellipse or per-group partition.
         """
+        legacy: dict[str, Any] = {
+            "mode": mode,
+            "dq_num": dq_num,
+            "sq_num": sq_num,
+            "dp_num": dp_num,
+            "sp_num": sp_num,
+            "style": style,
+            "phi_offset": phi_offset,
+            "symmetry_fold": symmetry_fold,
+        }
+        if options is not None and any(
+            v is not _UNSET and v is not None for v in legacy.values()
+        ):
+            raise TypeError("pass either options or the legacy arguments, not both")
+
         self.invalidate_partition()
         if (
             self._geometry_pending
@@ -1364,45 +1400,80 @@ class SimpleMaskKernel:
         ):
             return None
 
-        map_names = mode.split("-")
-        logger.info(f"Computing partition with mode {mode}: map_names {map_names}")
+        if options is None:
+            options = PartitionOptions.from_legacy(
+                **{k: None if v is _UNSET else v for k, v in legacy.items()}
+            )
+            options.validate(self.qmap.keys())
+            defaults = PartitionOptions().to_json_dict()
+            record = {
+                k: _plain_option(defaults[k] if v is _UNSET else v)
+                for k, v in legacy.items()
+            }
+        else:
+            options.validate(self.qmap.keys())
+            record = options.to_json_dict()
+        if options.is_ellipse or options.per_group:
+            raise NotImplementedError(
+                "ellipse and per-group partitions are not implemented yet"
+            )
 
-        name0, name1 = map_names
+        # validate() does not convert: use these, never the raw fields
+        dq, sq, dp, sp = (
+            as_integer(n, getattr(options, n))
+            for n in ("dq_num", "sq_num", "dp_num", "sp_num")
+        )
+        fold = as_integer("symmetry_fold", options.symmetry_fold)
+        offset = float(options.phi_offset)
+        name0, name1 = options.axes
+        logger.info(f"Computing partition on axes {name0}, {name1}")
 
-        # Generate dynamic partition
-        pack_dq = generate_partition(
-            name0, self.mask, self.qmap[name0], dq_num, style=style
-        )
-        pack_dp = generate_partition(
-            name1,
-            self.mask,
-            self.qmap[name1],
-            dp_num,
-            style="linear",
-            phi_offset=phi_offset,
-            symmetry_fold=symmetry_fold,
-        )
-        dynamic_map = combine_partitions(pack_dq, pack_dp, prefix="dynamic")
+        # The effective mask; the editor's applied mask stays as it is
+        values = [ensure_numpy(self.qmap[name]) for name in options.axes]
+        applied = ensure_numpy(self.mask) > 0
+        base = applied & np.isfinite(values[0]) & np.isfinite(values[1])
+        effective = base
+        if options.style == "logarithmic":
+            effective = base & (values[0] > 0)
+        excluded = {
+            "nonfinite": int(np.count_nonzero(applied & ~base)),
+            "outside_groups": 0,
+            "nonpositive": int(np.count_nonzero(base & ~effective)),
+        }
+        if not effective.any():
+            raise PartitionValidationError(
+                f"no pixel left to partition (excluded: {excluded})"
+            )
 
-        # Generate static partition
-        pack_sq = generate_partition(
-            name0, self.mask, self.qmap[name0], sq_num, style=style
+        def axis_pack(axis: int, num_pts: int, subdivisions: int) -> dict:
+            name = options.axes[axis]
+            angular: dict[str, Any] = (
+                {"phi_offset": offset, "symmetry_fold": fold}
+                if name in ANGULAR_AXES
+                else {}
+            )
+            return generate_partition(
+                name,
+                effective,
+                values[axis],
+                num_pts,
+                style=options.style if axis == 0 else "linear",
+                subdivisions=subdivisions,
+                **angular,
+            )
+
+        # Same fine grid for both, so static bins nest in dynamic bins
+        dynamic_map = combine_partitions(
+            axis_pack(0, dq, sq // dq), axis_pack(1, dp, sp // dp), prefix="dynamic"
         )
-        pack_sp = generate_partition(
-            name1,
-            self.mask,
-            self.qmap[name1],
-            sp_num,
-            style="linear",
-            phi_offset=phi_offset,
-            symmetry_fold=symmetry_fold,
+        static_map = combine_partitions(
+            axis_pack(0, sq, 1), axis_pack(1, sp, 1), prefix="static"
         )
-        static_map = combine_partitions(pack_sq, pack_sp, prefix="static")
 
         # Check consistency
         d_map = ensure_numpy(dynamic_map["dynamic_roi_map"])
         s_map = ensure_numpy(static_map["static_roi_map"])
-        validate_partition_maps(self.mask, d_map, s_map)
+        validate_partition_maps(effective, d_map, s_map)
 
         center = self.display_center()
 
@@ -1418,11 +1489,11 @@ class SimpleMaskKernel:
             "beam_center_x": center[0],
             "beam_center_y": center[1],
             "pixel_size": self.metadata.get("pix_dim", 0.075),
-            "mask": self.mask.copy(),
+            "mask": effective,
             "blemish": self.mask_kernel.blemish if self.mask_kernel else self.mask,
             "energy": self.metadata.get("energy", 10.0),
             "detector_distance": self.metadata.get("det_dist", 5000.0),
-            "map_names": list(map_names),
+            "map_names": [name0, name1],
             "map_units": [
                 self.qmap_unit[name0] if self.qmap_unit else "",
                 self.qmap_unit[name1] if self.qmap_unit else "",
@@ -1433,17 +1504,8 @@ class SimpleMaskKernel:
         partition.update(static_map)
 
         # Built before the install: nothing may raise once a partition is in place.
-        options = {
-            "mode": mode,
-            "dq_num": dq_num,
-            "sq_num": sq_num,
-            "dp_num": dp_num,
-            "sp_num": sp_num,
-            "style": style,
-            "phi_offset": phi_offset,
-            "symmetry_fold": symmetry_fold,
-        }
-        self._partition_options = {k: _plain_option(v) for k, v in options.items()}
+        record["excluded_pixels"] = excluded
+        self._partition_options = record
         self._install_partition(partition)
         return partition
 

@@ -61,6 +61,7 @@ from xpcsviewer.simplemask.mask_io import (
 )
 from xpcsviewer.simplemask.mask_panel import MaskPanelMixin, PreviewTab
 from xpcsviewer.simplemask.partition_file import PartitionUnavailableError
+from xpcsviewer.simplemask.partition_options import least_multiple
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI
 from xpcsviewer.simplemask.raw_file_worker import (
     RawFileLoadResult,
@@ -1587,6 +1588,25 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         if not self.resolve_pending_edits("compute the partition"):
             return
 
+        # The kernel rejects non-multiples, so round here and say so
+        notes = []
+        for spin, dynamic, label in (
+            (self.spin_sq_num, self.spin_dq_num.value(), "Q"),
+            (self.spin_sp_num, self.spin_dp_num.value(), "phi"),
+        ):
+            old = spin.value()
+            new = least_multiple(dynamic, old)
+            if new != old:
+                spin.blockSignals(True)
+                # the multiple may exceed the maximum (600, 1000 -> 1200)
+                spin.setMaximum(max(spin.maximum(), new))
+                spin.setValue(new)
+                spin.blockSignals(False)
+                notes.append(
+                    f"Static {label} bins raised from {old} to {new} "
+                    "(must be a multiple of dynamic bins)"
+                )
+
         # Get binning parameters from spinboxes
         dq_num = self.spin_dq_num.value()
         sq_num = self.spin_sq_num.value()
@@ -1619,13 +1639,15 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 else 0
             )
             self.status_bar.showMessage(
-                f"Partition computed: {dq_count} dynamic Q-bins"
+                ". ".join([f"Partition computed: {dq_count} dynamic Q-bins", *notes])
             )
             logger.info(
                 f"Computed partition: {dq_count} dynamic Q-bins, {sq_num} static Q-bins"
             )
         else:
-            self.status_bar.showMessage("Partition computation failed")
+            self.status_bar.showMessage(
+                ". ".join(["Partition computation failed", *notes])
+            )
 
     def _on_partition_bins_changed(self) -> None:
         """Discard the partition computed with the previous bin counts."""

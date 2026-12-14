@@ -19,6 +19,16 @@ def kernel():
 
 
 @pytest.fixture
+def kernel9():
+    k = SimpleMaskKernel()
+    k.read_data(
+        np.ones((9, 9)),
+        {"bcx": 4, "bcy": 4, "det_dist": 5000.0, "pix_dim": 0.075, "energy": 10.0},
+    )
+    return k  # beam centre on pixel (4, 4): q[4, 4] == 0; qmap keys TTH, phi, q, qx, qy, x, y
+
+
+@pytest.fixture
 def partitioned(kernel):  # 8x8, centre (4, 4), all five keys "file"; 2/4 nests (Task 2)
     kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
     return kernel

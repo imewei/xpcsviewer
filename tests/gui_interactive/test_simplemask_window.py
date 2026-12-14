@@ -26,6 +26,7 @@ from xpcsviewer.simplemask.partition_file import (
     PartitionUnavailableError,
     read_partition_file,
 )
+from xpcsviewer.simplemask.utils import PartitionValidationError
 from xpcsviewer.utils.atomic_publish import file_identity
 
 # The displayed image is float32, whose last bit differs between CPUs.
@@ -87,11 +88,14 @@ def test_window_reports_validation_failure(grid_window, monkeypatch):
     monkeypatch.setattr(
         QtWidgets.QMessageBox, "warning", lambda *a, **k: shown.append(a[2])
     )
-    grid_window.spin_dq_num.setValue(3)
-    grid_window.spin_sq_num.setValue(5)
+
+    def refuse(*a, **k):
+        grid_window.kernel.invalidate_partition()
+        raise PartitionValidationError("static bin 2 spans dynamic bins 1 and 2")
+
+    monkeypatch.setattr(grid_window.kernel, "compute_partition", refuse)
     grid_window.btn_compute_partition.click()
-    assert len(shown) == 1
-    assert "static bin 2 spans dynamic bins 1 and 2" in shown[0]
+    assert len(shown) == 1 and "static bin 2 spans dynamic bins 1 and 2" in shown[0]
     assert grid_window.kernel.new_partition is None
     assert not grid_window.btn_export_partition.isEnabled()
 

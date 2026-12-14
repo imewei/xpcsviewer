@@ -275,7 +275,8 @@ class TestPartitionStorage:
 
 def test_non_nesting_bins_raise_and_install_nothing(kernel):
     with pytest.raises(
-        PartitionValidationError, match="static bin 2 spans dynamic bins 1 and 2"
+        PartitionValidationError,
+        match="sq_num=5 must be a multiple of dq_num=3; next valid value is 6",
     ):
         kernel.compute_partition(dq_num=3, sq_num=5, dp_num=1, sp_num=1)
     assert kernel.new_partition is None
