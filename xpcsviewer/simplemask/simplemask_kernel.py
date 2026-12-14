@@ -1400,31 +1400,36 @@ class SimpleMaskKernel:
         ):
             return None
 
+        legacy_call = options is None
         if options is None:
             options = PartitionOptions.from_legacy(
                 **{k: None if v is _UNSET else v for k, v in legacy.items()}
             )
-            options.validate(self.qmap.keys())
-            defaults = PartitionOptions().to_json_dict()
-            record = {
-                k: _plain_option(defaults[k] if v is _UNSET else v)
-                for k, v in legacy.items()
-            }
-        else:
-            options.validate(self.qmap.keys())
-            record = options.to_json_dict()
+        options.validate(self.qmap.keys())
         if options.is_ellipse or options.per_group:
             raise NotImplementedError(
                 "ellipse and per-group partitions are not implemented yet"
             )
 
-        # validate() does not convert: use these, never the raw fields
-        dq, sq, dp, sp = (
-            as_integer(n, getattr(options, n))
-            for n in ("dq_num", "sq_num", "dp_num", "sp_num")
-        )
-        fold = as_integer("symmetry_fold", options.symmetry_fold)
-        offset = float(options.phi_offset)
+        # validate() does not convert: compute and record these, never the raw fields
+        used: dict[str, Any] = {
+            n: as_integer(n, getattr(options, n))
+            for n in ("dq_num", "sq_num", "dp_num", "sp_num", "symmetry_fold")
+        }
+        used["phi_offset"] = float(options.phi_offset)
+        dq, sq, dp, sp, fold, offset = used.values()
+        if legacy_call:
+            # None stays null, a boolean stays boolean, mode and style stay as passed
+            defaults = PartitionOptions().to_json_dict()
+            record = {}
+            for k, v in legacy.items():
+                if v is _UNSET:
+                    v = defaults[k]
+                elif v is not None and not isinstance(v, (bool, np.bool_)):
+                    v = used.get(k, v)
+                record[k] = _plain_option(v)
+        else:
+            record = options.to_json_dict()
         name0, name1 = options.axes
         logger.info(f"Computing partition on axes {name0}, {name1}")
 

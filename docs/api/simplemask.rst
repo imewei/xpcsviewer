@@ -99,6 +99,8 @@ Core computation logic for mask operations.
       :param style: Axis 0 binning, ``"linear"`` or ``"logarithmic"``
       :param phi_offset: Offset in degrees of an angular axis
       :param symmetry_fold: Symmetry fold of an angular axis
+      :param options: A ``PartitionOptions`` object, in place of all the arguments
+                      above
       :returns: Dictionary with partition data, or ``None`` without data
 
    .. py:method:: save_mask(file_path)

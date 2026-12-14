@@ -192,3 +192,45 @@ def test_counts_that_only_have_index_are_usable(kernel9):
 def test_legacy_callers_are_validated(kernel9):
     with pytest.raises(PartitionValidationError, match="next valid value"):
         kernel9.compute_partition("q-phi", 3, 5, 1, 1)
+
+
+def _saved_options(kernel, tmp_path):
+    kernel.save_partition(str(tmp_path / "p.h5"))
+    return json.loads(read_partition_file(tmp_path / "p.h5").attrs["partition_options"])
+
+
+def test_legacy_record_holds_the_converted_counts_and_offset(kernel9, tmp_path):
+    kernel9.compute_partition("q-phi", _Index(2), _Index(4), 1, 1, phi_offset="30")
+    saved = _saved_options(kernel9, tmp_path)
+    used = {"dq_num": 2, "sq_num": 4, "dp_num": 1, "sp_num": 1, "phi_offset": 30.0}
+    for key, value in used.items():
+        assert saved[key] == value and type(saved[key]) is type(value), key
+
+
+def test_legacy_record_keeps_booleans(kernel9, tmp_path):
+    kernel9.compute_partition("q-phi", np.bool_(True), 4, True, True, phi_offset=True)
+    saved = _saved_options(kernel9, tmp_path)
+    for key in ("dq_num", "dp_num", "sp_num", "phi_offset"):
+        assert saved[key] is True, key
+
+
+def test_legacy_record_ignores_later_mutation(kernel9, tmp_path):
+    count, fold, offset = np.array(2), np.array(1), np.array(30.0)
+    kernel9.compute_partition(
+        "q-phi", count, 4, 1, 1, phi_offset=offset, symmetry_fold=fold
+    )
+    count[...], fold[...], offset[...] = 4, 3, 90.0
+    saved = _saved_options(kernel9, tmp_path)
+    assert (saved["dq_num"], saved["symmetry_fold"], saved["phi_offset"]) == (2, 1, 30)
+
+
+def test_legacy_record_counts_excluded_pixels(kernel9, tmp_path):
+    q = kernel9.qmap["q"].copy()
+    q[0, 0] = np.nan
+    kernel9.qmap = {**kernel9.qmap, "q": q}
+    kernel9.compute_partition("q-phi", 2, 4, 1, 1, style="logarithmic")
+    assert _saved_options(kernel9, tmp_path)["excluded_pixels"] == {
+        "nonfinite": 1,
+        "outside_groups": 0,
+        "nonpositive": 1,
+    }
