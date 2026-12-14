@@ -339,7 +339,7 @@ def generate_partition(
     if map_name in ANGULAR_AXES:
         if phi_offset is not None and not math.isfinite(float(phi_offset)):
             raise PartitionValidationError(f"phi_offset={phi_offset!r} must be finite")
-        # % 1 is nonzero for NaN and inf; from 2**32 the sector index can overflow
+        # % 1 is nonzero for NaN and inf; 2**32 is PartitionOptions' fold limit
         if symmetry_fold % 1 != 0 or symmetry_fold >= 2**32:
             raise PartitionValidationError(
                 f"symmetry_fold={symmetry_fold!r} must be an integer below 2**32"

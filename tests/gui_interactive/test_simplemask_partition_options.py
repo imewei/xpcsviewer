@@ -353,3 +353,16 @@ def test_viewer_export_carries_effective_mask(partition_window, qtbot):
     assert not blocker.args[0]["mask"][
         4, 4
     ]  # the q == 0 pixel is not exported as valid
+
+
+def test_general_axes_offset_and_fold_reach_the_computation(partition_window):
+    w = partition_window
+    w.combo_partition_mode.setCurrentText("general")
+    w.combo_axis0.setCurrentText("x")
+    w.combo_axis1.setCurrentText("phi")
+    w.spin_phi_offset.setValue(30.0)
+    w.spin_symmetry_fold.setValue(2)
+    w.btn_compute_partition.click()
+    record = w.kernel.partition_options
+    used = (record["axes"], record["phi_offset"], record["symmetry_fold"])
+    assert used == (["x", "phi"], 30.0, 2)

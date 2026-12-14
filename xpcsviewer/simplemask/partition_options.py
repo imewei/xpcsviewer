@@ -139,7 +139,7 @@ class PartitionOptions:
             )
         if fold < 1:
             raise PartitionValidationError(f"symmetry_fold={fold} must be at least 1")
-        if fold >= 2**32:  # beyond int64 the sector index is silently wrong
+        if fold >= 2**32:  # a chosen bound: far above it the int64 sectors break
             raise PartitionValidationError(
                 f"symmetry_fold={fold} must be less than 2**32"
             )
