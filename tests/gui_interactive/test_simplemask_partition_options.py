@@ -1,4 +1,6 @@
 # tests/gui_interactive/test_simplemask_partition_options.py
+import re
+
 import numpy as np
 import pytest
 
@@ -99,6 +101,18 @@ def test_bin_rows_and_notice_name_the_selected_axes(partition_window):
     w.spin_sq_num.setValue(15)
     w.btn_compute_partition.click()
     assert "Static x bins raised from 15 to 20" in w.status_bar.currentMessage()
+    assert re.match(
+        r"Partition computed: \d+ dynamic bins\. ", w.status_bar.currentMessage()
+    )
+
+
+def test_bin_rows_without_a_qmap_are_numbered(qtbot):
+    w = SimpleMaskWindow()
+    qtbot.addWidget(w)
+    w.combo_partition_mode.setCurrentText("general")
+    layout = w.spin_dq_num.parentWidget().layout()
+    assert layout.labelForField(w.spin_dq_num).text() == "Dynamic axis 0:"
+    assert layout.labelForField(w.spin_sp_num).text() == "Static axis 1:"
 
 
 def test_overlay_blanks_pixels_the_partition_excluded(partition_window):

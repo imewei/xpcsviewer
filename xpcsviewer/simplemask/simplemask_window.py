@@ -66,6 +66,7 @@ from xpcsviewer.simplemask.partition_options import (
     ANGULAR_AXES,
     MODES,
     PartitionOptions,
+    excluded_notes,
     least_multiple,
 )
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI
@@ -1657,18 +1658,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 else 0
             )
             excluded = cast(dict, self.kernel.partition_options)["excluded_pixels"]
-            for key, reason in (
-                ("nonfinite", "with non-finite axis values"),
-                ("outside_groups", "outside groups"),
-                ("nonpositive", f"with {axes[0]} <= 0"),
-            ):
-                count = excluded[key]
-                if count:
-                    plural = "" if count == 1 else "s"
-                    notes.append(f"{count} pixel{plural} {reason} excluded")
-            self.status_bar.showMessage(
-                ". ".join([f"Partition computed: {dq_count} dynamic Q-bins", *notes])
-            )
+            notes += excluded_notes(excluded, axes[0])
+            summary = f"Partition computed: {dq_count} dynamic bins"
+            self.status_bar.showMessage(". ".join([summary, *notes]))
             logger.info(
                 f"Computed partition: {dq_count} dynamic Q-bins, "
                 f"{self.spin_sq_num.value()} static Q-bins"
@@ -1723,11 +1715,13 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         )
         group = cast(QWidget, self.spin_dq_num.parentWidget())
         layout = cast(QFormLayout, group.layout())
+        # general mode has no axis names until there is a Q-map
+        first, second = (axis or f"axis {i}" for i, axis in enumerate(axes))
         for spin, kind, axis in (
-            (self.spin_dq_num, "Dynamic", axes[0]),
-            (self.spin_sq_num, "Static", axes[0]),
-            (self.spin_dp_num, "Dynamic", axes[1]),
-            (self.spin_sp_num, "Static", axes[1]),
+            (self.spin_dq_num, "Dynamic", first),
+            (self.spin_sq_num, "Static", first),
+            (self.spin_dp_num, "Dynamic", second),
+            (self.spin_sp_num, "Static", second),
         ):
             cast(QLabel, layout.labelForField(spin)).setText(f"{kind} {axis}:")
 

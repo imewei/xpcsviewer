@@ -45,6 +45,21 @@ def as_integer(name: str, value: Any) -> int:
         raise PartitionValidationError(f"{name}={value!r} must be an integer") from None
 
 
+def excluded_notes(excluded: dict[str, int], axis0: str) -> list[str]:
+    """One note for each reason a partition left pixels out."""
+    notes = []
+    for key, reason in (
+        ("nonfinite", "with non-finite axis values"),
+        ("outside_groups", "outside groups"),
+        ("nonpositive", f"with {axis0} <= 0"),
+    ):
+        count = excluded[key]
+        if count:
+            plural = "" if count == 1 else "s"
+            notes.append(f"{count} pixel{plural} {reason} excluded")
+    return notes
+
+
 @dataclass(frozen=True)
 class PartitionOptions:
     """Partition settings; ``phi_offset`` is in degrees."""

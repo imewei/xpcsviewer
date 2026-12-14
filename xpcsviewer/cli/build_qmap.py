@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from typing import Any
+from typing import Any, cast
 
 from xpcsviewer.constants import beamlines
 
@@ -109,7 +109,11 @@ def run_build_qmap(args: argparse.Namespace) -> int:
     try:
         # Imported here so that ``--help`` and the other commands need no Qt.
         from xpcsviewer.simplemask.partition_file import PartitionUnavailableError
-        from xpcsviewer.simplemask.partition_options import MODES, PartitionOptions
+        from xpcsviewer.simplemask.partition_options import (
+            MODES,
+            PartitionOptions,
+            excluded_notes,
+        )
         from xpcsviewer.simplemask.raw_file_worker import load_raw_average
         from xpcsviewer.simplemask.reader.exceptions import RawDataReadError
         from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
@@ -210,6 +214,10 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             )
         except PartitionValidationError as exc:
             return _fail(f"{args.output}: {exc}")
+        record = cast(dict, kernel.partition_options)
+        notes = excluded_notes(record["excluded_pixels"], first)
+        if notes:
+            print(f"build-qmap: {'. '.join(notes)}", file=sys.stderr)
     except Exception as exc:
         # An unexpected error may have an empty or key-only message: name its type.
         return _fail(

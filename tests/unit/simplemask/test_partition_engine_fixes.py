@@ -366,3 +366,25 @@ def test_non_boolean_mask_does_not_scale_the_labels(use_backend, backend):
     mask = np.full(x.shape, 2, np.uint8)
     pack = generate_partition("x", mask, x, 2)
     assert pack["partition"].tolist() == [[1, 1, 1, 1, 2, 2, 2, 2]]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"phi_offset": np.nan},
+        {"phi_offset": np.inf},
+        {"symmetry_fold": 2.5},
+        {"symmetry_fold": np.nan},
+    ],
+)
+@pytest.mark.parametrize("name", ["phi", "ephi"])
+def test_bad_angular_settings_are_refused(name, bad):
+    with pytest.raises(PartitionValidationError, match=next(iter(bad))):
+        generate_partition(name, np.ones_like(WEDGE, bool), WEDGE, 4, **bad)
+
+
+def test_a_numpy_integer_fold_is_accepted():
+    mask = np.ones_like(WEDGE, bool)
+    a = generate_partition("phi", mask, WEDGE, 4, symmetry_fold=np.int64(4))
+    b = generate_partition("phi", mask, WEDGE, 4, symmetry_fold=4)
+    np.testing.assert_array_equal(a["partition"], b["partition"])

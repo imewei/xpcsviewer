@@ -1101,3 +1101,20 @@ def test_unrecognised_argument_is_a_usage_error(tmp_path, raw9):
     with pytest.raises(SystemExit) as exc:  # argparse rejects it: per-group is GUI-only
         run([raw9, "-o", str(tmp_path / "q.h5"), "--per-group", *_bins(2, 4, 1, 1)])
     assert exc.value.code == 2
+
+
+def test_excluded_pixels_are_reported_on_stderr(tmp_path, raw9, capsys):
+    out = tmp_path / "q.h5"
+    args = [raw9, "-o", str(out), "--mode", "general", "--axes", "qx,qy"]
+    assert run([*args, "--style", "logarithmic", *_bins(2, 4, 1, 1)]) == 0
+    opts = json.loads(read_partition_file(out).attrs["partition_options"])
+    count = opts["excluded_pixels"]["nonpositive"]
+    assert count > 1
+    assert (
+        capsys.readouterr().err == f"build-qmap: {count} pixels with qx <= 0 excluded\n"
+    )
+
+
+def test_nothing_is_reported_when_no_pixel_is_excluded(tmp_path, raw9, capsys):
+    assert run([raw9, "-o", str(tmp_path / "q.h5"), *_bins(2, 4, 1, 1)]) == 0
+    assert capsys.readouterr().err == ""

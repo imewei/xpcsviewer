@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -142,47 +143,6 @@ def _get_partition_linear_jit():
 
         _PARTITION_JIT_CACHE[cache_key] = _partition_linear_core
         logger.debug("Created JIT-compiled linear partition function")
-
-    return _PARTITION_JIT_CACHE[cache_key]
-
-
-def _get_phi_transform_jit():
-    """Get or create JIT-compiled phi angle transformation function.
-
-    Returns a JIT-compiled function if JAX backend is active,
-    otherwise returns None.
-    """
-    global _PARTITION_JIT_CACHE
-
-    backend = get_backend()
-    if backend.name != "jax":
-        return None
-
-    cache_key = "phi_transform_jit"
-    if cache_key not in _PARTITION_JIT_CACHE:
-        import jax
-        import jax.numpy as jnp
-
-        @jax.jit
-        def _phi_transform_core(xmap_b, phi_offset, symmetry_fold):
-            """JIT-compiled phi angle transformation."""
-            # Apply phi offset
-            angle_rad = jnp.deg2rad(xmap_b + phi_offset)
-            xmap_transformed = jnp.rad2deg(
-                jnp.arctan2(jnp.sin(angle_rad), jnp.cos(angle_rad))
-            )
-
-            # Apply symmetry folding
-            unit_xmap = (xmap_transformed < (360.0 / symmetry_fold)) * (
-                xmap_transformed >= 0
-            )
-            xmap_folded = xmap_transformed + 180.0
-            xmap_folded = jnp.mod(xmap_folded, 360.0 / symmetry_fold)
-
-            return xmap_folded, unit_xmap
-
-        _PARTITION_JIT_CACHE[cache_key] = _phi_transform_core
-        logger.debug("Created JIT-compiled phi transform function")
 
     return _PARTITION_JIT_CACHE[cache_key]
 
@@ -368,8 +328,17 @@ def generate_partition(
             - v_list: Array of bin center values
 
     Raises:
-        PartitionValidationError: subdivisions is not a positive integer.
+        PartitionValidationError: subdivisions is not a positive integer, or
+            on an angular map phi_offset is not finite or symmetry_fold is not
+            integer-valued.
     """
+    if map_name in ANGULAR_AXES:
+        if phi_offset is not None and not math.isfinite(float(phi_offset)):
+            raise PartitionValidationError(f"phi_offset={phi_offset!r} must be finite")
+        if symmetry_fold % 1 != 0:  # true for NaN and inf as well
+            raise PartitionValidationError(
+                f"symmetry_fold={symmetry_fold!r} must be an integer"
+            )
     if (
         isinstance(subdivisions, bool)
         or not isinstance(subdivisions, (int, np.integer))
