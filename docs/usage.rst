@@ -281,7 +281,8 @@ Build-qmap Options
    --bcx, --bcy      beam center, pixels; each geometry flag is independent
    --mode MODE       partition axes (default: q-phi). ellipse fits an ellipse to
                      the valid pixels and bins its radius (eq) and angle (ephi)
-   --axes A,B        two different Q-map keys (phi, TTH, q, qx, qy, x, y);
+   --axes A,B        two different Q-map keys (phi, TTH, q, qx, qy, x, y; a
+                     reflection map also has tth, alpha_f, qz, qr);
                      required with, and only valid with, --mode general
    --style STYLE     linear (default) or logarithmic binning of the first axis;
                      logarithmic leaves pixels with a value <= 0 out of the saved

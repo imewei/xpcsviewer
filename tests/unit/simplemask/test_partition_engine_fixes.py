@@ -390,3 +390,16 @@ def test_a_numpy_integer_fold_is_accepted():
     a = generate_partition("phi", mask, WEDGE, 4, symmetry_fold=np.int64(4))
     b = generate_partition("phi", mask, WEDGE, 4, symmetry_fold=4)
     np.testing.assert_array_equal(a["partition"], b["partition"])
+
+
+@pytest.mark.parametrize("name", ["phi", "ephi"])
+def test_a_large_integer_offset_is_wrapped_exactly(name):
+    # 2**53 + 1 is 33 modulo 360; float() first would make it 32
+    x = np.array([[0.0, 57.5]])
+    mask = np.ones_like(x, bool)
+    big, small = (
+        generate_partition(name, mask, x, 2, phi_offset=o, symmetry_fold=4)
+        for o in (2**53 + 1, 33)
+    )
+    np.testing.assert_array_equal(big["partition"], small["partition"])
+    np.testing.assert_array_equal(big["v_list"], small["v_list"])

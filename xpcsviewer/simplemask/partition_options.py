@@ -207,7 +207,11 @@ class PartitionOptions:
         record = {f.name: getattr(self, f.name) for f in fields(self)}
         for name in (*_COUNT_NAMES, "symmetry_fold"):
             record[name] = as_integer(name, record[name])
-        record["phi_offset"] = float(self.phi_offset)
+        offset: float = float(self.phi_offset)
+        if isinstance(self.phi_offset, (int, np.integer)):
+            if offset != int(self.phi_offset):  # float() would round it
+                offset = int(self.phi_offset)
+        record["phi_offset"] = offset
         record["axes"] = list(self.axes)
         mode = next((m for m, a in MODES.items() if a == self.axes), "general")
         return {"mode": mode, **record}
