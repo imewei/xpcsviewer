@@ -32,6 +32,8 @@ All notable changes to this project will be documented in this file.
 - Q-map: `q` is now the momentum-transfer magnitude `2*k0*sin(alpha/2)` instead of `k0*sin(alpha)`; `qx`/`qy` keep the `k0*sin(alpha)` projection. Saved zero-swing transmission Q-maps and q-based partitions shift slightly, by about `alpha^2/8` relative (more at wide angle). The interactive viewer's hover q readout (`fileIO/qmap_utils.py`, used via `xpcs_file`) still uses `k0*sin(alpha)` like upstream pyXpcsViewer, so at wide angle (about 1.5% at 20 deg) it no longer equals the SimpleMask partition q; aligning the viewer is a separate decision
 - Partitions (`compute_partition` and `build-qmap`): a static bin count that is not a multiple of its dynamic count is now refused (`PartitionValidationError`; `build-qmap` exits 1 and names the next valid value, without rounding), also where the two binnings happened to nest before; for example `--dq-num 3` with the default `--sq-num 100`
 - Partitions: now refused with `PartitionValidationError`: a bin count below 1; a nonzero phi offset or a symmetry fold other than 1 with no angular axis (previously ignored); a symmetry fold that is not an integer or is 2**32 or more; 2**32 or more static bins (times the group count); and an ellipse fit on an image too large for exact moments
+- `compute_partition`: now also refused with `PartitionValidationError`: the same axis twice (such as `q-q`), logarithmic style with an angular first axis (such as `phi-q`), both of which used to succeed, and a style other than `linear` or `logarithmic` (previously treated as linear)
+- `compute_partition`: logarithmic style now applies to the first axis, whatever its name, and the second axis is always linear; logarithmic `x-y` now bins x logarithmically instead of linearly and leaves the x = 0 column out, and with logarithmic style a second-axis `q` (such as `x-q`) is now binned linearly
 - `build-qmap`: exits 2 when `--axes` does not match `--mode`, including `--mode general` naming `eq` or `ephi` (use `--mode ellipse`)
 - Partitions: with an offset applied, an angle of exactly +180 is binned as -180; with a fold, pixels exactly on a sector boundary all fold to 0 and share a bin (the lowest, when the region also has pixels inside the sector; a region of all-equal values still takes the last bin)
 - Partitions of float32 maps and of folded angles can differ from earlier releases
@@ -39,6 +41,12 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Partitions: static bins could fail to nest in dynamic bins although the static count was a multiple of the dynamic count, so the partition could not be computed
+- Partitions: linear bins of float32 maps could get different labels on the NumPy and JAX backends, and the NumPy backend could leave the largest value unlabeled
+- Partitions: phi offsets equivalent modulo 360 (such as 180 and -180) could give different labels
+- Partitions: a pixel with a bin on the first axis but none on the second could get a nonzero combined label, and direct callers of `combine_partitions` could have very large indices (near 1e16) merged
+- Partitions: logarithmic style was silently ignored for a first axis not named `q`
+- Partitions: logarithmic `q-phi` failed when a pixel had q = 0; logarithmic `q` bins of very small values (around 1e-12 and below) could merge, and bin centres of extreme values (such as 1e-200 or 1e200) came out as 0 or infinity
 - Averaging `G2`/IP/IF alone left `g2`, `g2_err` and the partial g2 of one input in the output; they are now averaged with `G2` (the partial g2 only when every input has one, otherwise it is dropped). Averages made that way before should be redone
 - Mask Editor, swung detector: Find Beam Center stored the on-image centre as the unswung one, so the swing offset was applied twice; the centre marker and new shapes were drawn at the unswung position; the Beam X/Y fields clamped negative values to 0
 - Mask Editor: a failed Save Mask no longer destroys the file it was replacing. The mask is written beside the target and renamed over it, following a link and keeping the file's permissions; a read-only target is refused, and a directory the user cannot write keeps the old in-place write

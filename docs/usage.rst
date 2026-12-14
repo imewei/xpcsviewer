@@ -285,7 +285,7 @@ Build-qmap Options
                      required with, and only valid with, --mode general
    --style STYLE     linear (default) or logarithmic binning of the first axis;
                      logarithmic leaves pixels with a value <= 0 out of the saved
-                     partition mask and is refused on an angular axis (phi, ephi)
+                     partition mask and is refused on an angular axis (phi)
    --phi-offset DEG  offset of the angular axis, degrees (default: 0)
    --symmetry-fold N symmetry fold of the angular axis (default: 1)
    --dq-num ...      bins (defaults 10, 100, 36, 360): --dq-num/--sq-num are the
