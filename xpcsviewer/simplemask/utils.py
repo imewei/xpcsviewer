@@ -330,14 +330,15 @@ def generate_partition(
     Raises:
         PartitionValidationError: subdivisions is not a positive integer, or
             on an angular map phi_offset is not finite or symmetry_fold is not
-            integer-valued.
+            integer-valued and below 2**32.
     """
     if map_name in ANGULAR_AXES:
         if phi_offset is not None and not math.isfinite(float(phi_offset)):
             raise PartitionValidationError(f"phi_offset={phi_offset!r} must be finite")
-        if symmetry_fold % 1 != 0:  # true for NaN and inf as well
+        # % 1 is nonzero for NaN and inf; from 2**32 the sector index can overflow
+        if symmetry_fold % 1 != 0 or symmetry_fold >= 2**32:
             raise PartitionValidationError(
-                f"symmetry_fold={symmetry_fold!r} must be an integer"
+                f"symmetry_fold={symmetry_fold!r} must be an integer below 2**32"
             )
     if (
         isinstance(subdivisions, bool)

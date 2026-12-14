@@ -375,6 +375,8 @@ def test_non_boolean_mask_does_not_scale_the_labels(use_backend, backend):
         {"phi_offset": np.inf},
         {"symmetry_fold": 2.5},
         {"symmetry_fold": np.nan},
+        {"symmetry_fold": 2**32},
+        {"symmetry_fold": 2**64},  # sector numbers overflow int64
     ],
 )
 @pytest.mark.parametrize("name", ["phi", "ephi"])

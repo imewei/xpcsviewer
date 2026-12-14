@@ -1729,14 +1729,19 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         """Offer the current Q-map's keys, keeping a still-valid selection."""
         qmap = None if self.kernel is None else self.kernel.qmap
         names = sorted(qmap) if qmap else []
-        for combo, default in ((self.combo_axis0, "q"), (self.combo_axis1, "phi")):
-            keep = combo.currentText() or default
+        combos = (self.combo_axis0, self.combo_axis1)
+        chosen = [combo.currentText() for combo in combos]
+        for i, (combo, default) in enumerate(zip(combos, ("q", "phi"), strict=True)):
+            if chosen[i] not in names:  # fall back without repeating the other axis
+                other = chosen[1 - i]
+                chosen[i] = next(
+                    (n for n in (default, *names) if n in names and n != other), ""
+                )
             # a refill is not a user change; a new map already invalidates
             combo.blockSignals(True)
             combo.clear()
             combo.addItems(names)
-            if keep in names:
-                combo.setCurrentText(keep)
+            combo.setCurrentText(chosen[i])
             combo.blockSignals(False)
         self._sync_partition_controls()
 

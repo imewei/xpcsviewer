@@ -207,6 +207,13 @@ def test_legacy_record_holds_the_converted_counts_and_offset(kernel9, tmp_path):
         assert saved[key] == value and type(saved[key]) is type(value), key
 
 
+def test_legacy_record_keeps_a_supplied_number(kernel9, tmp_path):
+    # float() cannot hold 2**53 + 1: the record keeps what was passed
+    kernel9.compute_partition("q-phi", 2, 4, 1, 1, phi_offset=2**53 + 1)
+    saved = _saved_options(kernel9, tmp_path)["phi_offset"]
+    assert saved == 2**53 + 1 and type(saved) is int
+
+
 def test_legacy_record_keeps_booleans(kernel9, tmp_path):
     kernel9.compute_partition("q-phi", np.bool_(True), 4, True, True, phi_offset=True)
     saved = _saved_options(kernel9, tmp_path)

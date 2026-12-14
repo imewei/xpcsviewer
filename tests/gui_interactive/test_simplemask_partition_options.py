@@ -165,6 +165,32 @@ def test_axis_combos_follow_a_precomputed_map(partition_window):
     assert "zeta" in _axis_items(w.combo_axis0) and "zeta" in _axis_items(w.combo_axis1)
 
 
+@pytest.mark.parametrize("selected", [("qr", "qz"), ("phi", "qz"), ("qr", "q")])
+def test_vanished_axes_fall_back_to_distinct_keys(partition_window, selected):
+    w = partition_window
+    qmap, units = dict(w.kernel.qmap), dict(w.kernel.qmap_unit)
+
+    def install(qmap, units):
+        w._install_detector_image(
+            np.full((9, 9), 10.0), dict(w.kernel.metadata), qmap_result=(qmap, units)
+        )
+
+    install(
+        {**qmap, "qr": qmap["q"], "qz": qmap["q"]},
+        {**units, "qr": "1/A", "qz": "1/A"},
+    )
+    w.combo_axis0.setCurrentText(selected[0])
+    w.combo_axis1.setCurrentText(selected[1])
+    install(qmap, units)
+    after = (w.combo_axis0.currentText(), w.combo_axis1.currentText())
+    assert after[0] != after[1]
+    for old, new, default in zip(selected, after, ("q", "phi")):
+        if old in qmap:
+            assert new == old
+        elif default not in selected:
+            assert new == default
+
+
 def test_axis_combos_are_refilled_after_regeneration(partition_window):
     w = partition_window
     w.combo_axis0.clear()

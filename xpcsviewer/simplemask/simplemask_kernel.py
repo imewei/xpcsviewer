@@ -1420,13 +1420,15 @@ class SimpleMaskKernel:
         used["phi_offset"] = float(options.phi_offset)
         dq, sq, dp, sp, fold, offset = used.values()
         if legacy_call:
-            # None stays null, a boolean stays boolean, mode and style stay as passed
+            # recorded as passed; only a non-number gives way to the number used
             defaults = PartitionOptions().to_json_dict()
             record = {}
             for k, v in legacy.items():
                 if v is _UNSET:
                     v = defaults[k]
-                elif v is not None and not isinstance(v, (bool, np.bool_)):
+                elif v is not None and not isinstance(
+                    v, (int, float, np.integer, np.floating, np.bool_)
+                ):
                     v = used.get(k, v)
                 record[k] = _plain_option(v)
         else:
