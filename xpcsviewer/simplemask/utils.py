@@ -188,6 +188,10 @@ def _generate_partition_backend(
         phi_offset = float(phi_offset) % 360.0
 
     if map_name in ANGULAR_AXES:
+        if phi_offset is not None:
+            # one direction, so one number before the offset: the two sums round apart
+            values = np.where(values == 180.0, -180.0, values)
+        offset_input = values  # the sector pass below adds the offset to these
         # a float32 angle just below +180 must not round across the seam (hence float64)
         angle = np.where(binned, values, 0.0)  # no arithmetic on unbinned NaN
         if phi_offset is not None:
@@ -265,7 +269,7 @@ def _generate_partition_backend(
     if map_name in ANGULAR_AXES and symmetry_fold > 1:
         valid = (mask > 0) & (partition_np != 0)
         offset = 0.0 if phi_offset is None else phi_offset
-        units = ((xmap[valid].astype(np.float64) + offset) % 360.0) * symmetry_fold
+        units = ((offset_input[valid] + offset) % 360.0) * symmetry_fold
         units = np.where(
             360.0 - units % 360.0 < 1e-9, np.round(units / 360.0) * 360.0, units
         ) % (360.0 * symmetry_fold)

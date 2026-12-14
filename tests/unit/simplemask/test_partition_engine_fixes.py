@@ -390,3 +390,20 @@ def test_a_numpy_integer_fold_is_accepted():
     a = generate_partition("phi", mask, WEDGE, 4, symmetry_fold=np.int64(4))
     b = generate_partition("phi", mask, WEDGE, 4, symmetry_fold=4)
     np.testing.assert_array_equal(a["partition"], b["partition"])
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax"])
+@pytest.mark.parametrize("name", ["phi", "ephi"])
+def test_plus_and_minus_180_fold_alike_with_a_fractional_offset(
+    use_backend, backend, name
+):
+    use_backend(backend)
+    x = np.array([[-180.0, 180.0, 179.875, -179.875]])
+    mask = np.ones_like(x, bool)
+    rng = np.random.default_rng(0)
+    cases = [(138.66, 13), *zip(rng.uniform(-360, 360, 200), rng.integers(1, 361, 200))]
+    for offset, fold in cases:
+        out = generate_partition(
+            name, mask, x, 2, phi_offset=float(offset), symmetry_fold=int(fold)
+        )
+        assert out["partition"][0, 0] == out["partition"][0, 1], (offset, fold)

@@ -20,8 +20,7 @@ The codebase has a solid JAX backend abstraction layer with JIT support already 
 |------|-----------------|---------------|-------|
 | `xpcsviewer/simplemask/qmap.py:139` | `_transmission_qmap_core` | `@jax.jit` inside `_get_transmission_qmap_jit()` | Dict-based cache avoids hashability issue |
 | `xpcsviewer/simplemask/qmap.py:520` | `_reflection_qmap_core` | `@jax.jit` inside `_get_reflection_qmap_jit(orientation)` | Per-orientation cache key; orientation baked in |
-| `xpcsviewer/simplemask/utils.py:118` | `_partition_linear_core` | `@jax.jit` inside `_get_partition_linear_jit()` | |
-| `xpcsviewer/simplemask/utils.py:168` | `_partition_log_core` | `@jax.jit` inside `_get_partition_log_jit()` | |
+| `xpcsviewer/simplemask/utils.py:118` | `_partition_linear_core` | `@jax.jit` inside `_get_partition_linear_jit()` | Also bins logarithmic partitions: NumPy takes `log10` first |
 | `xpcsviewer/simplemask/calibration.py:79` | `loss_fn` gradient + eval | `jax.jit(jax.grad(...))` and `jax.jit(loss_fn)` | Two separate JIT calls for the same function |
 | `xpcsviewer/simplemask/calibration.py:268` | `objective` gradient + eval | `jax.jit(jax.grad(...))` and `jax.jit(objective)` | Same pattern as above |
 | `xpcsviewer/fitting/models.py:44` | `single_exp_func`, `double_exp_func`, `stretched_exp_func`, `power_law_func` | `@_maybe_jit` decorator applies `jax.jit` | Applied at module load time; good practice |
