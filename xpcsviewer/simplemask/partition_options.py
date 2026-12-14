@@ -12,7 +12,13 @@ import numpy as np
 
 from xpcsviewer.simplemask.utils import ANGULAR_AXES, PartitionValidationError
 
-__all__ = ["ANGULAR_AXES", "MODES", "PartitionOptions", "least_multiple"]
+__all__ = [
+    "ANGULAR_AXES",
+    "MODES",
+    "PartitionOptions",
+    "as_integer",
+    "least_multiple",
+]
 
 MODES: dict[str, tuple[str, str] | None] = {
     "q-phi": ("q", "phi"),
@@ -68,7 +74,10 @@ class PartitionOptions:
             raise PartitionValidationError(
                 f"axes={axes!r} must be a tuple of two axis names"
             )
-        if self.style not in ("linear", "logarithmic"):
+        if not isinstance(self.style, str) or self.style not in (
+            "linear",
+            "logarithmic",
+        ):
             raise PartitionValidationError(
                 f"style={self.style!r} must be 'linear' or 'logarithmic'"
             )
@@ -120,6 +129,9 @@ class PartitionOptions:
                 f"symmetry_fold={fold} must be less than 2**32"
             )
         try:
+            # NumPy's float() silently drops an imaginary part
+            if np.iscomplexobj(self.phi_offset):
+                raise TypeError
             offset = float(self.phi_offset)
         except (TypeError, ValueError, OverflowError):
             raise PartitionValidationError(

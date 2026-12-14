@@ -4,6 +4,7 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
+from xpcsviewer.simplemask import partition_options
 from xpcsviewer.simplemask.partition_options import PartitionOptions, least_multiple
 from xpcsviewer.simplemask.utils import PartitionValidationError
 
@@ -135,3 +136,24 @@ def test_integer_like_values_are_accepted():
     PartitionOptions(
         dq_num=np.int64(10), phi_offset=Fraction(1, 2), symmetry_fold=True
     ).validate(KEYS)
+
+
+@pytest.mark.parametrize(
+    "style", [np.array(["linear", "logarithmic"]), np.array(["linear"])]
+)
+def test_non_str_style_is_rejected(style):
+    with pytest.raises(PartitionValidationError, match="style=.*must be"):
+        PartitionOptions(style=style).validate(KEYS)
+
+
+@pytest.mark.parametrize(
+    "offset",
+    [30 + 5j, np.complex128(30 + 5j), np.complex64(30), np.array(30 + 5j)],
+)
+def test_complex_offset_is_rejected(offset):
+    with pytest.raises(PartitionValidationError, match="must be a number"):
+        PartitionOptions(phi_offset=offset).validate(KEYS)
+
+
+def test_as_integer_is_exported():
+    assert "as_integer" in partition_options.__all__
