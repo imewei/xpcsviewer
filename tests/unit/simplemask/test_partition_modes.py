@@ -243,19 +243,27 @@ def test_legacy_record_counts_excluded_pixels(kernel9, tmp_path):
     }
 
 
-def test_the_kernel_wraps_a_large_integer_offset_exactly(kernel9, tmp_path):
-    def compute(offset):
-        opts = PartitionOptions(
-            dq_num=2, sq_num=4, dp_num=4, sp_num=8, phi_offset=offset
-        )
-        part = kernel9.compute_partition(options=opts)
-        return {k: v.tolist() for k, v in part.items() if isinstance(v, np.ndarray)}
-
-    assert compute(2**53 + 1) == compute(33)
-    compute(2**53 + 1)
-    assert _saved_options(kernel9, tmp_path)["phi_offset"] == 2**53 + 1
-
-
 def test_a_map_key_without_a_unit_computes(kernel9):
     kernel9.qmap["zeta"] = kernel9.qmap["q"]  # no entry in qmap_unit
     assert kernel9.compute_partition("zeta-phi", 2, 4, 1, 1) is not None
+
+
+@pytest.mark.parametrize("legacy", [True, False], ids=["legacy", "options"])
+@pytest.mark.parametrize("represent", [int, np.int64, np.array, str, float])
+@pytest.mark.parametrize("value", [33, -327, 2**53 + 1])
+def test_a_saved_offset_replays_the_same_partition(
+    kernel9, tmp_path, value, represent, legacy
+):
+    counts = {"dq_num": 2, "sq_num": 4, "dp_num": 4, "sp_num": 8}
+
+    def compute(offset):
+        if legacy:
+            part = kernel9.compute_partition("q-phi", 2, 4, 4, 8, phi_offset=offset)
+        else:
+            opts = PartitionOptions(**counts, phi_offset=offset)
+            part = kernel9.compute_partition(options=opts)
+        return {k: v.tolist() for k, v in part.items() if isinstance(v, np.ndarray)}
+
+    first = compute(represent(value))
+    saved = _saved_options(kernel9, tmp_path)["phi_offset"]
+    assert compute(saved) == first

@@ -64,7 +64,6 @@ from xpcsviewer.simplemask.utils import (
     generate_partition,
     optimize_integer_array,
     validate_partition_maps,
-    wrap_offset,
 )
 from xpcsviewer.utils.atomic_publish import FileIdentity, file_identity, publish_file
 from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
@@ -1419,8 +1418,7 @@ class SimpleMaskKernel:
             for n in ("dq_num", "sq_num", "dp_num", "sp_num", "symmetry_fold")
         }
         used["phi_offset"] = float(options.phi_offset)
-        dq, sq, dp, sp, fold, _ = used.values()
-        offset = wrap_offset(options.phi_offset)  # before any float() rounding
+        dq, sq, dp, sp, fold, offset = used.values()
         if legacy_call:
             # recorded as passed; only a non-number gives way to the number used
             defaults = PartitionOptions().to_json_dict()

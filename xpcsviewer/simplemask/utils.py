@@ -13,7 +13,6 @@ import hashlib
 import json
 import logging
 import math
-import operator
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -186,7 +185,7 @@ def _generate_partition_backend(
     binned = np.asarray(mask) > 0
 
     if phi_offset is not None:
-        phi_offset = wrap_offset(phi_offset)
+        phi_offset = float(phi_offset) % 360.0
 
     if map_name in ANGULAR_AXES:
         # a float32 angle just below +180 must not round across the seam (hence float64)
@@ -294,15 +293,6 @@ def _generate_partition_backend(
         "partition": partition_np,
         "v_list": v_list_np,
     }
-
-
-def wrap_offset(phi_offset: Any) -> float:
-    """``phi_offset`` modulo 360, exact for integers that float() would round."""
-    try:
-        phi_offset = operator.index(phi_offset) % 360
-    except TypeError:
-        pass
-    return float(phi_offset) % 360.0
 
 
 def generate_partition(
