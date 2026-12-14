@@ -13,20 +13,20 @@ import hashlib
 import json
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 
 from xpcsviewer.backends import get_backend
 from xpcsviewer.backends._conversions import ensure_numpy
 
-if TYPE_CHECKING:
-    from numpy.typing import NDArray
-
 logger = logging.getLogger(__name__)
 
 # JIT cache for compiled functions (JAX arrays are not hashable for lru_cache)
 _PARTITION_JIT_CACHE: dict[str, Callable] = {}
+
+# map names whose values are angles in degrees: they take phi_offset and symmetry_fold
+ANGULAR_AXES: frozenset[str] = frozenset({"phi", "ephi"})
 
 
 def hash_numpy_dict(input_dictionary: dict[str, Any]) -> str:
@@ -146,56 +146,6 @@ def _get_partition_linear_jit():
     return _PARTITION_JIT_CACHE[cache_key]
 
 
-def _get_partition_log_jit():
-    """Get or create JIT-compiled logarithmic partition function.
-
-    Returns a JIT-compiled function if JAX backend is active,
-    otherwise returns None.
-
-    Note: num_pts must be passed as a Python int (static argument) because
-    JAX's logspace requires a concrete value for the number of points.
-    """
-    global _PARTITION_JIT_CACHE
-
-    backend = get_backend()
-    if backend.name != "jax":
-        return None
-
-    cache_key = "partition_log_jit"
-    if cache_key not in _PARTITION_JIT_CACHE:
-        import jax
-        import jax.numpy as jnp
-
-        @jax.jit
-        def _partition_log_core(
-            mask_b: Any, xmap_b: Any, v_min: Any, v_max: Any, v_span: Any
-        ) -> tuple[Any, Any]:
-            """JIT-compiled logarithmic partition core computation.
-
-            Note: v_span is pre-computed outside JIT since logspace needs
-            a concrete value for num_pts.
-            """
-            num_pts = v_span.shape[0] - 1
-            v_list = jnp.sqrt(v_span[1:] * v_span[:-1])
-
-            # Round to 12 decimals to avoid IEEE 754 bin-edge misassignment
-            xmap_b = jnp.round(xmap_b, decimals=12)
-            v_span = jnp.round(v_span, decimals=12)
-            v_max = jnp.round(v_max, decimals=12)
-
-            # Digitize: find bin indices
-            partition = jnp.digitize(xmap_b, v_span) * mask_b
-            partition = jnp.where(partition > num_pts, 0, partition)
-            partition = jnp.where((xmap_b == v_max) * mask_b, num_pts, partition)
-
-            return partition, v_list
-
-        _PARTITION_JIT_CACHE[cache_key] = _partition_log_core
-        logger.debug("Created JIT-compiled logarithmic partition function")
-
-    return _PARTITION_JIT_CACHE[cache_key]
-
-
 def _get_phi_transform_jit():
     """Get or create JIT-compiled phi angle transformation function.
 
@@ -237,6 +187,22 @@ def _get_phi_transform_jit():
     return _PARTITION_JIT_CACHE[cache_key]
 
 
+def _repair_edge_labels(
+    partition: np.ndarray,
+    values: np.ndarray,
+    binned: np.ndarray,
+    v_span: np.ndarray,
+    num_pts: int,
+) -> np.ndarray:
+    """Label, in place, binned finite pixels that digitization left at 0."""
+    rounded = np.round(values, 12)
+    stray = binned & np.isfinite(values) & (partition == 0)
+    below = rounded < np.round(v_span[0], 12)
+    partition[stray & below] = 1
+    partition[stray & ~below] = num_pts
+    return partition
+
+
 def _generate_partition_backend(
     map_name: str,
     mask: np.ndarray,
@@ -245,6 +211,7 @@ def _generate_partition_backend(
     style: str = "linear",
     phi_offset: float | None = None,
     symmetry_fold: int = 1,
+    subdivisions: int = 1,
 ) -> dict[str, str | int | np.ndarray]:
     """Backend-accelerated partition generation.
 
@@ -257,17 +224,43 @@ def _generate_partition_backend(
     mask_b: Any = backend.array(mask)
     xmap_b: Any = backend.array(xmap)
 
-    if map_name == "phi":
+    if phi_offset is not None:
+        phi_offset = float(phi_offset) % 360.0
+
+    if map_name in ANGULAR_AXES:
+        # float64 on the host: a float32 angle just below +180 must not round across the seam
+        angle = np.where(
+            np.asarray(mask) > 0, np.asarray(xmap, dtype=np.float64), 0.0
+        )  # no arithmetic on unbinned NaN
         if phi_offset is not None:
-            # xmap = np.rad2deg(np.angle(np.exp(1j * np.deg2rad(xmap + phi_offset))))
-            angle_rad = backend.deg2rad(xmap_b + phi_offset)
-            # Complex exponential angle extraction
-            xmap_b = backend.rad2deg(
-                backend.arctan2(backend.sin(angle_rad), backend.cos(angle_rad))
+            # in degrees: a sin/cos round trip turned -90 into -90.00000000000001
+            angle = angle + phi_offset
+            # wrap only what left [-180, 180): adding 180 to an in-range angle can round it across the seam
+            angle = np.where(
+                (angle >= 180.0) | (angle < -180.0),
+                np.mod(angle + 180.0, 360.0) - 180.0,
+                angle,
             )
+            angle = np.where(angle >= 180.0, angle - 360.0, angle)
         if symmetry_fold > 1:
-            xmap_b = xmap_b + 180.0
-            xmap_b = backend.mod(xmap_b, 360.0 / symmetry_fold)
+            # sector units (360 / fold is not representable); noise just below a boundary folds to 0.
+            # A tolerance, not np.round: rounding a large exact multiple of 360 changes it.
+            part = np.mod((angle + 180.0) * symmetry_fold, 360.0)
+            angle = np.where(360.0 - part < 1e-9, 0.0, part) / symmetry_fold
+        xmap_b = backend.array(angle)
+
+    logarithmic = style == "logarithmic"
+    if logarithmic:  # in NumPy: XLA flushes subnormals to zero
+        # float64: log10 of a float32 map would merge neighbours
+        values = np.asarray(ensure_numpy(xmap_b), dtype=np.float64)
+        positive = (ensure_numpy(mask_b) > 0) & (values > 0)
+        if not positive.any():
+            raise ValueError(
+                "Invalid xmap values for logarithmic binning. All values are non-positive."
+            )
+        x_lo, x_hi = values[positive].min(), values[positive].max()
+        mask_b = backend.array(positive)
+        xmap_b = backend.array(np.log10(np.where(positive, values, np.nan)))
 
     roi = mask_b > 0
 
@@ -276,87 +269,62 @@ def _generate_partition_backend(
     v_min = backend.nanmin(valid_values)
     v_max = backend.nanmax(valid_values)
 
-    # Try to use JIT-compiled versions for JAX backend
-    if map_name == "q" and style == "logarithmic":
-        mask_b = mask_b * (xmap_b > 0)
-        valid_xmap = backend.where(mask_b > 0, xmap_b, backend.array(float("nan")))
-        v_min_check = backend.nanmin(valid_xmap)
-        if backend.isnan(v_min_check) or float(v_min_check) <= 0:
-            raise ValueError(
-                "Invalid xmap values for logarithmic binning. All values are non-positive."
-            )
-        v_min = backend.nanmin(valid_xmap)
-        xmap_b = backend.where(xmap_b > 0, xmap_b, backend.array(float("nan")))
+    # Pre-compute v_span (needs concrete num_pts value)
+    n_fine = num_pts * subdivisions
+    v_span: Any = backend.linspace(v_min, v_max, n_fine + 1)
 
-        # Pre-compute v_span (needs concrete num_pts value)
-        v_span: Any = backend.logspace(
-            backend.log10(backend.array(v_min)),
-            backend.log10(backend.array(v_max)),
-            num_pts + 1,
+    # Try JIT-compiled partition
+    jit_fn = _get_partition_linear_jit()
+    if jit_fn is not None:
+        import jax.numpy as jnp
+
+        partition, _ = jit_fn(
+            jnp.asarray(mask_b),
+            jnp.asarray(xmap_b),
+            jnp.asarray(v_min),
+            jnp.asarray(v_max),
+            jnp.asarray(v_span),
+        )
+    else:
+        # Non-JIT path
+        # Round to 12 decimals to avoid IEEE 754 bin-edge misassignment
+        xmap_r = backend.round(xmap_b, decimals=12)
+        v_span_r = backend.round(v_span, decimals=12)
+        v_max_r: Any = backend.round(backend.array(v_max), decimals=12)
+        partition = backend.digitize(xmap_r, v_span_r) * mask_b
+        partition = backend.where(partition > n_fine, backend.array(0), partition)
+        partition = backend.where(
+            (xmap_r == v_max_r) * mask_b, backend.array(n_fine), partition
         )
 
-        # Try JIT-compiled logarithmic partition
-        jit_fn = _get_partition_log_jit()
-        if jit_fn is not None:
-            import jax.numpy as jnp
-
-            mask_jax = jnp.asarray(mask_b)
-            xmap_jax = jnp.asarray(xmap_b)
-            v_span_jax = jnp.asarray(v_span)
-            partition, v_list = jit_fn(
-                mask_jax, xmap_jax, jnp.asarray(v_min), jnp.asarray(v_max), v_span_jax
-            )
-        else:
-            # Non-JIT path
-            v_list = backend.sqrt(v_span[1:] * v_span[:-1])
-            # Round to 12 decimals to avoid IEEE 754 bin-edge misassignment
-            xmap_b = backend.round(xmap_b, decimals=12)
-            v_span = backend.round(v_span, decimals=12)
-            v_max_r: Any = backend.round(backend.array(v_max), decimals=12)
-            partition = backend.digitize(xmap_b, v_span) * mask_b
-            partition = backend.where(partition > num_pts, backend.array(0), partition)
-            partition = backend.where(
-                (xmap_b == v_max_r) * mask_b, backend.array(num_pts), partition
-            )
-    else:
-        # Pre-compute v_span (needs concrete num_pts value)
-        v_span = backend.linspace(v_min, v_max, num_pts + 1)
-
-        # Try JIT-compiled linear partition
-        jit_fn = _get_partition_linear_jit()
-        if jit_fn is not None:
-            import jax.numpy as jnp
-
-            mask_jax = jnp.asarray(mask_b)
-            xmap_jax = jnp.asarray(xmap_b)
-            v_span_jax = jnp.asarray(v_span)
-            partition, v_list = jit_fn(
-                mask_jax, xmap_jax, jnp.asarray(v_min), jnp.asarray(v_max), v_span_jax
-            )
-        else:
-            # Non-JIT path
-            v_list = (v_span[1:] + v_span[:-1]) / 2.0
-            # Round to 12 decimals to avoid IEEE 754 bin-edge misassignment
-            xmap_b = backend.round(xmap_b, decimals=12)
-            v_span = backend.round(v_span, decimals=12)
-            v_max_r = backend.round(backend.array(v_max), decimals=12)
-            partition = backend.digitize(xmap_b, v_span) * mask_b
-            partition = backend.where(partition > num_pts, backend.array(0), partition)
-            partition = backend.where(
-                (xmap_b == v_max_r) * mask_b, backend.array(num_pts), partition
-            )
-
-    # Convert to NumPy for output (I/O boundary)
-    # Cast to Any to satisfy static check if needed
+    # Convert to NumPy for output (I/O boundary); astype copies, so it is writable
     partition_np = ensure_numpy(partition).astype(np.uint32)
-    v_list_np = ensure_numpy(v_list)
+    partition_np = _repair_edge_labels(
+        partition_np,
+        ensure_numpy(xmap_b),
+        ensure_numpy(mask_b) > 0,
+        ensure_numpy(v_span),
+        n_fine,
+    )
+    # collapse `subdivisions` fine bins into one; 0 stays 0
+    partition_np = np.where(
+        partition_np > 0, (partition_np - 1) // subdivisions + 1, 0
+    ).astype(np.uint32)
+    edges = ensure_numpy(v_span)[::subdivisions]
+    v_list_np = (edges[1:] + edges[:-1]) / 2.0
+    if logarithmic:
+        with np.errstate(over="ignore"):  # can round to inf at the float maximum
+            v_list_np = np.clip(10.0**v_list_np, x_lo, x_hi)
 
-    if map_name == "phi" and symmetry_fold > 1:
+    if map_name in ANGULAR_AXES and symmetry_fold > 1:
         valid = (mask > 0) & (partition_np != 0)
         offset = 0.0 if phi_offset is None else phi_offset
-        shifted = (xmap[valid].astype(np.float64) + offset) % 360.0
-        sector_width = 360.0 / symmetry_fold
-        sectors = np.minimum(shifted / sector_width, symmetry_fold - 1).astype(np.int64)
+        units = ((xmap[valid].astype(np.float64) + offset) % 360.0) * symmetry_fold
+        units = np.where(
+            360.0 - units % 360.0 < 1e-9, np.round(units / 360.0) * 360.0, units
+        ) % (360.0 * symmetry_fold)
+        sectors = (units // 360.0).astype(np.int64)
+        shifted = units / symmetry_fold
         pairs, pair_indices, counts = np.unique(
             np.column_stack((partition_np[valid], sectors)),
             axis=0,
@@ -389,17 +357,22 @@ def generate_partition(
     style: str = "linear",
     phi_offset: float | None = None,
     symmetry_fold: int = 1,
+    subdivisions: int = 1,
 ) -> dict[str, str | int | np.ndarray]:
     """Generate a partition map for X-ray scattering analysis.
 
     Args:
-        map_name: Name of the map ("q", "phi", "x", "y")
+        map_name: Name of the map ("q", "phi", "ephi", "x", "y")
         mask: 2D boolean mask array (True = valid)
         xmap: 2D array of values to partition
         num_pts: Number of partition bins
-        style: Binning style - "linear" or "logarithmic"
-        phi_offset: Offset for phi angle (only for phi map)
-        symmetry_fold: Symmetry fold for phi partitioning
+        style: Binning style - "linear" or "logarithmic" (any map; logarithmic
+            bins log10(value) and leaves non-positive values unlabelled)
+        phi_offset: Angle offset in degrees, taken modulo 360 (angular maps only)
+        symmetry_fold: Symmetry fold (angular maps only)
+        subdivisions: Label on the grid of num_pts * subdivisions bins and merge
+            each run of `subdivisions` bins, so the result nests exactly with a
+            call for num_pts * subdivisions bins
 
     Returns:
         Dictionary with keys:
@@ -407,9 +380,27 @@ def generate_partition(
             - num_pts: Number of bins
             - partition: 2D array of bin labels (1-indexed, 0=masked)
             - v_list: Array of bin center values
+
+    Raises:
+        PartitionValidationError: subdivisions is not a positive integer.
     """
+    if (
+        isinstance(subdivisions, bool)
+        or not isinstance(subdivisions, (int, np.integer))
+        or subdivisions < 1
+    ):
+        raise PartitionValidationError(
+            f"subdivisions must be a positive integer, got {subdivisions!r}"
+        )
     return _generate_partition_backend(
-        map_name, mask, xmap, num_pts, style, phi_offset, symmetry_fold
+        map_name,
+        mask,
+        xmap,
+        num_pts,
+        style,
+        phi_offset,
+        symmetry_fold,
+        int(subdivisions),
     )
 
 
@@ -418,24 +409,13 @@ def _combine_partitions_backend(
     pack2: dict[str, str | int | np.ndarray],
     prefix: str = "dynamic",
 ) -> dict[str, list | np.ndarray]:
-    """Backend-accelerated partition combination.
-
-    Uses the backend abstraction layer for GPU acceleration when available.
-    """
-    backend = get_backend()
-
-    p1: NDArray[Any] = backend.array(pack1["partition"].astype(np.int64))  # type: ignore
-    p2: NDArray[Any] = backend.array(pack2["partition"].astype(np.int64))  # type: ignore
-    num_pts2 = int(pack2["num_pts"])
-
-    # Convert to zero-based indexing, merge, convert back
-    partition = (p1 - 1) * num_pts2 + (p2 - 1) + 1
-
-    # Clip to ensure non-negative
-    partition = backend.clip(partition, 0, np.inf)
-
-    # Convert to NumPy for unique operation (complex)
-    partition_np = ensure_numpy(partition).astype(np.int64)
+    """Combine two label maps; a pixel is 0 when either label is 0."""
+    # NumPy int64: exact for large indices, and 0 wherever either axis is unlabelled
+    p1 = np.asarray(pack1["partition"]).astype(np.int64)
+    p2 = np.asarray(pack2["partition"]).astype(np.int64)
+    partition_np = np.where(
+        (p1 > 0) & (p2 > 0), (p1 - 1) * int(pack2["num_pts"]) + p2, 0
+    )
 
     start_index = np.min(partition_np)
     unique_idx, inverse = np.unique(partition_np, return_inverse=True)

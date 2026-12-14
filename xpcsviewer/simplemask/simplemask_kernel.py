@@ -1378,7 +1378,7 @@ class SimpleMaskKernel:
             self.mask,
             self.qmap[name1],
             dp_num,
-            style=style,
+            style="linear",
             phi_offset=phi_offset,
             symmetry_fold=symmetry_fold,
         )
@@ -1393,7 +1393,7 @@ class SimpleMaskKernel:
             self.mask,
             self.qmap[name1],
             sp_num,
-            style=style,
+            style="linear",
             phi_offset=phi_offset,
             symmetry_fold=symmetry_fold,
         )
