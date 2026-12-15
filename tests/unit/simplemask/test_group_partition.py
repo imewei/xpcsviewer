@@ -403,3 +403,13 @@ def test_combine_refuses_indices_beyond_int64():
     }
     with pytest.raises(PartitionValidationError, match="int64"):
         utils.combine_partitions(pack, pack)
+
+
+def test_offset_on_a_non_angular_axis_is_ignored_even_when_huge():
+    x = np.array([[1.0, 2.0]])
+    mask = np.ones((1, 2), bool)
+    out = generate_partition("q", mask, x, 2, phi_offset=10**400)
+    assert (
+        out["partition"].tolist()
+        == generate_partition("q", mask, x, 2)["partition"].tolist()
+    )

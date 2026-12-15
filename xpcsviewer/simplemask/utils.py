@@ -183,11 +183,9 @@ def _generate_partition_backend(
     values = np.asarray(xmap, dtype=np.float64)
     binned = np.asarray(mask) > 0
 
-    if phi_offset is not None:
-        phi_offset = float(phi_offset) % 360.0
-
     if map_name in ANGULAR_AXES:
         if phi_offset is not None:
+            phi_offset = float(phi_offset) % 360.0
             # one direction, so one number before the offset: the two sums round apart
             values = np.where(values == 180.0, -180.0, values)
         offset_input = values  # the sector pass below adds the offset to these
