@@ -331,8 +331,8 @@ def generate_partition(
             - v_list: Array of bin center values
 
     Raises:
-        PartitionValidationError: subdivisions is not a positive integer, or
-            on an angular map phi_offset is not finite or symmetry_fold is not
+        PartitionValidationError: num_pts is below 1, subdivisions is not a
+            positive integer, or on an angular map phi_offset is not finite or symmetry_fold is not
             integer-valued, at least 1 and below 2**32.
     """
     if map_name in ANGULAR_AXES:
@@ -352,11 +352,14 @@ def generate_partition(
         raise PartitionValidationError(
             f"subdivisions must be a positive integer, got {subdivisions!r}"
         )
+    num_pts = operator.index(num_pts)  # a NumPy uint8 count would wrap below
+    if num_pts < 1:
+        raise PartitionValidationError(f"num_pts must be at least 1, got {num_pts}")
     return _generate_partition_backend(
         map_name,
         mask,
         xmap,
-        operator.index(num_pts),  # a NumPy uint8 count would wrap in the arithmetic
+        num_pts,
         style,
         phi_offset,
         symmetry_fold,
@@ -392,7 +395,8 @@ def generate_group_partitions(
         ``v_list`` entries of the same slice.
 
     Raises:
-        PartitionValidationError: a group id is repeated or not positive,
+        PartitionValidationError: no group id is given, a group id is repeated or
+            not positive,
             ``num_pts`` is below 1, ``group_labels`` is not an integer array of
             the mask's shape, the bins over all groups do not fit 32-bit labels,
             a group has no pixel in ``mask``, or subdivisions is not a positive
@@ -406,6 +410,8 @@ def generate_group_partitions(
             f"group labels must be integers of shape {valid.shape}, "
             f"got {group_labels.dtype} of shape {group_labels.shape}"
         )
+    if len(group_ids) == 0:
+        raise PartitionValidationError("no groups defined")
     # operator.index refuses floats, which would compare equal to a neighbouring
     # integer label above 2**53
     group_ids = [operator.index(i) for i in group_ids]

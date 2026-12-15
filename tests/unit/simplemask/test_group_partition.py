@@ -373,3 +373,12 @@ def test_helper_refuses_float_ids_and_empty_bin_counts():
     assert out["partition"].tolist() == [[1, 0]]
     with pytest.raises(PartitionValidationError, match="at least 1"):
         generate_group_partitions("q", mask, np.ones((1, 2), np.int32), [1], x, 0)
+
+
+def test_empty_group_list_and_zero_bins_have_clear_errors():
+    x = np.array([[1.0, 2.0]])
+    mask = np.ones((1, 2), bool)
+    with pytest.raises(PartitionValidationError, match="no groups"):
+        generate_group_partitions("q", mask, np.ones((1, 2), np.int32), [], x, 2)
+    with pytest.raises(PartitionValidationError, match="at least 1"):
+        generate_partition("q", mask, x, 0)
