@@ -286,3 +286,53 @@ def test_has_group_labels_follows_the_stored_labels(kernel9, monkeypatch):
     assert kernel9.has_group_labels()
     kernel9.mask_kernel = None
     assert not kernel9.has_group_labels()
+
+
+def test_each_group_is_binned_on_its_bounding_box_only(monkeypatch):
+    shapes = []
+    real = utils.generate_partition
+
+    def spy(name, mask, *args, **kwargs):
+        shapes.append(mask.shape)
+        return real(name, mask, *args, **kwargs)
+
+    monkeypatch.setattr(utils, "generate_partition", spy)
+    labels = np.zeros((6, 8), np.int32)
+    labels[1:3, 0:2] = 1
+    labels[4, 3:8] = 2
+    x = np.arange(48.0).reshape(6, 8)
+    utils.generate_group_partitions("q", labels > 0, labels, [1, 2], x, 2)
+    assert shapes == [(2, 2), (1, 5)]
+
+
+@pytest.mark.parametrize(
+    "name,kwargs",
+    [
+        ("q", {"style": "logarithmic", "subdivisions": 3}),
+        ("phi", {"phi_offset": 30.0, "symmetry_fold": 2}),
+    ],
+)
+def test_cropping_to_a_group_does_not_change_labels_or_centres(name, kwargs):
+    yy, xx = np.mgrid[0:40, 0:50].astype(float)
+    dx, dy = xx - 21.3, yy - 17.7
+    x = np.hypot(dx, dy) if name == "q" else np.degrees(np.arctan2(dy, dx))
+    labels = np.zeros((40, 50), np.int32)
+    labels[2:20, 3:30] = 1
+    labels[15:38, 25:48] = 2  # the two boxes overlap
+    mask = (labels > 0) & ((xx + yy) % 7 != 0)
+    out = generate_group_partitions(name, mask, labels, [1, 2], x, 4, **kwargs)
+    expected = np.zeros((40, 50), np.uint32)
+    centres = []
+    for i, group in enumerate([1, 2]):
+        whole = generate_partition(name, mask & (labels == group), x, 4, **kwargs)
+        member = whole["partition"] > 0
+        expected[member] = whole["partition"][member] + 4 * i
+        centres.append(whole["v_list"])
+    assert np.array_equal(out["partition"], expected)
+    assert np.array_equal(out["v_list"], np.concatenate(centres))
+
+
+def test_helper_refuses_an_xmap_of_another_shape():
+    labels = np.ones((1, 5), np.int32)
+    with pytest.raises(PartitionValidationError, match="xmap of shape"):
+        generate_group_partitions("q", labels > 0, labels, [1], np.ones((2, 9)), 2)

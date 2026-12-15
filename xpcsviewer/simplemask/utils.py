@@ -403,6 +403,11 @@ def generate_group_partitions(
             f"group labels must be integers of shape {valid.shape}, "
             f"got {group_labels.dtype} of shape {group_labels.shape}"
         )
+    xmap = np.asarray(xmap)
+    if xmap.shape != valid.shape:  # the slicing below would hide a mismatch
+        raise PartitionValidationError(
+            f"xmap of shape {xmap.shape} does not match the mask's {valid.shape}"
+        )
     if len(group_ids) * int(num_pts) >= 2**32:
         raise PartitionValidationError(
             f"{len(group_ids)} groups x {num_pts} bins do not fit the 32-bit labels"
@@ -413,10 +418,12 @@ def generate_group_partitions(
         region = valid & (group_labels == group_id)
         if not region.any():
             raise PartitionValidationError(f"group {group_id} has no pixel in the mask")
+        # bin the group's bounding box only: the same pixels in the same order
+        box = tuple(slice(ix.min(), ix.max() + 1) for ix in np.nonzero(region))
         pack = generate_partition(
             map_name,
-            region,
-            xmap,
+            region[box],
+            xmap[box],
             num_pts,
             style,
             phi_offset,
@@ -424,7 +431,7 @@ def generate_group_partitions(
             subdivisions,
         )
         labels = np.asarray(pack["partition"])
-        partition[labels > 0] = labels[labels > 0] + i * num_pts
+        partition[box][labels > 0] = labels[labels > 0] + i * num_pts
         v_lists.append(pack["v_list"])
 
     return {
