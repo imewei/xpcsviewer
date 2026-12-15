@@ -332,7 +332,7 @@ def generate_partition(
 
     Raises:
         PartitionValidationError: num_pts is below 1, subdivisions is not a
-            positive integer, or on an angular map phi_offset is not finite or symmetry_fold is not
+            positive integer, num_pts x subdivisions reaches 2**32, or on an angular map phi_offset is not finite or symmetry_fold is not
             integer-valued, at least 1 and below 2**32.
     """
     if map_name in ANGULAR_AXES:
@@ -355,6 +355,10 @@ def generate_partition(
     num_pts = operator.index(num_pts)  # a NumPy uint8 count would wrap below
     if num_pts < 1:
         raise PartitionValidationError(f"num_pts must be at least 1, got {num_pts}")
+    if num_pts * int(subdivisions) >= 2**32:  # the fine labels are 32-bit
+        raise PartitionValidationError(
+            f"{num_pts} bins x {subdivisions} subdivisions do not fit the 32-bit labels"
+        )
     return _generate_partition_backend(
         map_name,
         mask,
@@ -483,13 +487,19 @@ def combine_partitions(
             - {prefix}_v_list_dim0: Bin centers for first dimension
             - {prefix}_v_list_dim1: Bin centers for second dimension
             - {prefix}_index_mapping: Unique partition indices
+
+    Raises:
+        PartitionValidationError: the two bin counts multiply beyond int64.
     """
+    n1, n2 = int(pack1["num_pts"]), int(pack2["num_pts"])
+    if n1 * n2 > np.iinfo(np.int64).max:  # the flattened index would wrap
+        raise PartitionValidationError(
+            f"{n1} x {n2} bins do not fit the int64 combined index"
+        )
     # NumPy int64: exact for large indices, and 0 wherever either axis is unlabelled
     p1 = np.asarray(pack1["partition"]).astype(np.int64)
     p2 = np.asarray(pack2["partition"]).astype(np.int64)
-    partition_np = np.where(
-        (p1 > 0) & (p2 > 0), (p1 - 1) * int(pack2["num_pts"]) + p2, 0
-    )
+    partition_np = np.where((p1 > 0) & (p2 > 0), (p1 - 1) * n2 + p2, 0)
 
     start_index = np.min(partition_np)
     unique_idx, inverse = np.unique(partition_np, return_inverse=True)

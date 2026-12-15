@@ -382,3 +382,24 @@ def test_empty_group_list_and_zero_bins_have_clear_errors():
         generate_group_partitions("q", mask, np.ones((1, 2), np.int32), [], x, 2)
     with pytest.raises(PartitionValidationError, match="at least 1"):
         generate_partition("q", mask, x, 0)
+
+
+def test_fine_grid_that_overflows_uint32_is_refused_before_binning(monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("the binning engine was called")
+
+    monkeypatch.setattr(utils, "_generate_partition_backend", fail)
+    x = np.array([[1.0, 2.0]])
+    with pytest.raises(PartitionValidationError, match="32-bit"):
+        generate_partition("q", np.ones((1, 2), bool), x, 2, subdivisions=2**31)
+
+
+def test_combine_refuses_indices_beyond_int64():
+    top = 2**32 - 1
+    pack = {
+        "num_pts": top,
+        "partition": np.array([[top]], np.uint32),
+        "v_list": np.zeros(1),
+    }
+    with pytest.raises(PartitionValidationError, match="int64"):
+        utils.combine_partitions(pack, pack)
