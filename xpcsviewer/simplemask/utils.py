@@ -120,15 +120,13 @@ def _get_partition_linear_jit():
         @jax.jit
         def _partition_linear_core(
             mask_b: Any, xmap_b: Any, v_min: Any, v_max: Any, v_span: Any
-        ) -> tuple[Any, Any]:
+        ) -> Any:
             """JIT-compiled linear partition core computation.
 
             Note: v_span is pre-computed outside JIT since linspace needs
             a concrete value for num_pts.
             """
             num_pts = v_span.shape[0] - 1
-            v_list = (v_span[1:] + v_span[:-1]) / 2.0
-
             # Round to 12 decimals to avoid IEEE 754 bin-edge misassignment
             xmap_b = jnp.round(xmap_b, decimals=12)
             v_span = jnp.round(v_span, decimals=12)
@@ -139,7 +137,7 @@ def _get_partition_linear_jit():
             partition = jnp.where(partition > num_pts, 0, partition)
             partition = jnp.where((xmap_b == v_max) * mask_b, num_pts, partition)
 
-            return partition, v_list
+            return partition
 
         _PARTITION_JIT_CACHE[cache_key] = _partition_linear_core
         logger.debug("Created JIT-compiled linear partition function")
@@ -234,7 +232,7 @@ def _generate_partition_backend(
     if jit_fn is not None:
         import jax.numpy as jnp
 
-        partition, _ = jit_fn(
+        partition = jit_fn(
             jnp.asarray(mask_b),
             jnp.asarray(xmap_b),
             jnp.asarray(v_min),
@@ -426,12 +424,28 @@ def generate_group_partitions(
     }
 
 
-def _combine_partitions_backend(
+def combine_partitions(
     pack1: dict[str, str | int | np.ndarray],
     pack2: dict[str, str | int | np.ndarray],
     prefix: str = "dynamic",
 ) -> dict[str, list | np.ndarray]:
-    """Combine two label maps; a pixel is 0 when either label is 0."""
+    """Combine two partition maps into a single partition space.
+
+    A pixel is 0 when either label is 0.
+
+    Args:
+        pack1: First partition dictionary (e.g., Q partition)
+        pack2: Second partition dictionary (e.g., phi partition)
+        prefix: Prefix for output keys ("dynamic" or "static")
+
+    Returns:
+        Dictionary with combined partition:
+            - {prefix}_num_pts: [num_pts1, num_pts2]
+            - {prefix}_roi_map: Combined 2D partition array
+            - {prefix}_v_list_dim0: Bin centers for first dimension
+            - {prefix}_v_list_dim1: Bin centers for second dimension
+            - {prefix}_index_mapping: Unique partition indices
+    """
     # NumPy int64: exact for large indices, and 0 wherever either axis is unlabelled
     p1 = np.asarray(pack1["partition"]).astype(np.int64)
     p2 = np.asarray(pack2["partition"]).astype(np.int64)
@@ -454,29 +468,6 @@ def _combine_partitions_backend(
         f"{prefix}_v_list_dim1": ensure_numpy(pack2["v_list"]),
         f"{prefix}_index_mapping": unique_idx[unique_idx >= 1] - 1,
     }
-
-
-def combine_partitions(
-    pack1: dict[str, str | int | np.ndarray],
-    pack2: dict[str, str | int | np.ndarray],
-    prefix: str = "dynamic",
-) -> dict[str, list | np.ndarray]:
-    """Combine two partition maps into a single partition space.
-
-    Args:
-        pack1: First partition dictionary (e.g., Q partition)
-        pack2: Second partition dictionary (e.g., phi partition)
-        prefix: Prefix for output keys ("dynamic" or "static")
-
-    Returns:
-        Dictionary with combined partition:
-            - {prefix}_num_pts: [num_pts1, num_pts2]
-            - {prefix}_roi_map: Combined 2D partition array
-            - {prefix}_v_list_dim0: Bin centers for first dimension
-            - {prefix}_v_list_dim1: Bin centers for second dimension
-            - {prefix}_index_mapping: Unique partition indices
-    """
-    return _combine_partitions_backend(pack1, pack2, prefix)
 
 
 class PartitionValidationError(ValueError):
