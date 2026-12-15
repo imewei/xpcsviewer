@@ -393,10 +393,11 @@ def generate_group_partitions(
 
     Raises:
         PartitionValidationError: a group id is repeated or not positive,
-            ``group_labels``
-            is not an integer array of the mask's shape, the bins over all groups do not fit 32-bit labels,
+            ``num_pts`` is below 1, ``group_labels`` is not an integer array of
+            the mask's shape, the bins over all groups do not fit 32-bit labels,
             a group has no pixel in ``mask``, or subdivisions is not a positive
             integer.
+        TypeError: a group id or ``num_pts`` is not an integer.
     """
     valid = np.asarray(mask) > 0
     group_labels = np.asarray(group_labels)
@@ -405,12 +406,17 @@ def generate_group_partitions(
             f"group labels must be integers of shape {valid.shape}, "
             f"got {group_labels.dtype} of shape {group_labels.shape}"
         )
+    # operator.index refuses floats, which would compare equal to a neighbouring
+    # integer label above 2**53
+    group_ids = [operator.index(i) for i in group_ids]
     # 0 marks pixels in no group; a repeated id would overwrite its own labels
     if len(set(group_ids)) != len(group_ids) or any(i <= 0 for i in group_ids):
         raise PartitionValidationError(
             f"group ids must be positive and distinct, got {group_ids!r}"
         )
     num_pts = operator.index(num_pts)  # as in generate_partition
+    if num_pts < 1:
+        raise PartitionValidationError(f"num_pts must be at least 1, got {num_pts}")
     xmap = np.asarray(xmap)
     if xmap.shape != valid.shape:  # the slicing below would hide a mismatch
         raise PartitionValidationError(

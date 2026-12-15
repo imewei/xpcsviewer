@@ -361,3 +361,15 @@ def test_helper_refuses_duplicate_group_ids():
     labels = np.ones((1, 5), np.int32)
     with pytest.raises(PartitionValidationError, match="positive and distinct"):
         generate_group_partitions("q", labels > 0, labels, [1, 1], ROW, 2)
+
+
+def test_helper_refuses_float_ids_and_empty_bin_counts():
+    x = np.array([[1.0, 2.0]])
+    mask = np.ones((1, 2), bool)
+    big = np.array([[2**53, 2**53 + 1]], np.uint64)
+    with pytest.raises(TypeError):  # float(2**53) would match both labels
+        generate_group_partitions("q", mask, big, [float(2**53)], x, 1)
+    out = generate_group_partitions("q", mask, big, [2**53], x, 1)
+    assert out["partition"].tolist() == [[1, 0]]
+    with pytest.raises(PartitionValidationError, match="at least 1"):
+        generate_group_partitions("q", mask, np.ones((1, 2), np.int32), [1], x, 0)
