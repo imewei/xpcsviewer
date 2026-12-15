@@ -336,3 +336,10 @@ def test_helper_refuses_an_xmap_of_another_shape():
     labels = np.ones((1, 5), np.int32)
     with pytest.raises(PartitionValidationError, match="xmap of shape"):
         generate_group_partitions("q", labels > 0, labels, [1], np.ones((2, 9)), 2)
+
+
+@pytest.mark.parametrize("group_ids", [[0], [1, -1]])
+def test_helper_refuses_an_id_that_means_no_group(group_ids):
+    labels = np.zeros((1, 5), np.int32)
+    with pytest.raises(PartitionValidationError, match="group ids must be positive"):
+        generate_group_partitions("q", np.ones((1, 5), bool), labels, group_ids, ROW, 2)

@@ -391,8 +391,8 @@ def generate_group_partitions(
         ``v_list`` entries of the same slice.
 
     Raises:
-        PartitionValidationError: ``group_labels`` is not an integer array of
-            the mask's shape, the bins over all groups do not fit 32-bit labels,
+        PartitionValidationError: a group id is not positive, ``group_labels``
+            is not an integer array of the mask's shape, the bins over all groups do not fit 32-bit labels,
             a group has no pixel in ``mask``, or subdivisions is not a positive
             integer.
     """
@@ -403,6 +403,8 @@ def generate_group_partitions(
             f"group labels must be integers of shape {valid.shape}, "
             f"got {group_labels.dtype} of shape {group_labels.shape}"
         )
+    if any(group_id <= 0 for group_id in group_ids):  # 0 marks pixels in no group
+        raise PartitionValidationError(f"group ids must be positive, got {group_ids!r}")
     xmap = np.asarray(xmap)
     if xmap.shape != valid.shape:  # the slicing below would hide a mismatch
         raise PartitionValidationError(
