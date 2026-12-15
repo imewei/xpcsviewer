@@ -183,3 +183,9 @@ def test_ephi_keeps_a_tiny_angle_and_wraps_only_plus_180():
     y = np.array([1e-16, 0.0, -0.0, 0.0])
     _, ephi = ellipse_coordinates(fit, x, y)
     assert ephi.tolist() == [np.degrees(np.arctan2(1e-16, 1.0)), -180.0, -180.0, 0.0]
+
+
+def test_ellipse_with_no_pixel_left_says_what_was_excluded(kernel9):
+    kernel9.mask = np.zeros((9, 9), bool)
+    with pytest.raises(PartitionValidationError, match="no pixel left"):
+        kernel9.compute_partition("ellipse", 2, 4, 1, 1)

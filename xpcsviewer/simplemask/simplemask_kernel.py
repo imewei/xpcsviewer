@@ -1495,7 +1495,7 @@ class SimpleMaskKernel:
                     )
                     fits.append(dataclasses.asdict(fit))
                 record["ellipse"] = fits
-            else:
+            elif base.any():  # if not, the check below says what was excluded
                 fit = fit_ellipse(base)
                 values = list(ellipse_coordinates(fit, *values))
                 record["ellipse"] = dataclasses.asdict(fit)

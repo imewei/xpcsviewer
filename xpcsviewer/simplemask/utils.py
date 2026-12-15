@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import math
+import operator
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -355,7 +356,7 @@ def generate_partition(
         map_name,
         mask,
         xmap,
-        num_pts,
+        operator.index(num_pts),  # a NumPy uint8 count would wrap in the arithmetic
         style,
         phi_offset,
         symmetry_fold,
@@ -391,7 +392,8 @@ def generate_group_partitions(
         ``v_list`` entries of the same slice.
 
     Raises:
-        PartitionValidationError: a group id is not positive, ``group_labels``
+        PartitionValidationError: a group id is repeated or not positive,
+            ``group_labels``
             is not an integer array of the mask's shape, the bins over all groups do not fit 32-bit labels,
             a group has no pixel in ``mask``, or subdivisions is not a positive
             integer.
@@ -403,14 +405,18 @@ def generate_group_partitions(
             f"group labels must be integers of shape {valid.shape}, "
             f"got {group_labels.dtype} of shape {group_labels.shape}"
         )
-    if any(group_id <= 0 for group_id in group_ids):  # 0 marks pixels in no group
-        raise PartitionValidationError(f"group ids must be positive, got {group_ids!r}")
+    # 0 marks pixels in no group; a repeated id would overwrite its own labels
+    if len(set(group_ids)) != len(group_ids) or any(i <= 0 for i in group_ids):
+        raise PartitionValidationError(
+            f"group ids must be positive and distinct, got {group_ids!r}"
+        )
+    num_pts = operator.index(num_pts)  # as in generate_partition
     xmap = np.asarray(xmap)
     if xmap.shape != valid.shape:  # the slicing below would hide a mismatch
         raise PartitionValidationError(
             f"xmap of shape {xmap.shape} does not match the mask's {valid.shape}"
         )
-    if len(group_ids) * int(num_pts) >= 2**32:
+    if len(group_ids) * num_pts >= 2**32:
         raise PartitionValidationError(
             f"{len(group_ids)} groups x {num_pts} bins do not fit the 32-bit labels"
         )

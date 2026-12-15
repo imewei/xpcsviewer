@@ -343,3 +343,21 @@ def test_helper_refuses_an_id_that_means_no_group(group_ids):
     labels = np.zeros((1, 5), np.int32)
     with pytest.raises(PartitionValidationError, match="group ids must be positive"):
         generate_group_partitions("q", np.ones((1, 5), bool), labels, group_ids, ROW, 2)
+
+
+def test_numpy_integer_counts_do_not_wrap():
+    x = np.arange(512.0).reshape(1, 512)
+    mask = np.ones_like(x, bool)
+    pack = generate_partition("q", mask, x, np.uint8(128), subdivisions=2)
+    assert len(pack["v_list"]) == 128 and pack["partition"].min() > 0
+    labels = np.ones((1, 512), np.int32)
+    labels[0, 256:] = 2
+    out = generate_group_partitions("q", mask, labels, [1, 2], x, np.uint8(200))
+    assert out["num_pts"] == 400 == len(out["v_list"])
+    assert out["partition"].max() == 400
+
+
+def test_helper_refuses_duplicate_group_ids():
+    labels = np.ones((1, 5), np.int32)
+    with pytest.raises(PartitionValidationError, match="positive and distinct"):
+        generate_group_partitions("q", labels > 0, labels, [1, 1], ROW, 2)
