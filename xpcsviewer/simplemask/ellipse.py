@@ -28,9 +28,13 @@ def fit_ellipse(region: np.ndarray) -> EllipseFit:
     """Fit an ellipse to the second moments of the True pixels of ``region``.
 
     Raises:
-        PartitionValidationError: fewer than 3 pixels, all pixels on one line,
-            or an image too large for the int64 sums.
+        PartitionValidationError: ``region`` is not 2-D, fewer than 3 pixels,
+            all pixels on one line, or an image too large for the int64 sums.
     """
+    if region.ndim != 2:
+        raise PartitionValidationError(
+            f"cannot fit an ellipse: region must be 2-D, got {region.ndim}-D"
+        )
     if region.size * max(region.shape) ** 2 >= 2**62:  # the int64 sums would overflow
         raise PartitionValidationError(
             f"cannot fit an ellipse: image {region.shape} is too large"
@@ -43,9 +47,13 @@ def fit_ellipse(region: np.ndarray) -> EllipseFit:
     syy = n * int((rows * rows).sum()) - sum_y * sum_y
     sxy = n * int((cols * rows).sum()) - sum_x * sum_y
     det = sxx * syy - sxy * sxy
-    if n < 3 or det == 0:
+    if n < 3:
         raise PartitionValidationError(
-            f"cannot fit an ellipse: {n} pixel(s), fewer than 3 or all on one line"
+            f"cannot fit an ellipse: {n} pixel(s), fewer than 3"
+        )
+    if det == 0:
+        raise PartitionValidationError(
+            f"cannot fit an ellipse: the {n} pixels are all on one line"
         )
     # the exact integers can exceed int64
     diff, cross = float(syy - sxx), float(2 * sxy)
@@ -77,5 +85,7 @@ def ellipse_coordinates(
     u = dx * np.cos(theta) + dy * np.sin(theta)
     v = -dx * np.sin(theta) + dy * np.cos(theta)
     eq = np.hypot(u / (fit.major / 2), v / (fit.minor / 2))
-    ephi = (np.degrees(np.arctan2(v, u)) + 180.0) % 360.0 - 180.0
+    ephi = np.degrees(np.arctan2(v, u))  # in [-180, 180]
+    # wrap +180 only: adding 180 to a small angle and taking it off loses digits
+    ephi = np.where(ephi >= 180.0, ephi - 360.0, ephi)
     return eq, np.where(eq == 0, 0.0, ephi)

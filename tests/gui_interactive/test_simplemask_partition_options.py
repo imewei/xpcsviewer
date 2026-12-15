@@ -79,6 +79,7 @@ def test_compute_with_per_group_bins_each_group(partition_window, monkeypatch):
     labels[:, :4] = 1
     labels[:, 5:] = 2
     monkeypatch.setattr(w.kernel, "group_labels", lambda: labels)
+    monkeypatch.setattr(w.kernel, "has_group_labels", lambda: True)
     w._refresh_mask_display()
     w.check_per_group.setChecked(True)
     w.btn_compute_partition.click()
@@ -260,6 +261,9 @@ def test_per_group_follows_group_labels_on_refresh(partition_window, monkeypatch
     labels[:, :4] = 1
     state = {"labels": labels}
     monkeypatch.setattr(w.kernel, "group_labels", lambda: state["labels"])
+    monkeypatch.setattr(
+        w.kernel, "has_group_labels", lambda: state["labels"] is not None
+    )
     w._refresh_mask_display()  # what Apply, Undo, Redo and Reset call
     assert w.check_per_group.isEnabled()
     w.check_per_group.setChecked(True)
@@ -300,6 +304,7 @@ def _grouped(w, monkeypatch):
     labels[:, :4] = 1
     labels[:, 4:] = 2
     monkeypatch.setattr(w.kernel, "group_labels", lambda: labels)
+    monkeypatch.setattr(w.kernel, "has_group_labels", lambda: True)
     w._refresh_mask_display()
 
 
@@ -366,3 +371,16 @@ def test_general_axes_offset_and_fold_reach_the_computation(partition_window):
     record = w.kernel.partition_options
     used = (record["axes"], record["phi_offset"], record["symmetry_fold"])
     assert used == (["x", "phi"], 30.0, 2)
+
+
+def test_a_kernel_refusal_is_shown_in_the_dialog(partition_window, monkeypatch):
+    shown = []
+    monkeypatch.setattr(
+        "xpcsviewer.simplemask.simplemask_window.QMessageBox.warning",
+        lambda parent, title, text: shown.append((title, text)),
+    )
+    w = partition_window
+    w.combo_partition_mode.setCurrentText("general")
+    w.combo_axis1.setCurrentText("q")  # q twice: the kernel refuses
+    w.btn_compute_partition.click()
+    assert shown == [("Partition Not Valid", "axes must differ, got ('q', 'q')")]

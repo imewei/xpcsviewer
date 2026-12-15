@@ -1190,6 +1190,13 @@ class SimpleMaskKernel:
         labels = self.mask_kernel.current_group_labels() if self.mask_kernel else None
         return None if labels is None else labels.copy()
 
+    def has_group_labels(self) -> bool:
+        """Whether ``group_labels()`` would return labels, without copying them."""
+        return (
+            self.mask_kernel is not None
+            and self.mask_kernel.current_group_labels() is not None
+        )
+
     def clear_drawings(self) -> None:
         """Remove the pending drawing ROIs."""
         if self.hdl is not None:
@@ -1452,11 +1459,11 @@ class SimpleMaskKernel:
                     "do not fit the 32-bit labels"
                 )
 
-            def require_every_group(region: np.ndarray) -> None:
+            def require_every_group(region: np.ndarray, where: str) -> None:
                 empty = np.setdiff1d(group_ids, raw[region])
                 if empty.size:
                     raise PartitionValidationError(
-                        f"group {empty[0]} has no pixel in the effective mask"
+                        f"group {empty[0]} has no pixel in the {where}"
                     )
 
         # The effective mask; the editor's applied mask stays as it is
@@ -1467,7 +1474,7 @@ class SimpleMaskKernel:
         base = finite
         if options.per_group:
             base = finite & (raw > 0)
-            require_every_group(base)
+            require_every_group(base, "mask with finite axis values")
         if options.is_ellipse:
             # eq and ephi are derived from x and y by the fit, not Q-map keys
             if options.per_group:
@@ -1504,7 +1511,7 @@ class SimpleMaskKernel:
             "nonpositive": int(np.count_nonzero(base & ~effective)),
         }
         if options.per_group:
-            require_every_group(effective)
+            require_every_group(effective, "effective mask")
             record["group_count"] = len(group_ids)
         elif not effective.any():
             raise PartitionValidationError(

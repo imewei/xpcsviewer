@@ -1662,8 +1662,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             summary = f"Partition computed: {dq_count} dynamic bins"
             self.status_bar.showMessage(". ".join([summary, *notes]))
             logger.info(
-                f"Computed partition: {dq_count} dynamic Q-bins, "
-                f"{self.spin_sq_num.value()} static Q-bins"
+                f"Computed partition: {dq_count} dynamic bins, "
+                f"{self.spin_sq_num.value()} x {self.spin_sp_num.value()} static bins"
             )
         else:
             self.status_bar.showMessage(
@@ -1711,7 +1711,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self.spin_phi_offset.setEnabled(angular)
         self.spin_symmetry_fold.setEnabled(angular)
         self.check_per_group.setEnabled(
-            self.kernel is not None and self.kernel.group_labels() is not None
+            self.kernel is not None and self.kernel.has_group_labels()
         )
         group = cast(QWidget, self.spin_dq_num.parentWidget())
         layout = cast(QFormLayout, group.layout())

@@ -144,8 +144,13 @@ class PartitionOptions:
                 f"symmetry_fold={fold} must be less than 2**32"
             )
         try:
-            # NumPy's float() silently drops an imaginary part
-            if np.iscomplexobj(self.phi_offset):
+            # NumPy's float() silently drops an imaginary part. Read the dtype, not
+            # np.iscomplexobj: that calls __array__, which can raise anything.
+            dtype = getattr(self.phi_offset, "dtype", None)
+            if (
+                isinstance(self.phi_offset, complex)
+                or getattr(dtype, "kind", "") == "c"
+            ):
                 raise TypeError
             offset = float(self.phi_offset)
         except (TypeError, ValueError, OverflowError):

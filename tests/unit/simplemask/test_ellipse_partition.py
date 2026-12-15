@@ -157,3 +157,29 @@ def test_fit_angle_stays_below_180():  # Sxy < 0 far below Sxx - Syy: arctan2 ro
     region[:2] = True
     region[2, (width - 1) // 2 - 1] = True
     assert fit_ellipse(region).angle_deg == 0.0
+
+
+@pytest.mark.parametrize("region", [np.True_, np.ones(5, bool), np.ones((2, 2, 2))])
+def test_ellipse_refuses_a_region_that_is_not_2d(region):
+    with pytest.raises(PartitionValidationError, match="2-D"):
+        fit_ellipse(np.asarray(region))
+
+
+@pytest.mark.parametrize(
+    "region,message",
+    [
+        (np.eye(2, dtype=bool), r"2 pixel\(s\), fewer than 3$"),
+        (np.eye(4, dtype=bool), "the 4 pixels are all on one line$"),
+    ],
+)
+def test_degenerate_fit_names_its_cause(region, message):
+    with pytest.raises(PartitionValidationError, match=message):
+        fit_ellipse(region)
+
+
+def test_ephi_keeps_a_tiny_angle_and_wraps_only_plus_180():
+    fit = EllipseFit(x0=0.0, y0=0.0, angle_deg=0.0, major=2.0, minor=2.0, pixels=9)
+    x = np.array([1.0, -1.0, -1.0, 0.0])
+    y = np.array([1e-16, 0.0, -0.0, 0.0])
+    _, ephi = ellipse_coordinates(fit, x, y)
+    assert ephi.tolist() == [np.degrees(np.arctan2(1e-16, 1.0)), -180.0, -180.0, 0.0]

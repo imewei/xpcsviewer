@@ -157,3 +157,57 @@ def test_complex_offset_is_rejected(offset):
 
 def test_as_integer_is_exported():
     assert "as_integer" in partition_options.__all__
+
+
+def test_is_ellipse_only_for_the_ellipse_pair():
+    assert PartitionOptions(axes=("eq", "ephi")).is_ellipse
+    assert not PartitionOptions(axes=("ephi", "eq")).is_ellipse
+    assert not PartitionOptions().is_ellipse
+
+
+def test_to_json_dict_converts_numpy_values_to_plain_ones():
+    record = PartitionOptions(
+        axes=("phi", "q"),
+        dq_num=np.int64(2),
+        sq_num=np.uint8(4),
+        phi_offset=np.float32(1.5),
+        symmetry_fold=np.int32(3),
+    ).to_json_dict()
+    assert record == {
+        "mode": "general",
+        "axes": ["phi", "q"],
+        "dq_num": 2,
+        "sq_num": 4,
+        "dp_num": 36,
+        "sp_num": 360,
+        "style": "linear",
+        "phi_offset": 1.5,
+        "symmetry_fold": 3,
+        "per_group": False,
+    }
+    assert [type(record[k]) for k in ("dq_num", "phi_offset", "symmetry_fold")] == [
+        int,
+        float,
+        int,
+    ]
+
+
+def test_from_legacy_passes_values_through_unconverted():
+    offset = np.float32(1.5)
+    options = PartitionOptions.from_legacy(
+        "x-y", 2.5, "7", None, 0, "cubic", offset, True
+    )
+    assert options.dq_num == 2.5 and options.sq_num == "7" and options.sp_num == 0
+    assert options.style == "cubic" and options.phi_offset is offset
+    assert options.symmetry_fold is True
+    assert options.dp_num == PartitionOptions().dp_num  # None means the default
+
+
+class _RaisingArray:
+    def __array__(self, *args, **kwargs):
+        raise RuntimeError("no array")
+
+
+def test_an_offset_whose_array_conversion_raises_is_refused():
+    with pytest.raises(PartitionValidationError, match="phi_offset"):
+        PartitionOptions(phi_offset=_RaisingArray()).validate(KEYS)

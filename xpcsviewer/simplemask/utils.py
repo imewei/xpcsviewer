@@ -332,15 +332,16 @@ def generate_partition(
     Raises:
         PartitionValidationError: subdivisions is not a positive integer, or
             on an angular map phi_offset is not finite or symmetry_fold is not
-            integer-valued and below 2**32.
+            integer-valued, at least 1 and below 2**32.
     """
     if map_name in ANGULAR_AXES:
         if phi_offset is not None and not math.isfinite(float(phi_offset)):
             raise PartitionValidationError(f"phi_offset={phi_offset!r} must be finite")
-        # % 1 is nonzero for NaN and inf; 2**32 is PartitionOptions' fold limit
-        if symmetry_fold % 1 != 0 or symmetry_fold >= 2**32:
+        # % 1 is nonzero for NaN and inf; the limits are PartitionOptions' fold limits
+        if symmetry_fold % 1 != 0 or not 1 <= symmetry_fold < 2**32:
             raise PartitionValidationError(
-                f"symmetry_fold={symmetry_fold!r} must be an integer below 2**32"
+                f"symmetry_fold={symmetry_fold!r} must be an integer "
+                "of at least 1 and below 2**32"
             )
     if (
         isinstance(subdivisions, bool)
@@ -390,18 +391,28 @@ def generate_group_partitions(
         ``v_list`` entries of the same slice.
 
     Raises:
-        PartitionValidationError: a group has no pixel in ``mask``, or
-            subdivisions is not a positive integer.
+        PartitionValidationError: ``group_labels`` is not an integer array of
+            the mask's shape, the bins over all groups do not fit 32-bit labels,
+            a group has no pixel in ``mask``, or subdivisions is not a positive
+            integer.
     """
     valid = np.asarray(mask) > 0
+    group_labels = np.asarray(group_labels)
+    if group_labels.shape != valid.shape or group_labels.dtype.kind not in "iu":
+        raise PartitionValidationError(
+            f"group labels must be integers of shape {valid.shape}, "
+            f"got {group_labels.dtype} of shape {group_labels.shape}"
+        )
+    if len(group_ids) * int(num_pts) >= 2**32:
+        raise PartitionValidationError(
+            f"{len(group_ids)} groups x {num_pts} bins do not fit the 32-bit labels"
+        )
     partition = np.zeros(valid.shape, dtype=np.uint32)
     v_lists = []
     for i, group_id in enumerate(group_ids):
         region = valid & (group_labels == group_id)
         if not region.any():
-            raise PartitionValidationError(
-                f"group {group_id} has no pixel in the effective mask"
-            )
+            raise PartitionValidationError(f"group {group_id} has no pixel in the mask")
         pack = generate_partition(
             map_name,
             region,

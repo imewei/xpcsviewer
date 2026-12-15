@@ -5,6 +5,7 @@ import json
 import numpy as np
 import pytest
 
+from xpcsviewer.simplemask import utils
 from xpcsviewer.simplemask.ellipse import EllipseFit, ellipse_coordinates
 from xpcsviewer.simplemask.partition_file import read_partition_file
 from xpcsviewer.simplemask.partition_options import PartitionOptions
@@ -243,3 +244,45 @@ def test_group_count_counts_against_the_label_limit(kernel_with_groups):
     )  # 2**31 per group
     with pytest.raises(PartitionValidationError, match="32-bit"):
         kernel_with_groups.compute_partition(options=opts)
+
+
+@pytest.mark.parametrize(
+    "labels", [np.ones((1, 4), np.int32), np.ones((1, 5), np.float64)]
+)
+def test_helper_refuses_labels_of_the_wrong_shape_or_type(labels):
+    with pytest.raises(PartitionValidationError, match="group labels"):
+        generate_group_partitions("q", np.ones((1, 5), bool), labels, [1], ROW, 2)
+
+
+def test_helper_refuses_bins_that_do_not_fit_32_bit_labels(monkeypatch):
+    monkeypatch.setattr(  # binning 2**31 bins would exhaust memory
+        utils, "generate_partition", lambda *a, **k: pytest.fail("binned first")
+    )
+    labels = np.array([[1, 1, 2, 2, 2]])
+    with pytest.raises(PartitionValidationError, match="32-bit"):
+        generate_group_partitions(
+            "q", np.ones((1, 5), bool), labels, [1, 2], ROW, 2**31
+        )
+
+
+def test_an_empty_group_in_the_finite_mask_is_named_as_such(kernel_with_groups):
+    k = kernel_with_groups
+    m = k.mask.copy()
+    m[:, 5:] = False
+    k.mask = m
+    with pytest.raises(
+        PartitionValidationError, match="group 2 has no pixel in the mask with finite"
+    ):
+        k.compute_partition(options=PartitionOptions(per_group=True, **OPTS))
+
+
+def test_has_group_labels_follows_the_stored_labels(kernel9, monkeypatch):
+    assert not kernel9.has_group_labels()
+    monkeypatch.setattr(
+        kernel9.mask_kernel,
+        "current_group_labels",
+        lambda: np.ones((9, 9), np.int32),
+    )
+    assert kernel9.has_group_labels()
+    kernel9.mask_kernel = None
+    assert not kernel9.has_group_labels()

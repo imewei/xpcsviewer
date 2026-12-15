@@ -407,3 +407,11 @@ def test_plus_and_minus_180_fold_alike_with_a_fractional_offset(
             name, mask, x, 2, phi_offset=float(offset), symmetry_fold=int(fold)
         )
         assert out["partition"][0, 0] == out["partition"][0, 1], (offset, fold)
+
+
+@pytest.mark.parametrize("fold", [0, -1, False])
+def test_a_fold_below_one_is_refused_on_an_angular_axis(fold):
+    with pytest.raises(PartitionValidationError, match="symmetry_fold"):
+        generate_partition(
+            "phi", np.ones_like(WEDGE, bool), WEDGE, 4, symmetry_fold=fold
+        )
