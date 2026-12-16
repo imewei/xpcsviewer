@@ -296,6 +296,15 @@ def _generate_partition_backend(
     }
 
 
+def _brief(value: object) -> str:
+    """``repr`` of ``value``, safe for integers beyond the digit limit, and short."""
+    try:
+        text = repr(value)
+    except ValueError:  # Python's integer string conversion limit
+        return f"<{type(value).__name__} too large to print>"
+    return text if len(text) <= 80 else text[:77] + "..."
+
+
 def generate_partition(
     map_name: str,
     mask: np.ndarray,
@@ -337,23 +346,29 @@ def generate_partition(
     if map_name in ANGULAR_AXES:
         if phi_offset is not None:
             try:
+                # float() drops the imaginary part of a NumPy complex: read the dtype
+                if isinstance(phi_offset, complex) or (
+                    getattr(getattr(phi_offset, "dtype", None), "kind", "") == "c"
+                ):
+                    raise TypeError
                 offset = float(phi_offset)
             except (TypeError, ValueError, OverflowError):  # as PartitionOptions
                 raise PartitionValidationError(
-                    f"phi_offset={phi_offset!r} must be a number"
+                    f"phi_offset={_brief(phi_offset)} must be a number"
                 ) from None
             if not math.isfinite(offset):
                 raise PartitionValidationError(
-                    f"phi_offset={phi_offset!r} must be finite"
+                    f"phi_offset={_brief(phi_offset)} must be finite"
                 )
+            phi_offset = offset  # the backend must not convert it a second time
         try:
             # % 1 is nonzero for NaN and inf; the limits are PartitionOptions' fold limits
             bad_fold = symmetry_fold % 1 != 0 or not 1 <= symmetry_fold < 2**32
-        except TypeError:  # a string or None
+        except (TypeError, ValueError):  # a string or None; an array is ambiguous
             bad_fold = True
         if bad_fold:
             raise PartitionValidationError(
-                f"symmetry_fold={symmetry_fold!r} must be an integer "
+                f"symmetry_fold={_brief(symmetry_fold)} must be an integer "
                 "of at least 1 and below 2**32"
             )
     if (

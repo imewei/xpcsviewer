@@ -435,3 +435,36 @@ def test_angular_settings_that_are_not_numbers_are_validation_errors(
     labels = np.ones((1, 3), np.int32)
     with pytest.raises(PartitionValidationError, match=match):
         generate_group_partitions(axis, mask, labels, [1], x, 2, **kwargs)
+
+
+@pytest.mark.parametrize("axis", ["phi", "ephi"])
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"phi_offset": np.complex128(30 + 5j)}, "must be a number"),
+        ({"phi_offset": 10**5000}, "must be a number"),  # beyond the digit limit
+        ({"symmetry_fold": np.array([1, 2])}, "symmetry_fold"),
+    ],
+)
+def test_angular_settings_edge_types_are_validation_errors(axis, kwargs, match):
+    x = np.array([[-90.0, 0.0, 90.0]])
+    mask = np.ones((1, 3), bool)
+    with pytest.raises(PartitionValidationError, match=match):
+        generate_partition(axis, mask, x, 2, **kwargs)
+
+
+def test_offset_is_converted_once():
+    class Once(float):
+        calls = 0
+
+        def __float__(self):
+            Once.calls += 1
+            if Once.calls > 1:
+                raise OverflowError("converted twice")
+            return 10.0
+
+    x = np.array([[-90.0, 0.0, 90.0]])
+    mask = np.ones((1, 3), bool)
+    got = generate_partition("phi", mask, x, 2, phi_offset=Once(10.0))["partition"]
+    want = generate_partition("phi", mask, x, 2, phi_offset=10.0)["partition"]
+    assert got.tolist() == want.tolist()
