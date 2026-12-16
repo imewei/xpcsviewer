@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import pytest
 
@@ -415,3 +417,62 @@ def test_a_fold_below_one_is_refused_on_an_angular_axis(fold):
         generate_partition(
             "phi", np.ones_like(WEDGE, bool), WEDGE, 4, symmetry_fold=fold
         )
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax"])
+@pytest.mark.parametrize(
+    ("axis", "style", "xmap", "labels", "centres"),
+    [
+        (
+            "x",
+            "linear",
+            [1.0, 3.0, np.inf, -np.inf, np.nan],
+            [1, 2, 0, 0, 0],
+            [1.5, 2.5],
+        ),
+        ("x", "logarithmic", [1.0, 100.0, np.inf], [1, 2, 0], [10**0.5, 10**1.5]),
+        ("phi", "linear", [10.0, 20.0, np.inf], [1, 2, 0], [12.5, 17.5]),
+    ],
+)
+def test_non_finite_pixels_are_unlabelled_and_leave_the_range_alone(
+    use_backend, backend, axis, style, xmap, labels, centres
+):
+    use_backend(backend)
+    xmap = np.array([xmap])
+    out = generate_partition(axis, np.ones(xmap.shape, bool), xmap, 2, style=style)
+    assert out["partition"].tolist() == [labels]
+    np.testing.assert_allclose(out["v_list"], centres, rtol=1e-12)
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax"])
+def test_a_mask_with_no_finite_value_is_a_validation_error(use_backend, backend):
+    use_backend(backend)
+    xmap = np.array([[np.inf, np.nan]])
+    with pytest.raises(PartitionValidationError, match="finite"):
+        generate_partition("x", np.ones(xmap.shape, bool), xmap, 2)
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax"])
+@pytest.mark.parametrize(
+    ("xmap", "labels", "centres"),
+    [
+        ([1e300, 2e300], [1, 2], [1.25e300, 1.75e300]),
+        ([-2e300, -1e300], [1, 2], [-1.75e300, -1.25e300]),
+        (
+            [-1.7e308, 0.0, 1.7e308],
+            [1, 2, 2],
+            [-0.85e308, 0.85e308],
+        ),  # span > float max
+        ([1.5e308, 1.7e308], [1, 2], [1.55e308, 1.65e308]),  # centre sum > float max
+    ],
+)
+def test_values_near_the_float_limits_keep_their_bins(
+    use_backend, backend, xmap, labels, centres
+):
+    use_backend(backend)
+    xmap = np.array([xmap])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # an overflow warning is a wrong intermediate
+        out = generate_partition("x", np.ones(xmap.shape, bool), xmap, 2)
+    assert out["partition"].tolist() == [labels]
+    np.testing.assert_allclose(out["v_list"], centres, rtol=1e-12)

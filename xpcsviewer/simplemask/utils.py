@@ -125,13 +125,10 @@ def _get_partition_linear_jit():
             """JIT-compiled linear partition core computation.
 
             Note: v_span is pre-computed outside JIT since linspace needs
-            a concrete value for num_pts.
+            a concrete value for num_pts. All inputs are already rounded
+            (see _round12).
             """
             num_pts = v_span.shape[0] - 1
-            # Round to 12 decimals to avoid IEEE 754 bin-edge misassignment
-            xmap_b = jnp.round(xmap_b, decimals=12)
-            v_span = jnp.round(v_span, decimals=12)
-            v_max = jnp.round(v_max, decimals=12)
 
             # Digitize: find bin indices
             partition = jnp.digitize(xmap_b, v_span) * mask_b
@@ -146,6 +143,34 @@ def _get_partition_linear_jit():
     return _PARTITION_JIT_CACHE[cache_key]
 
 
+def _round12(values: Any) -> np.ndarray:
+    """Round to 12 decimals (avoids IEEE 754 bin-edge misassignment), without overflow.
+
+    ``np.round(x, 12)`` scales by 1e12, which overflows beyond about 1e296. Such
+    a value is far past the point where a float64 has any 12th decimal, so it is
+    returned as it is.
+    """
+    values = np.asarray(values, dtype=np.float64)
+    with np.errstate(over="ignore", invalid="ignore"):
+        return np.where(np.abs(values) < 1e290, np.round(values, 12), values)
+
+
+def _linspace(start: float, stop: float, num: int) -> np.ndarray:
+    """``np.linspace``, also when ``stop - start`` exceeds the float maximum."""
+    if np.isfinite(stop - start):
+        return np.linspace(start, stop, num)
+    # halving is exact, so these are the same edges the full-range call would give
+    return np.linspace(start / 2.0, stop / 2.0, num) * 2.0
+
+
+def _midpoints(edges: np.ndarray) -> np.ndarray:
+    """Bin centres, also when two neighbouring edges sum past the float maximum."""
+    lo, hi = edges[:-1], edges[1:]
+    with np.errstate(over="ignore"):
+        total = lo + hi
+    return np.where(np.isfinite(total), total / 2.0, lo / 2.0 + hi / 2.0)
+
+
 def _repair_edge_labels(
     partition: np.ndarray,
     values: np.ndarray,
@@ -154,9 +179,9 @@ def _repair_edge_labels(
     num_pts: int,
 ) -> np.ndarray:
     """Label, in place, binned finite pixels that digitization left at 0."""
-    rounded = np.round(values, 12)
+    rounded = _round12(values)
     stray = binned & np.isfinite(values) & (partition == 0)
-    below = rounded < np.round(v_span[0], 12)
+    below = rounded < _round12(v_span[0])
     partition[stray & below] = 1
     partition[stray & ~below] = num_pts
     return partition
@@ -181,7 +206,12 @@ def _generate_partition_backend(
 
     # float64 NumPy on the host up to the digitizer, so both backends bin the same numbers
     values = np.asarray(xmap, dtype=np.float64)
-    binned = np.asarray(mask) > 0
+    # A pixel without a finite value (NaN, inf) takes no label and no part in the range
+    binned = (np.asarray(mask) > 0) & np.isfinite(values)
+    if not binned.any():
+        raise PartitionValidationError(
+            "no pixel inside the mask has a finite value to bin"
+        )
 
     if map_name in ANGULAR_AXES:
         if phi_offset is not None:
@@ -221,10 +251,12 @@ def _generate_partition_backend(
     valid_values = np.where(binned, values, np.nan)
     v_min, v_max = np.nanmin(valid_values), np.nanmax(valid_values)
     n_fine = num_pts * subdivisions
-    v_span = np.linspace(v_min, v_max, n_fine + 1)
+    v_span = _linspace(v_min, v_max, n_fine + 1)
 
     mask_b: Any = backend.array(binned)
-    xmap_b: Any = backend.array(values)
+    xmap_r = _round12(values)
+    v_span_r = _round12(v_span)
+    v_max_r = _round12(v_max)
 
     # Try JIT-compiled partition
     jit_fn = _get_partition_linear_jit()
@@ -233,20 +265,19 @@ def _generate_partition_backend(
 
         partition = jit_fn(
             jnp.asarray(mask_b),
-            jnp.asarray(xmap_b),
-            jnp.asarray(v_max),
-            jnp.asarray(v_span),
+            jnp.asarray(xmap_r),
+            jnp.asarray(v_max_r),
+            jnp.asarray(v_span_r),
         )
     else:
         # Non-JIT path
-        # Round to 12 decimals to avoid IEEE 754 bin-edge misassignment
-        xmap_r = backend.round(xmap_b, decimals=12)
-        v_span_r = backend.round(v_span, decimals=12)
-        v_max_r: Any = backend.round(backend.array(v_max), decimals=12)
-        partition = backend.digitize(xmap_r, v_span_r) * mask_b
+        xmap_b: Any = backend.array(xmap_r)
+        partition = backend.digitize(xmap_b, backend.array(v_span_r)) * mask_b
         partition = backend.where(partition > n_fine, backend.array(0), partition)
         partition = backend.where(
-            (xmap_r == v_max_r) * mask_b, backend.array(n_fine), partition
+            (xmap_b == backend.array(v_max_r)) * mask_b,
+            backend.array(n_fine),
+            partition,
         )
 
     # Convert to NumPy for output (I/O boundary); astype copies, so it is writable
@@ -257,7 +288,7 @@ def _generate_partition_backend(
         partition_np > 0, (partition_np - 1) // subdivisions + 1, 0
     ).astype(np.uint32)
     edges = v_span[::subdivisions]
-    v_list_np = (edges[1:] + edges[:-1]) / 2.0
+    v_list_np = _midpoints(edges)
     if logarithmic:
         with np.errstate(over="ignore"):  # can round to inf at the float maximum
             v_list_np = np.clip(10.0**v_list_np, x_lo, x_hi)
@@ -348,7 +379,11 @@ def generate_partition(
         PartitionValidationError: num_pts is below 1, subdivisions is not a
             positive integer, num_pts x subdivisions reaches 2**32, or on an angular
             map phi_offset is not a finite number or symmetry_fold is not an
-            integer-valued number from 1 to below 2**32.
+            integer-valued number from 1 to below 2**32, or no pixel inside the
+            mask has a finite value.
+
+    A pixel whose value is NaN or infinite takes label 0 and does not enter the
+    bin range.
     """
     if map_name in ANGULAR_AXES:
         if phi_offset is not None:
