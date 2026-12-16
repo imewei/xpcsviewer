@@ -34,6 +34,7 @@ from xpcsviewer.gui.theme.style_helpers import (
 )
 from xpcsviewer.simplemask.drawing_tools import DRAWING_TOOLS, ERASER_TOOL
 from xpcsviewer.simplemask.outlier_removal import MAX_RINGS
+from xpcsviewer.simplemask.partition_options import MODES
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI
 
 # Integer saturation values offered as the high threshold.
@@ -234,33 +235,66 @@ def setup_ui(window) -> None:
     partition_group = QGroupBox("Partition (Q-Binning)")
     partition_layout = QFormLayout(partition_group)
 
-    # Dynamic Q bins
+    # Partition mode and axis settings
+    window.combo_partition_mode = QComboBox()
+    window.combo_partition_mode.addItems(list(MODES))
+    window.combo_partition_mode.setToolTip("Pair of axes to partition on")
+    partition_layout.addRow("Mode:", window.combo_partition_mode)
+
+    # Filled from the Q-map keys; enabled in general mode only
+    for index, name in enumerate(("combo_axis0", "combo_axis1")):
+        combo = QComboBox()
+        combo.setToolTip(f"Q-map key for axis {index} (general mode)")
+        setattr(window, name, combo)
+        partition_layout.addRow(f"Axis {index}:", combo)
+
+    window.combo_partition_style = QComboBox()
+    window.combo_partition_style.addItems(["linear", "logarithmic"])
+    window.combo_partition_style.setToolTip("Bin spacing on axis 0")
+    partition_layout.addRow("Style:", window.combo_partition_style)
+
+    # Dynamic bins on axis 0 (the bin rows are relabelled with the axis names)
     window.spin_dq_num = QSpinBox()
     window.spin_dq_num.setRange(1, 1000)
     window.spin_dq_num.setValue(10)
-    window.spin_dq_num.setToolTip("Number of dynamic Q-bins")
-    partition_layout.addRow("Dynamic Q:", window.spin_dq_num)
+    window.spin_dq_num.setToolTip("Number of dynamic bins on axis 0")
+    partition_layout.addRow("Dynamic q:", window.spin_dq_num)
 
-    # Static Q bins
+    # Static bins on axis 0
     window.spin_sq_num = QSpinBox()
     window.spin_sq_num.setRange(1, 1000)
     window.spin_sq_num.setValue(100)
-    window.spin_sq_num.setToolTip("Number of static Q-bins")
-    partition_layout.addRow("Static Q:", window.spin_sq_num)
+    window.spin_sq_num.setToolTip("Number of static bins on axis 0")
+    partition_layout.addRow("Static q:", window.spin_sq_num)
 
-    # Dynamic phi bins
+    # Dynamic bins on axis 1
     window.spin_dp_num = QSpinBox()
     window.spin_dp_num.setRange(1, 360)
     window.spin_dp_num.setValue(36)
-    window.spin_dp_num.setToolTip("Number of dynamic phi-bins")
+    window.spin_dp_num.setToolTip("Number of dynamic bins on axis 1")
     partition_layout.addRow("Dynamic phi:", window.spin_dp_num)
 
-    # Static phi bins
+    # Static bins on axis 1
     window.spin_sp_num = QSpinBox()
     window.spin_sp_num.setRange(1, 360)
     window.spin_sp_num.setValue(360)
-    window.spin_sp_num.setToolTip("Number of static phi-bins")
+    window.spin_sp_num.setToolTip("Number of static bins on axis 1")
     partition_layout.addRow("Static phi:", window.spin_sp_num)
+
+    window.spin_phi_offset = QDoubleSpinBox()
+    window.spin_phi_offset.setRange(-180, 180)
+    window.spin_phi_offset.setSuffix(" deg")
+    window.spin_phi_offset.setToolTip("Offset added to the angular axis")
+    partition_layout.addRow("Phi offset:", window.spin_phi_offset)
+
+    window.spin_symmetry_fold = QSpinBox()
+    window.spin_symmetry_fold.setRange(1, 360)
+    window.spin_symmetry_fold.setToolTip("Symmetry fold of the angular axis")
+    partition_layout.addRow("Fold:", window.spin_symmetry_fold)
+
+    window.check_per_group = QCheckBox("Per group")
+    window.check_per_group.setToolTip("Bin each applied group on its own")
+    partition_layout.addRow(window.check_per_group)
 
     # Compute Partition button
     partition_buttons_layout = QHBoxLayout()

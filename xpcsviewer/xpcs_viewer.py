@@ -3617,8 +3617,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             )
 
             message = (
-                f"Partition imported for display: {dq_num} dynamic Q-bins, "
-                f"{sq_num} static Q-bins (existing G2/two-time results keep "
+                f"Partition imported for display: {dq_num} dynamic bins, "
+                f"{sq_num} static bins (existing G2/two-time results keep "
                 "the file's own Q bins)"
             )
             if skipped:

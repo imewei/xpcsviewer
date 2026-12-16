@@ -82,15 +82,28 @@ Core computation logic for mask operations.
 
       Perform mask action (apply, undo, redo, reset).
 
-   .. py:method:: compute_partition(dq_num=10, sq_num=100, dp_num=36, sp_num=360)
+   .. py:method:: compute_partition(mode="q-phi", dq_num=10, sq_num=100, dp_num=36, sp_num=360, style="linear", phi_offset=0.0, symmetry_fold=1, *, options=None)
 
-      Compute Q-space partition for correlation analysis.
+      Compute Q-space partition for correlation analysis. Pass either the
+      arguments below or ``options``, a ``PartitionOptions`` object. Each static
+      count must be a multiple of its dynamic count; other values raise
+      ``PartitionValidationError``. Pixels with a non-finite axis value, outside
+      every group in a per-group partition, or with axis 0 ``<= 0`` in
+      logarithmic style, are left out of the partition's ``mask``; the editor's
+      mask is unchanged.
 
-      :param dq_num: Number of dynamic Q-bins
-      :param sq_num: Number of static Q-bins
-      :param dp_num: Number of dynamic phi-bins
-      :param sp_num: Number of static phi-bins
-      :returns: Dictionary with partition data
+      :param mode: ``"q-phi"``, ``"x-y"``, ``"ellipse"`` (fitted to the valid
+                   pixels) or ``"A-B"`` for two Q-map keys
+      :param dq_num: Number of dynamic bins on axis 0
+      :param sq_num: Number of static bins on axis 0
+      :param dp_num: Number of dynamic bins on axis 1
+      :param sp_num: Number of static bins on axis 1
+      :param style: Axis 0 binning, ``"linear"`` or ``"logarithmic"``
+      :param phi_offset: Offset in degrees of an angular axis
+      :param symmetry_fold: Symmetry fold of an angular axis
+      :param options: A ``PartitionOptions`` object, in place of all the arguments
+                      above
+      :returns: Dictionary with partition data, or ``None`` without data
 
    .. py:method:: save_mask(file_path)
 

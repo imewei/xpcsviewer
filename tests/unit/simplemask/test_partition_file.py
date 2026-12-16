@@ -1084,8 +1084,8 @@ def test_a_bad_mask_still_precedes_invalid_map_text(partitioned, tmp_path):
     [
         ("q-phi", {"phi_offset": np.array(0.0)}, "phi_offset", 0.0),
         ("x-y", {"symmetry_fold": np.array(1)}, "symmetry_fold", 1),
-        ("x-y", {"phi_offset": Fraction(1, 2)}, "phi_offset", 0.5),
-        ("x-y", {"phi_offset": Decimal("0.5")}, "phi_offset", 0.5),
+        ("q-phi", {"phi_offset": Fraction(1, 2)}, "phi_offset", 0.5),
+        ("q-phi", {"phi_offset": Decimal("0.5")}, "phi_offset", 0.5),
     ],
     ids=["array_phi", "array_fold", "fraction", "decimal"],
 )

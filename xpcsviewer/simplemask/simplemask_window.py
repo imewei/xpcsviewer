@@ -23,6 +23,7 @@ from xpcsviewer.fileIO.qmap_utils import Q_UNIT_DISPLAY
 # Qt imports via compatibility layer
 from xpcsviewer.gui.qt_compat import (
     QAction,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
@@ -61,6 +62,13 @@ from xpcsviewer.simplemask.mask_io import (
 )
 from xpcsviewer.simplemask.mask_panel import MaskPanelMixin, PreviewTab
 from xpcsviewer.simplemask.partition_file import PartitionUnavailableError
+from xpcsviewer.simplemask.partition_options import (
+    ANGULAR_AXES,
+    MODES,
+    PartitionOptions,
+    excluded_notes,
+    least_multiple,
+)
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI
 from xpcsviewer.simplemask.raw_file_worker import (
     RawFileLoadResult,
@@ -161,6 +169,14 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     spin_sq_num: QSpinBox
     spin_dp_num: QSpinBox
     spin_sp_num: QSpinBox
+    spin_phi_offset: QDoubleSpinBox
+    spin_symmetry_fold: QSpinBox
+
+    combo_partition_mode: QComboBox
+    combo_axis0: QComboBox
+    combo_axis1: QComboBox
+    combo_partition_style: QComboBox
+    check_per_group: QCheckBox
 
     # Actions
     action_eraser: QAction
@@ -316,8 +332,22 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             self.spin_sq_num,
             self.spin_dp_num,
             self.spin_sp_num,
+            self.spin_phi_offset,
+            self.spin_symmetry_fold,
         ):
             spinbox.valueChanged.connect(self._on_partition_bins_changed)
+        # Also without a kernel, where invalidation does nothing
+        self.combo_partition_mode.currentTextChanged.connect(
+            self._sync_partition_controls
+        )
+        for combo in (
+            self.combo_partition_mode,
+            self.combo_axis0,
+            self.combo_axis1,
+            self.combo_partition_style,
+        ):
+            combo.currentTextChanged.connect(self._on_partition_bins_changed)
+        self.check_per_group.toggled.connect(self._on_partition_bins_changed)
 
     def _on_tool_selected(self, tool_key: str) -> None:
         """Handle drawing tool selection.
@@ -1314,6 +1344,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
         self._set_preview(None)  # a geometry commit
         self._update_geometry_spinboxes()
+        self._refresh_axis_combos()
         moved = shown_center != self.kernel.display_center()
         qmap = self.kernel.qmap
         # Initialize mask_kernel if this is the first successful Q-map computation
@@ -1587,28 +1618,38 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         if not self.resolve_pending_edits("compute the partition"):
             return
 
-        # Get binning parameters from spinboxes
-        dq_num = self.spin_dq_num.value()
-        sq_num = self.spin_sq_num.value()
-        dp_num = self.spin_dp_num.value()
-        sp_num = self.spin_sp_num.value()
+        # The kernel rejects non-multiples, so round here and say so
+        notes = []
+        axes = self._selected_axes()
+        for spin, dynamic, axis in (
+            (self.spin_sq_num, self.spin_dq_num.value(), axes[0]),
+            (self.spin_sp_num, self.spin_dp_num.value(), axes[1]),
+        ):
+            old = spin.value()
+            new = least_multiple(dynamic, old)
+            if new != old:
+                spin.blockSignals(True)
+                # the multiple may exceed the maximum (600, 1000 -> 1200)
+                spin.setMaximum(max(spin.maximum(), new))
+                spin.setValue(new)
+                spin.blockSignals(False)
+                notes.append(
+                    f"Static {axis} bins raised from {old} to {new} "
+                    "(must be a multiple of dynamic bins)"
+                )
 
         try:
-            partition = self.kernel.compute_partition(
-                mode="q-phi",
-                dq_num=dq_num,
-                sq_num=sq_num,
-                dp_num=dp_num,
-                sp_num=sp_num,
-            )
+            partition = self.kernel.compute_partition(options=self._partition_options())
         except PartitionValidationError as e:
             logger.warning(f"Partition not valid: {e}")
             partition = None
-            self._refresh_partition_controls()
+            self._refresh_partition_controls()  # before the modal dialog
             QMessageBox.warning(self, "Partition Not Valid", str(e))
-        except ValueError as e:
-            logger.warning(f"Partition computation failed: {e}")
+        except ValueError as e:  # a failure no validation named: keep the traceback
+            logger.exception("Partition computation failed")
             partition = None
+            self._refresh_partition_controls()  # before the modal dialog
+            QMessageBox.warning(self, "Partition Failed", str(e))
         finally:
             self._refresh_partition_controls()
 
@@ -1618,23 +1659,97 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 if "dynamic_roi_map" in partition
                 else 0
             )
-            self.status_bar.showMessage(
-                f"Partition computed: {dq_count} dynamic Q-bins"
-            )
+            excluded = cast(dict, self.kernel.partition_options)["excluded_pixels"]
+            notes += excluded_notes(excluded, axes[0])
+            summary = f"Partition computed: {dq_count} dynamic bins"
+            self.status_bar.showMessage(". ".join([summary, *notes]))
             logger.info(
-                f"Computed partition: {dq_count} dynamic Q-bins, {sq_num} static Q-bins"
+                f"Computed partition: {dq_count} dynamic bins, "
+                f"{self.spin_sq_num.value()} x {self.spin_sp_num.value()} static bins"
             )
         else:
-            self.status_bar.showMessage("Partition computation failed")
+            self.status_bar.showMessage(
+                ". ".join(["Partition computation failed", *notes])
+            )
 
     def _on_partition_bins_changed(self) -> None:
-        """Discard the partition computed with the previous bin counts."""
+        """Discard the partition computed with the previous settings."""
         if self.kernel is not None:
             self.kernel.invalidate_partition()
             self._refresh_partition_controls()
 
+    def _selected_axes(self) -> tuple[str, str]:
+        mode = self.combo_partition_mode.currentText()
+        return MODES[mode] or (
+            self.combo_axis0.currentText(),
+            self.combo_axis1.currentText(),
+        )
+
+    def _partition_options(self) -> PartitionOptions:
+        """The panel's settings; a disabled control contributes its default."""
+        axes = self._selected_axes()
+        angular = bool(ANGULAR_AXES & set(axes))
+        style = self.combo_partition_style.currentText()
+        return PartitionOptions(
+            axes=axes,
+            dq_num=self.spin_dq_num.value(),
+            sq_num=self.spin_sq_num.value(),
+            dp_num=self.spin_dp_num.value(),
+            sp_num=self.spin_sp_num.value(),
+            style=cast(Literal["linear", "logarithmic"], style),
+            phi_offset=self.spin_phi_offset.value() if angular else 0.0,
+            symmetry_fold=self.spin_symmetry_fold.value() if angular else 1,
+            per_group=self.check_per_group.isEnabled()
+            and self.check_per_group.isChecked(),
+        )
+
+    def _sync_partition_controls(self) -> None:
+        """Enable and label the partition controls for the current selection."""
+        general = self.combo_partition_mode.currentText() == "general"
+        for combo in (self.combo_axis0, self.combo_axis1):
+            combo.setEnabled(general and combo.count() > 0)
+        axes = self._selected_axes()
+        angular = bool(ANGULAR_AXES & set(axes))
+        self.spin_phi_offset.setEnabled(angular)
+        self.spin_symmetry_fold.setEnabled(angular)
+        self.check_per_group.setEnabled(
+            self.kernel is not None and self.kernel.has_group_labels()
+        )
+        group = cast(QWidget, self.spin_dq_num.parentWidget())
+        layout = cast(QFormLayout, group.layout())
+        # general mode has no axis names until there is a Q-map
+        first, second = (axis or f"axis {i}" for i, axis in enumerate(axes))
+        for spin, kind, axis in (
+            (self.spin_dq_num, "Dynamic", first),
+            (self.spin_sq_num, "Static", first),
+            (self.spin_dp_num, "Dynamic", second),
+            (self.spin_sp_num, "Static", second),
+        ):
+            cast(QLabel, layout.labelForField(spin)).setText(f"{kind} {axis}:")
+
+    def _refresh_axis_combos(self) -> None:
+        """Offer the current Q-map's keys, keeping a still-valid selection."""
+        qmap = None if self.kernel is None else self.kernel.qmap
+        names = sorted(qmap) if qmap else []
+        combos = (self.combo_axis0, self.combo_axis1)
+        chosen = [combo.currentText() for combo in combos]
+        for i, (combo, default) in enumerate(zip(combos, ("q", "phi"), strict=True)):
+            if chosen[i] not in names:  # fall back without repeating the other axis
+                other = chosen[1 - i]
+                chosen[i] = next(
+                    (n for n in (default, *names) if n in names and n != other), ""
+                )
+            # a refill is not a user change; a new map already invalidates
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItems(names)
+            combo.setCurrentText(chosen[i])
+            combo.blockSignals(False)
+        self._sync_partition_controls()
+
     def _refresh_partition_controls(self) -> None:
         """Synchronize the overlay and export controls with the current result."""
+        self._sync_partition_controls()
         available = self.kernel is not None and self.kernel.new_partition is not None
         self.btn_export_partition.setEnabled(available and not self._standalone)
         self.btn_save_partition.setEnabled(available)
@@ -1917,10 +2032,10 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 else np.array([])
             )
 
-        # Apply mask if available
+        # The partition's effective mask also drops pixels the options excluded
         if self.kernel is not None and self.kernel.mask is not None:
             display = roi_map.copy()
-            display[~self.kernel.mask] = np.nan
+            display[~partition.get("mask", self.kernel.mask)] = np.nan
             return display
 
         return roi_map
@@ -1997,6 +2112,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             self.btn_compute_partition.setEnabled(False)
             self.btn_find_beam_center.setEnabled(False)
             self._refresh_partition_controls()
+            self._refresh_axis_combos()
             # clear() drops the region rectangle too; the button must follow
             self.btn_outlier_region.setChecked(False)
             self.image_view.clear()
@@ -2059,6 +2175,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             logger.info(
                 f"Loaded detector image {shape} without Q-map (missing geometry)"
             )
+            self._refresh_axis_combos()  # read_data already dropped the old map
             return
 
         if success:
@@ -2094,6 +2211,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 self._show_geometry_warning()
             # Title-change listeners can synchronously load a different image.
             self.mark_saved()
+        self._refresh_axis_combos()
 
     def _reset_image_controls(self) -> None:
         self._current_tool = None
