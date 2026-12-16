@@ -386,7 +386,9 @@ def test_a_kernel_refusal_is_shown_in_the_dialog(partition_window, monkeypatch):
     assert shown == [("Partition Not Valid", "axes must differ, got ('q', 'q')")]
 
 
-def test_an_unexpected_value_error_is_shown_and_logged(partition_window, monkeypatch):
+def test_an_unexpected_value_error_is_shown_and_logged(
+    partition_window, monkeypatch, caplog
+):
     shown = []
     monkeypatch.setattr(
         "xpcsviewer.simplemask.simplemask_window.QMessageBox.warning",
@@ -398,5 +400,7 @@ def test_an_unexpected_value_error_is_shown_and_logged(partition_window, monkeyp
 
     w = partition_window
     monkeypatch.setattr(w.kernel, "compute_partition", boom)
-    w.btn_compute_partition.click()
+    with caplog.at_level("ERROR"):
+        w.btn_compute_partition.click()
     assert shown == [("Partition Failed", "boom")]
+    assert [type(r.exc_info[1]) for r in caplog.records if r.exc_info] == [ValueError]

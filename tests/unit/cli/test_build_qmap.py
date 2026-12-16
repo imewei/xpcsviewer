@@ -1124,7 +1124,9 @@ def test_unknown_general_axis_exits_1(tmp_path, raw, capsys):
     out = tmp_path / "q.h5"
     argv = [str(raw), "-o", str(out), *BINS, "--mode", "general", "--axes", "q,nope"]
     assert run(argv) == 1
-    assert "nope" in capsys.readouterr().err and not out.exists()
+    err = capsys.readouterr().err
+    # the dedicated handler's "<file>: <reason>" form, not the outer handler's type name
+    assert f"build-qmap: {raw}: " in err and "nope" in err and not out.exists()
 
 
 def test_an_unexpected_value_error_names_its_type(tmp_path, raw, capsys, monkeypatch):

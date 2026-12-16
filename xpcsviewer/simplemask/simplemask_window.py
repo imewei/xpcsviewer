@@ -1648,6 +1648,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         except ValueError as e:  # a failure no validation named: keep the traceback
             logger.exception("Partition computation failed")
             partition = None
+            self._refresh_partition_controls()  # before the modal dialog
             QMessageBox.warning(self, "Partition Failed", str(e))
         finally:
             self._refresh_partition_controls()

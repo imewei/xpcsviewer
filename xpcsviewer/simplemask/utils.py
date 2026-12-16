@@ -520,25 +520,31 @@ def combine_partitions(
 
     Raises:
         PartitionValidationError: the two bin counts multiply beyond int64, the
-            partitions differ in shape, or a label exceeds its pack's ``num_pts``.
+            partitions differ in shape, are not integers, or a label exceeds its
+            pack's ``num_pts``.
     """
     n1, n2 = int(pack1["num_pts"]), int(pack2["num_pts"])
     if n1 * n2 > np.iinfo(np.int64).max:  # the flattened index would wrap
         raise PartitionValidationError(
             f"{n1} x {n2} bins do not fit the int64 combined index"
         )
-    # NumPy int64: exact for large indices, and 0 wherever either axis is unlabelled
-    p1 = np.asarray(pack1["partition"]).astype(np.int64)
-    p2 = np.asarray(pack2["partition"]).astype(np.int64)
-    if p1.shape != p2.shape:
+    raw1, raw2 = np.asarray(pack1["partition"]), np.asarray(pack2["partition"])
+    if raw1.shape != raw2.shape:
         raise PartitionValidationError(
-            f"partition shapes differ: {p1.shape} and {p2.shape}"
+            f"partition shapes differ: {raw1.shape} and {raw2.shape}"
         )
-    for label_max, count in ((p1.max(initial=0), n1), (p2.max(initial=0), n2)):
-        if label_max > count:  # it would collide with a neighbouring bin's index
+    # Checked before the int64 cast, which would wrap or truncate a bad label
+    for raw, count in ((raw1, n1), (raw2, n2)):
+        if raw.dtype.kind not in "iu":
             raise PartitionValidationError(
-                f"partition has label {label_max} above its {count} bins"
+                f"partition labels must be integers, got {raw.dtype}"
             )
+        if int(raw.max(initial=0)) > count:  # it would collide with the next bin
+            raise PartitionValidationError(
+                f"partition has label {int(raw.max())} above its {count} bins"
+            )
+    # NumPy int64: exact for large indices, and 0 wherever either axis is unlabelled
+    p1, p2 = raw1.astype(np.int64), raw2.astype(np.int64)
     partition_np = np.where((p1 > 0) & (p2 > 0), (p1 - 1) * n2 + p2, 0)
 
     start_index = np.min(partition_np)
