@@ -146,22 +146,22 @@ def _get_partition_linear_jit():
 def _round12(values: Any) -> np.ndarray:
     """Round to 12 decimals (avoids IEEE 754 bin-edge misassignment).
 
-    From 2**14 up, neighbouring float64 values are more than 3e-12 apart, so
+    From 2**13 up, neighbouring float64 values are more than 1.8e-12 apart, so
     rounding to the nearest 1e-12 gives the value back. ``np.round`` would instead
     scale by 1e12, which rounds neighbours onto each other and overflows beyond
     about 1e296, so such values are returned as they are.
     """
     out = np.array(values, dtype=np.float64)
-    small = np.abs(out) < 2.0**14  # False for NaN and inf
+    small = np.abs(out) < 2.0**13  # False for NaN and inf
     out[small] = np.round(out[small], 12)
     return out
 
 
 def _linspace(start: float, stop: float, num: int) -> np.ndarray:
-    """``np.linspace``, also when ``stop - start`` exceeds the float maximum."""
+    """``np.linspace``, also for a span near or beyond the float maximum."""
     with np.errstate(over="ignore"):
         span = stop - start
-    if np.isfinite(span):
+    if abs(span) < 1e300:  # leaves room for step * (num - 1) and the centre sums
         return np.linspace(start, stop, num)
     # halving is exact, so these are the same edges the full-range call would give
     return np.linspace(start / 2.0, stop / 2.0, num) * 2.0
@@ -172,7 +172,27 @@ def _midpoints(edges: np.ndarray) -> np.ndarray:
     lo, hi = edges[:-1], edges[1:]
     with np.errstate(over="ignore"):
         total = lo + hi
-    return np.where(np.isfinite(total), total / 2.0, lo / 2.0 + hi / 2.0)
+    mids = total / 2.0
+    over = ~np.isfinite(total)  # halve first only there: it can underflow elsewhere
+    mids[over] = lo[over] / 2.0 + hi[over] / 2.0
+    return mids
+
+
+def _within_a_turn(angles: np.ndarray) -> np.ndarray:
+    """Angles beyond +-180 degrees moved into [-180, 180) by the same number of turns.
+
+    ``fmod`` is exact for any float64, so a huge angle keeps its phase; adding an
+    offset or 180 to it first would round the phase away, and scaling it by a fold
+    could overflow. Angles inside [-180, 180] are returned untouched.
+    """
+    with np.errstate(invalid="ignore"):  # NaN and inf at unbinned pixels
+        turned = np.fmod(angles, 360.0)
+    turned = np.where(
+        turned >= 180.0,
+        turned - 360.0,
+        np.where(turned < -180.0, turned + 360.0, turned),
+    )
+    return np.where(np.abs(angles) > 180.0, turned, angles)
 
 
 def _repair_edge_labels(
@@ -218,6 +238,8 @@ def _generate_partition_backend(
         )
 
     if map_name in ANGULAR_AXES:
+        if phi_offset is not None or symmetry_fold > 1:
+            values = _within_a_turn(values)  # the offset and the fold work on one turn
         if phi_offset is not None:
             phi_offset = phi_offset % 360.0
             # one direction, so one number before the offset: the two sums round apart
@@ -238,9 +260,7 @@ def _generate_partition_backend(
         if symmetry_fold > 1:
             # sector units (360 / fold is not representable); noise just below a boundary folds to 0.
             # A tolerance, not np.round: rounding a large exact multiple of 360 changes it.
-            # reduced before scaling: an angle near the float maximum would overflow
-            turn = np.where(np.abs(angle) <= 180.0, angle, np.mod(angle, 360.0))
-            part = np.mod((turn + 180.0) * symmetry_fold, 360.0)
+            part = np.mod((angle + 180.0) * symmetry_fold, 360.0)
             angle = np.where(360.0 - part < 1e-9, 0.0, part) / symmetry_fold
         values = angle
 
@@ -412,11 +432,15 @@ def generate_partition(
                 )
             phi_offset = offset  # the backend must not convert it a second time
         try:
-            if isinstance(cast(object, symmetry_fold), (str, bytes)):
-                raise TypeError("a string is not a number")
-            fold = float(symmetry_fold)  # exact below 2**53; not for an array or None
-            # % 1 is nonzero for NaN and inf; the limits are PartitionOptions' fold limits
-            bad_fold = fold % 1 != 0 or not 1 <= fold < 2**32
+            if isinstance(cast(object, symmetry_fold), (str, bytes)) or np.ndim(
+                symmetry_fold
+            ):
+                raise TypeError("not a scalar number")
+            # on the original value: float() would round a Decimal or drop an imaginary
+            # part. % 1 is nonzero for NaN and inf and fails for a complex number.
+            bad_fold = symmetry_fold % 1 != 0
+            fold = float(symmetry_fold)  # the limits are PartitionOptions' fold limits
+            bad_fold = bad_fold or not 1 <= fold < 2**32
         except (TypeError, ValueError, OverflowError):
             bad_fold = True
         if bad_fold:
@@ -568,10 +592,18 @@ def combine_partitions(
 
     Raises:
         PartitionValidationError: the two bin counts multiply beyond int64, the
-            partitions differ in shape, are not integers, a bin count is below 1,
+            partitions differ in shape, are not integers, a bin count is not an
+            integer or is below 1,
             a label is negative, or a label exceeds its pack's ``num_pts``.
     """
-    n1, n2 = int(pack1["num_pts"]), int(pack2["num_pts"])
+    try:
+        n1 = operator.index(cast(Any, pack1["num_pts"]))  # TypeError if not an integer
+        n2 = operator.index(cast(Any, pack2["num_pts"]))
+    except TypeError:
+        raise PartitionValidationError(
+            f"bin counts must be integers, got {pack1['num_pts']!r} "
+            f"and {pack2['num_pts']!r}"
+        ) from None
     if n1 < 1 or n2 < 1:
         raise PartitionValidationError(
             f"bin counts must be at least 1, got {n1} and {n2}"
@@ -612,7 +644,7 @@ def combine_partitions(
         partition_natural_order += 1
 
     return {
-        f"{prefix}_num_pts": [pack1["num_pts"], pack2["num_pts"]],
+        f"{prefix}_num_pts": [n1, n2],
         f"{prefix}_roi_map": partition_natural_order,
         f"{prefix}_v_list_dim0": ensure_numpy(pack1["v_list"]),
         f"{prefix}_v_list_dim1": ensure_numpy(pack2["v_list"]),

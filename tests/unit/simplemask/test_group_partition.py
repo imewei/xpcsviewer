@@ -1,6 +1,7 @@
 """Per-group partition: each group gets its own bins, offset by group."""
 
 import json
+from decimal import Decimal
 
 import numpy as np
 import pytest
@@ -422,6 +423,12 @@ def test_offset_on_a_non_angular_axis_is_ignored_even_when_huge():
         ({"phi_offset": 10**400}, "must be a number"),
         ({"phi_offset": "north"}, "must be a number"),
         ({"symmetry_fold": "a"}, "symmetry_fold"),
+        ({"symmetry_fold": "2"}, "symmetry_fold"),  # float("2") would accept it
+        ({"symmetry_fold": b"2"}, "symmetry_fold"),
+        ({"symmetry_fold": 10**400}, "symmetry_fold"),  # float() overflows
+        ({"symmetry_fold": Decimal("2.00000000000000000001")}, "symmetry_fold"),
+        ({"symmetry_fold": np.complex128(2 + 1j)}, "symmetry_fold"),
+        ({"symmetry_fold": np.array([[2]])}, "symmetry_fold"),
         ({"symmetry_fold": None}, "symmetry_fold"),
     ],
 )
@@ -505,6 +512,19 @@ def test_combine_refuses_a_bin_count_below_one(n1, n2, label1):
 
     with pytest.raises(PartitionValidationError, match="at least 1"):
         utils.combine_partitions(pack(n1, label1), pack(n2, 0))
+
+
+@pytest.mark.parametrize("count", [2.5, 2.0, "2", None])
+def test_combine_refuses_a_bin_count_that_is_not_an_integer(count):
+    def pack(num_pts):
+        return {
+            "num_pts": num_pts,
+            "partition": np.array([[1]], np.uint32),
+            "v_list": np.zeros(2),
+        }
+
+    with pytest.raises(PartitionValidationError, match="integer"):
+        utils.combine_partitions(pack(2), pack(count))
 
 
 @pytest.mark.parametrize("style_axis", ["q", "x"])

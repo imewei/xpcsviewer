@@ -6,6 +6,8 @@ import pytest
 from xpcsviewer.backends import reset_backend, set_backend
 from xpcsviewer.simplemask.utils import (
     PartitionValidationError,
+    _linspace,
+    _midpoints,
     _repair_edge_labels,
     _round12,
     combine_partitions,
@@ -482,25 +484,39 @@ def test_values_near_the_float_limits_keep_their_bins(
 
 def test_round12_only_rounds_where_a_float64_has_a_twelfth_decimal():
     x, u = 1.5 * 2.0**960, 2.0**908  # u is the spacing of floats at x
-    large = np.array([x + 5 * u, x + 6 * u, 2.0**14, 1e300, 123456.789])
+    near = 10000.0  # floats here are 2**-39 apart; 1e12 times them is a rounding tie
+    large = np.array(
+        [x + 5 * u, x + 6 * u, near + 5 * 2.0**-39, near + 6 * 2.0**-39, 2.0**13, 1e300]
+    )
     np.testing.assert_array_equal(_round12(large), large)  # neighbours stay apart
     assert _round12(np.array([0.1 + 4e-14]))[0] == 0.1  # below, it still rounds
 
 
 @pytest.mark.parametrize("backend", ["numpy", "jax"])
-def test_a_huge_finite_angle_folds_like_its_phase(use_backend, backend):
+@pytest.mark.parametrize("offset", [None, 0.0, 25.0])
+@pytest.mark.parametrize(
+    ("huge", "bins"),
+    [
+        ([-150.0, 1.5e308, -1.5e308, 100.0], 4),
+        ([-170.0, 2.0**60, -10.0], 2),  # 2**60 has the phase 136
+    ],
+)
+def test_a_huge_finite_angle_folds_like_its_phase(
+    use_backend, backend, offset, huge, bins
+):
     use_backend(backend)
-    huge = np.array([[-150.0, 1.5e308, -1.5e308, 100.0]])
+    huge = np.array([huge])
     phase = np.fmod(huge, 360.0)  # exact, and the same angle modulo a turn
     phase = np.where(
         phase >= 180.0, phase - 360.0, np.where(phase < -180.0, phase + 360.0, phase)
     )
     mask = np.ones(huge.shape, bool)
+    kw = {"symmetry_fold": 2, "phi_offset": offset}
     with np.errstate(all="raise"):
-        got = generate_partition("phi", mask, huge, 4, symmetry_fold=2)
-    want = generate_partition("phi", mask, phase, 4, symmetry_fold=2)
+        got = generate_partition("phi", mask, huge, bins, **kw)
+    want = generate_partition("phi", mask, phase, bins, **kw)
     assert got["partition"].tolist() == want["partition"].tolist()
-    assert np.isfinite(got["v_list"]).all()
+    np.testing.assert_allclose(got["v_list"], want["v_list"], rtol=0, atol=1e-9)
 
 
 @pytest.mark.parametrize("backend", ["numpy", "jax"])
@@ -521,3 +537,19 @@ def test_a_single_element_array_fold_is_a_validation_error():
         generate_partition(
             "phi", np.ones(x.shape, bool), x, 2, symmetry_fold=np.array([[2]])
         )
+
+
+def test_linspace_to_the_float_maximum_never_overflows():
+    top = np.finfo(np.float64).max
+    with np.errstate(all="raise"):
+        edges = _linspace(
+            0.0, top, 4
+        )  # a finite span, but step * 3 would pass the maximum
+    assert np.isfinite(edges).all() and edges[0] == 0.0 and edges[-1] == top
+
+
+def test_midpoints_only_use_the_overflow_fallback_where_needed():
+    tiny = 5e-324  # the smallest subnormal: halving it would underflow
+    with np.errstate(all="raise"):
+        mids = _midpoints(np.array([tiny, tiny]))
+    assert mids.tolist() == [tiny]
