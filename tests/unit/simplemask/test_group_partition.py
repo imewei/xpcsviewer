@@ -468,3 +468,41 @@ def test_offset_is_converted_once():
     got = generate_partition("phi", mask, x, 2, phi_offset=Once(10.0))["partition"]
     want = generate_partition("phi", mask, x, 2, phi_offset=10.0)["partition"]
     assert got.tolist() == want.tolist()
+
+
+@pytest.mark.parametrize(
+    ("p1", "p2", "match"),
+    [
+        ([[3]], [[1]], "label 3"),  # a label above its bin count
+        ([[1, 1]], [[1]], "shape"),
+    ],
+)
+def test_combine_refuses_packs_that_do_not_fit_together(p1, p2, match):
+    def pack(labels):
+        return {
+            "num_pts": 2,
+            "partition": np.array(labels, np.uint32),
+            "v_list": np.zeros(2),
+        }
+
+    with pytest.raises(PartitionValidationError, match=match):
+        utils.combine_partitions(pack(p1), pack(p2))
+
+
+@pytest.mark.parametrize("style_axis", ["q", "x"])
+def test_log_style_without_a_positive_value_is_a_validation_error(style_axis):
+    x = -np.ones((3, 3))
+    with pytest.raises(PartitionValidationError, match="logarithmic"):
+        generate_partition(style_axis, np.ones((3, 3), bool), x, 2, style="logarithmic")
+
+
+def test_excluded_notes_wording():
+    from xpcsviewer.simplemask.partition_options import excluded_notes
+
+    counts = {"nonfinite": 1, "outside_groups": 2, "nonpositive": 0}
+    assert excluded_notes(counts, "q") == [
+        "1 pixel with non-finite axis values excluded",
+        "2 pixels outside groups excluded",
+    ]
+    only = {"nonfinite": 0, "outside_groups": 0, "nonpositive": 3}
+    assert excluded_notes(only, "phi") == ["3 pixels with phi <= 0 excluded"]

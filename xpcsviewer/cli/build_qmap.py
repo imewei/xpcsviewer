@@ -203,7 +203,7 @@ def run_build_qmap(args: argparse.Namespace) -> int:
                     symmetry_fold=args.symmetry_fold,
                 )
             )
-        except ValueError as exc:  # PartitionValidationError, or a bad bin count
+        except PartitionValidationError as exc:
             return _fail(f"{args.raw}: {exc}")
         try:
             kernel.save_partition(

@@ -120,7 +120,7 @@ def _get_partition_linear_jit():
 
         @jax.jit
         def _partition_linear_core(
-            mask_b: Any, xmap_b: Any, v_min: Any, v_max: Any, v_span: Any
+            mask_b: Any, xmap_b: Any, v_max: Any, v_span: Any
         ) -> Any:
             """JIT-compiled linear partition core computation.
 
@@ -167,10 +167,10 @@ def _generate_partition_backend(
     mask: np.ndarray,
     xmap: np.ndarray,
     num_pts: int,
-    style: str = "linear",
-    phi_offset: float | None = None,
-    symmetry_fold: int = 1,
-    subdivisions: int = 1,
+    style: str,
+    phi_offset: float | None,
+    symmetry_fold: int,
+    subdivisions: int,
 ) -> dict[str, str | int | np.ndarray]:
     """Backend-accelerated partition generation.
 
@@ -185,7 +185,7 @@ def _generate_partition_backend(
 
     if map_name in ANGULAR_AXES:
         if phi_offset is not None:
-            phi_offset = float(phi_offset) % 360.0
+            phi_offset = phi_offset % 360.0
             # one direction, so one number before the offset: the two sums round apart
             values = np.where(values == 180.0, -180.0, values)
         offset_input = values  # the sector pass below adds the offset to these
@@ -212,7 +212,7 @@ def _generate_partition_backend(
     if logarithmic:  # in NumPy: XLA flushes subnormals to zero
         binned = binned & (values > 0)
         if not binned.any():
-            raise ValueError(
+            raise PartitionValidationError(
                 "Invalid xmap values for logarithmic binning. All values are non-positive."
             )
         x_lo, x_hi = values[binned].min(), values[binned].max()
@@ -234,7 +234,6 @@ def _generate_partition_backend(
         partition = jit_fn(
             jnp.asarray(mask_b),
             jnp.asarray(xmap_b),
-            jnp.asarray(v_min),
             jnp.asarray(v_max),
             jnp.asarray(v_span),
         )
@@ -264,7 +263,7 @@ def _generate_partition_backend(
             v_list_np = np.clip(10.0**v_list_np, x_lo, x_hi)
 
     if map_name in ANGULAR_AXES and symmetry_fold > 1:
-        valid = (mask > 0) & (partition_np != 0)
+        valid = partition_np != 0
         offset = 0.0 if phi_offset is None else phi_offset
         units = ((offset_input[valid] + offset) % 360.0) * symmetry_fold
         units = np.where(
@@ -294,6 +293,14 @@ def _generate_partition_backend(
         "partition": partition_np,
         "v_list": v_list_np,
     }
+
+
+def _bin_count(num_pts: int) -> int:
+    """``num_pts`` as a Python int of at least 1 (a NumPy uint8 count would wrap)."""
+    num_pts = operator.index(num_pts)
+    if num_pts < 1:
+        raise PartitionValidationError(f"num_pts must be at least 1, got {num_pts}")
+    return num_pts
 
 
 def _brief(value: object) -> str:
@@ -379,9 +386,7 @@ def generate_partition(
         raise PartitionValidationError(
             f"subdivisions must be a positive integer, got {subdivisions!r}"
         )
-    num_pts = operator.index(num_pts)  # a NumPy uint8 count would wrap below
-    if num_pts < 1:
-        raise PartitionValidationError(f"num_pts must be at least 1, got {num_pts}")
+    num_pts = _bin_count(num_pts)
     if num_pts * int(subdivisions) >= 2**32:  # the fine labels are 32-bit
         raise PartitionValidationError(
             f"{num_pts} bins x {subdivisions} subdivisions do not fit the 32-bit labels"
@@ -451,9 +456,7 @@ def generate_group_partitions(
         raise PartitionValidationError(
             f"group ids must be positive and distinct, got {group_ids!r}"
         )
-    num_pts = operator.index(num_pts)  # as in generate_partition
-    if num_pts < 1:
-        raise PartitionValidationError(f"num_pts must be at least 1, got {num_pts}")
+    num_pts = _bin_count(num_pts)
     xmap = np.asarray(xmap)
     if xmap.shape != valid.shape:  # the slicing below would hide a mismatch
         raise PartitionValidationError(
@@ -516,7 +519,8 @@ def combine_partitions(
             - {prefix}_index_mapping: Unique partition indices
 
     Raises:
-        PartitionValidationError: the two bin counts multiply beyond int64.
+        PartitionValidationError: the two bin counts multiply beyond int64, the
+            partitions differ in shape, or a label exceeds its pack's ``num_pts``.
     """
     n1, n2 = int(pack1["num_pts"]), int(pack2["num_pts"])
     if n1 * n2 > np.iinfo(np.int64).max:  # the flattened index would wrap
@@ -526,6 +530,15 @@ def combine_partitions(
     # NumPy int64: exact for large indices, and 0 wherever either axis is unlabelled
     p1 = np.asarray(pack1["partition"]).astype(np.int64)
     p2 = np.asarray(pack2["partition"]).astype(np.int64)
+    if p1.shape != p2.shape:
+        raise PartitionValidationError(
+            f"partition shapes differ: {p1.shape} and {p2.shape}"
+        )
+    for label_max, count in ((p1.max(initial=0), n1), (p2.max(initial=0), n2)):
+        if label_max > count:  # it would collide with a neighbouring bin's index
+            raise PartitionValidationError(
+                f"partition has label {label_max} above its {count} bins"
+            )
     partition_np = np.where((p1 > 0) & (p2 > 0), (p1 - 1) * n2 + p2, 0)
 
     start_index = np.min(partition_np)

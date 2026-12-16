@@ -384,3 +384,19 @@ def test_a_kernel_refusal_is_shown_in_the_dialog(partition_window, monkeypatch):
     w.combo_axis1.setCurrentText("q")  # q twice: the kernel refuses
     w.btn_compute_partition.click()
     assert shown == [("Partition Not Valid", "axes must differ, got ('q', 'q')")]
+
+
+def test_an_unexpected_value_error_is_shown_and_logged(partition_window, monkeypatch):
+    shown = []
+    monkeypatch.setattr(
+        "xpcsviewer.simplemask.simplemask_window.QMessageBox.warning",
+        lambda parent, title, text: shown.append((title, text)),
+    )
+
+    def boom(*args, **kwargs):
+        raise ValueError("boom")
+
+    w = partition_window
+    monkeypatch.setattr(w.kernel, "compute_partition", boom)
+    w.btn_compute_partition.click()
+    assert shown == [("Partition Failed", "boom")]

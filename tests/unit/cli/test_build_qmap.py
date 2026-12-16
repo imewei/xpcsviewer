@@ -1118,3 +1118,19 @@ def test_excluded_pixels_are_reported_on_stderr(tmp_path, raw9, capsys):
 def test_nothing_is_reported_when_no_pixel_is_excluded(tmp_path, raw9, capsys):
     assert run([raw9, "-o", str(tmp_path / "q.h5"), *_bins(2, 4, 1, 1)]) == 0
     assert capsys.readouterr().err == ""
+
+
+def test_unknown_general_axis_exits_1(tmp_path, raw, capsys):
+    out = tmp_path / "q.h5"
+    argv = [str(raw), "-o", str(out), *BINS, "--mode", "general", "--axes", "q,nope"]
+    assert run(argv) == 1
+    assert "nope" in capsys.readouterr().err and not out.exists()
+
+
+def test_an_unexpected_value_error_names_its_type(tmp_path, raw, capsys, monkeypatch):
+    def boom(self, *args, **kwargs):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(SimpleMaskKernel, "compute_partition", boom)
+    assert run([str(raw), "-o", str(tmp_path / "q.h5"), *BINS]) == 1
+    assert "ValueError: boom" in capsys.readouterr().err
