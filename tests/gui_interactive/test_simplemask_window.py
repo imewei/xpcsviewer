@@ -798,8 +798,13 @@ def test_failed_partition_compute_cannot_export_previous_result(
 
     if edit_bins:
         window.spin_dq_num.setValue(3)
+    shown = []
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox, "warning", lambda *a, **k: shown.append(a[2])
+    )
     monkeypatch.setattr(simplemask_kernel, "generate_partition", invalid_partition)
     window._on_compute_partition()
+    assert shown == ["invalid partition"]
     assert kernel.new_partition is None
     assert not window.btn_export_partition.isEnabled()
     window.export_partition_to_viewer()
