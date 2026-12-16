@@ -1,5 +1,6 @@
 """Per-group partition: each group gets its own bins, offset by group."""
 
+import decimal
 import json
 from decimal import Decimal
 
@@ -429,6 +430,8 @@ def test_offset_on_a_non_angular_axis_is_ignored_even_when_huge():
         ({"symmetry_fold": Decimal("2.00000000000000000001")}, "symmetry_fold"),
         ({"symmetry_fold": np.complex128(2 + 1j)}, "symmetry_fold"),
         ({"symmetry_fold": np.array([[2]])}, "symmetry_fold"),
+        ({"symmetry_fold": np.array(2)}, "symmetry_fold"),  # even a 0-d array
+        ({"symmetry_fold": np.float64("inf")}, "symmetry_fold"),
         ({"symmetry_fold": None}, "symmetry_fold"),
     ],
 )
@@ -525,6 +528,32 @@ def test_combine_refuses_a_bin_count_that_is_not_an_integer(count):
 
     with pytest.raises(PartitionValidationError, match="integer"):
         utils.combine_partitions(pack(2), pack(count))
+
+
+def test_fold_check_does_not_depend_on_the_decimal_context_or_numpy_errors():
+    x = np.array([[-90.0, 0.0, 90.0]])
+    mask = np.ones((1, 3), bool)
+    want = generate_partition("phi", mask, x, 2, symmetry_fold=256)["partition"]
+    with decimal.localcontext() as ctx:
+        ctx.prec = 1  # Decimal(256) % 1 would raise InvalidOperation here
+        got = generate_partition("phi", mask, x, 2, symmetry_fold=Decimal(256))
+    assert got["partition"].tolist() == want.tolist()
+    with np.errstate(all="raise"), pytest.raises(PartitionValidationError):
+        generate_partition("phi", mask, x, 2, symmetry_fold=np.float64("inf"))
+
+
+@pytest.mark.parametrize("count", [True, np.bool_(True), np.int64(2), np.array(2)])
+def test_combine_takes_the_integer_forms_partition_options_takes(count):
+    def pack(num_pts):
+        return {
+            "num_pts": num_pts,
+            "partition": np.array([[1]], np.uint32),
+            "v_list": np.zeros(2),
+        }
+
+    counts = utils.combine_partitions(pack(2), pack(count))["dynamic_num_pts"]
+    assert counts == [2, int(count)]
+    assert all(type(n) is int for n in counts)
 
 
 @pytest.mark.parametrize("style_axis", ["q", "x"])

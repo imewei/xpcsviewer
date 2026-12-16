@@ -493,7 +493,9 @@ def test_round12_only_rounds_where_a_float64_has_a_twelfth_decimal():
 
 
 @pytest.mark.parametrize("backend", ["numpy", "jax"])
-@pytest.mark.parametrize("offset", [None, 0.0, 25.0])
+@pytest.mark.parametrize(
+    ("offset", "fold"), [(None, 2), (0.0, 1), (0.0, 2), (25.0, 1), (25.0, 2)]
+)
 @pytest.mark.parametrize(
     ("huge", "bins"),
     [
@@ -502,7 +504,7 @@ def test_round12_only_rounds_where_a_float64_has_a_twelfth_decimal():
     ],
 )
 def test_a_huge_finite_angle_folds_like_its_phase(
-    use_backend, backend, offset, huge, bins
+    use_backend, backend, offset, fold, huge, bins
 ):
     use_backend(backend)
     huge = np.array([huge])
@@ -511,7 +513,7 @@ def test_a_huge_finite_angle_folds_like_its_phase(
         phase >= 180.0, phase - 360.0, np.where(phase < -180.0, phase + 360.0, phase)
     )
     mask = np.ones(huge.shape, bool)
-    kw = {"symmetry_fold": 2, "phi_offset": offset}
+    kw = {"symmetry_fold": fold, "phi_offset": offset}
     with np.errstate(all="raise"):
         got = generate_partition("phi", mask, huge, bins, **kw)
     want = generate_partition("phi", mask, phase, bins, **kw)
@@ -553,3 +555,12 @@ def test_midpoints_only_use_the_overflow_fallback_where_needed():
     with np.errstate(all="raise"):
         mids = _midpoints(np.array([tiny, tiny]))
     assert mids.tolist() == [tiny]
+
+
+def test_linspace_across_a_wide_span_keeps_a_subnormal_endpoint():
+    tiny = 5e-324  # halving it would underflow
+    with np.errstate(all="raise", under="ignore"):
+        edges = _linspace(tiny, 1e300, 3)
+    assert edges[0] == tiny and edges[-1] == 1e300 and np.isfinite(edges).all()
+    with np.errstate(all="raise"):  # the endpoints themselves need no arithmetic
+        assert _linspace(tiny, 1e300, 2).tolist() == [tiny, 1e300]

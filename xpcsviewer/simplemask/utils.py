@@ -163,8 +163,12 @@ def _linspace(start: float, stop: float, num: int) -> np.ndarray:
         span = stop - start
     if abs(span) < 1e300:  # leaves room for step * (num - 1) and the centre sums
         return np.linspace(start, stop, num)
-    # halving is exact, so these are the same edges the full-range call would give
-    return np.linspace(start / 2.0, stop / 2.0, num) * 2.0
+    # a convex combination stays inside [start, stop]; an underflowing term is harmless
+    t = np.linspace(0.0, 1.0, num)
+    with np.errstate(under="ignore"):
+        edges = start * (1.0 - t) + stop * t
+    edges[0], edges[-1] = start, stop
+    return edges
 
 
 def _midpoints(edges: np.ndarray) -> np.ndarray:
@@ -352,6 +356,13 @@ def _generate_partition_backend(
     }
 
 
+def _count_index(count: object) -> int:
+    """``count`` as a Python int; NumPy booleans have no ``__index__``, floats are refused."""
+    if isinstance(count, np.bool_):
+        return int(count)
+    return operator.index(cast(Any, count))
+
+
 def _bin_count(num_pts: int) -> int:
     """``num_pts`` as a Python int of at least 1 (a NumPy uint8 count would wrap)."""
     num_pts = operator.index(num_pts)
@@ -432,15 +443,13 @@ def generate_partition(
                 )
             phi_offset = offset  # the backend must not convert it a second time
         try:
-            if isinstance(cast(object, symmetry_fold), (str, bytes)) or np.ndim(
-                symmetry_fold
-            ):
+            if isinstance(cast(object, symmetry_fold), (str, bytes, np.ndarray)):
                 raise TypeError("not a scalar number")
-            # on the original value: float() would round a Decimal or drop an imaginary
-            # part. % 1 is nonzero for NaN and inf and fails for a complex number.
-            bad_fold = symmetry_fold % 1 != 0
-            fold = float(symmetry_fold)  # the limits are PartitionOptions' fold limits
-            bad_fold = bad_fold or not 1 <= fold < 2**32
+            # int() is exact and refuses complex, NaN and inf. Comparing with the
+            # original catches a fraction, with no float() rounding of a Decimal and
+            # no remainder that a Decimal context or np.errstate could turn into an error.
+            fold = int(symmetry_fold)
+            bad_fold = fold != symmetry_fold or not 1 <= fold < 2**32
         except (TypeError, ValueError, OverflowError):
             bad_fold = True
         if bad_fold:
@@ -449,7 +458,7 @@ def generate_partition(
                 "of at least 1 and below 2**32"
             )
         # a Python int: a float16 fold of 256 would overflow 360 * fold to infinity
-        symmetry_fold = int(fold)
+        symmetry_fold = fold
     if (
         isinstance(subdivisions, bool)
         or not isinstance(subdivisions, (int, np.integer))
@@ -597,8 +606,7 @@ def combine_partitions(
             a label is negative, or a label exceeds its pack's ``num_pts``.
     """
     try:
-        n1 = operator.index(cast(Any, pack1["num_pts"]))  # TypeError if not an integer
-        n2 = operator.index(cast(Any, pack2["num_pts"]))
+        n1, n2 = (_count_index(pack1["num_pts"]), _count_index(pack2["num_pts"]))
     except TypeError:
         raise PartitionValidationError(
             f"bin counts must be integers, got {pack1['num_pts']!r} "
