@@ -485,3 +485,39 @@ def test_round12_only_rounds_where_a_float64_has_a_twelfth_decimal():
     large = np.array([x + 5 * u, x + 6 * u, 2.0**14, 1e300, 123456.789])
     np.testing.assert_array_equal(_round12(large), large)  # neighbours stay apart
     assert _round12(np.array([0.1 + 4e-14]))[0] == 0.1  # below, it still rounds
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax"])
+def test_a_huge_finite_angle_folds_like_its_phase(use_backend, backend):
+    use_backend(backend)
+    huge = np.array([[-150.0, 1.5e308, -1.5e308, 100.0]])
+    phase = np.fmod(huge, 360.0)  # exact, and the same angle modulo a turn
+    phase = np.where(
+        phase >= 180.0, phase - 360.0, np.where(phase < -180.0, phase + 360.0, phase)
+    )
+    mask = np.ones(huge.shape, bool)
+    with np.errstate(all="raise"):
+        got = generate_partition("phi", mask, huge, 4, symmetry_fold=2)
+    want = generate_partition("phi", mask, phase, 4, symmetry_fold=2)
+    assert got["partition"].tolist() == want["partition"].tolist()
+    assert np.isfinite(got["v_list"]).all()
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax"])
+def test_a_narrow_numpy_fold_does_not_overflow_the_sector_period(use_backend, backend):
+    use_backend(backend)
+    # the first two sit in one bin, 360/256 degrees apart: sector 0 and sector 1
+    x = np.array([[-1e-15, 1.40625, 0.5]])
+    mask = np.ones(x.shape, bool)
+    got = generate_partition("phi", mask, x, 2, symmetry_fold=np.float16(256))
+    want = generate_partition("phi", mask, x, 2, symmetry_fold=256)
+    assert got["partition"].tolist() == want["partition"].tolist()
+    np.testing.assert_array_equal(got["v_list"], want["v_list"])
+
+
+def test_a_single_element_array_fold_is_a_validation_error():
+    x = np.array([[10.0, 20.0]])
+    with pytest.raises(PartitionValidationError, match="symmetry_fold"):
+        generate_partition(
+            "phi", np.ones(x.shape, bool), x, 2, symmetry_fold=np.array([[2]])
+        )

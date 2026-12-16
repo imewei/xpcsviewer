@@ -15,7 +15,7 @@ import logging
 import math
 import operator
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -238,7 +238,9 @@ def _generate_partition_backend(
         if symmetry_fold > 1:
             # sector units (360 / fold is not representable); noise just below a boundary folds to 0.
             # A tolerance, not np.round: rounding a large exact multiple of 360 changes it.
-            part = np.mod((angle + 180.0) * symmetry_fold, 360.0)
+            # reduced before scaling: an angle near the float maximum would overflow
+            turn = np.where(np.abs(angle) <= 180.0, angle, np.mod(angle, 360.0))
+            part = np.mod((turn + 180.0) * symmetry_fold, 360.0)
             angle = np.where(360.0 - part < 1e-9, 0.0, part) / symmetry_fold
         values = angle
 
@@ -377,7 +379,9 @@ def generate_partition(
             - map_name: Name of the partition
             - num_pts: Number of bins
             - partition: 2D array of bin labels (1-indexed, 0=masked)
-            - v_list: Array of bin center values
+            - v_list: Array of bin center values. With a symmetry fold above 1, a
+              bin with no pixel in any fold holds 0.0 (the 2026-11-22 spec's
+              rule): use the occupied-bin mapping to tell it from a centre at 0.
 
     Raises:
         PartitionValidationError: num_pts is below 1, subdivisions is not a
@@ -408,15 +412,20 @@ def generate_partition(
                 )
             phi_offset = offset  # the backend must not convert it a second time
         try:
+            if isinstance(cast(object, symmetry_fold), (str, bytes)):
+                raise TypeError("a string is not a number")
+            fold = float(symmetry_fold)  # exact below 2**53; not for an array or None
             # % 1 is nonzero for NaN and inf; the limits are PartitionOptions' fold limits
-            bad_fold = symmetry_fold % 1 != 0 or not 1 <= symmetry_fold < 2**32
-        except (TypeError, ValueError):  # a string or None; an array is ambiguous
+            bad_fold = fold % 1 != 0 or not 1 <= fold < 2**32
+        except (TypeError, ValueError, OverflowError):
             bad_fold = True
         if bad_fold:
             raise PartitionValidationError(
                 f"symmetry_fold={_brief(symmetry_fold)} must be an integer "
                 "of at least 1 and below 2**32"
             )
+        # a Python int: a float16 fold of 256 would overflow 360 * fold to infinity
+        symmetry_fold = int(fold)
     if (
         isinstance(subdivisions, bool)
         or not isinstance(subdivisions, (int, np.integer))
