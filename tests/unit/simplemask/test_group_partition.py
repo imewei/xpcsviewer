@@ -413,3 +413,25 @@ def test_offset_on_a_non_angular_axis_is_ignored_even_when_huge():
         out["partition"].tolist()
         == generate_partition("q", mask, x, 2)["partition"].tolist()
     )
+
+
+@pytest.mark.parametrize("axis", ["phi", "ephi"])
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"phi_offset": 10**400}, "must be a number"),
+        ({"phi_offset": "north"}, "must be a number"),
+        ({"symmetry_fold": "a"}, "symmetry_fold"),
+        ({"symmetry_fold": None}, "symmetry_fold"),
+    ],
+)
+def test_angular_settings_that_are_not_numbers_are_validation_errors(
+    axis, kwargs, match
+):
+    x = np.array([[-90.0, 0.0, 90.0]])
+    mask = np.ones((1, 3), bool)
+    with pytest.raises(PartitionValidationError, match=match):
+        generate_partition(axis, mask, x, 2, **kwargs)
+    labels = np.ones((1, 3), np.int32)
+    with pytest.raises(PartitionValidationError, match=match):
+        generate_group_partitions(axis, mask, labels, [1], x, 2, **kwargs)

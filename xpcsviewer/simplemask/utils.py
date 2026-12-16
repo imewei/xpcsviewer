@@ -330,14 +330,28 @@ def generate_partition(
 
     Raises:
         PartitionValidationError: num_pts is below 1, subdivisions is not a
-            positive integer, num_pts x subdivisions reaches 2**32, or on an angular map phi_offset is not finite or symmetry_fold is not
-            integer-valued, at least 1 and below 2**32.
+            positive integer, num_pts x subdivisions reaches 2**32, or on an angular
+            map phi_offset is not a finite number or symmetry_fold is not an
+            integer-valued number from 1 to below 2**32.
     """
     if map_name in ANGULAR_AXES:
-        if phi_offset is not None and not math.isfinite(float(phi_offset)):
-            raise PartitionValidationError(f"phi_offset={phi_offset!r} must be finite")
-        # % 1 is nonzero for NaN and inf; the limits are PartitionOptions' fold limits
-        if symmetry_fold % 1 != 0 or not 1 <= symmetry_fold < 2**32:
+        if phi_offset is not None:
+            try:
+                offset = float(phi_offset)
+            except (TypeError, ValueError, OverflowError):  # as PartitionOptions
+                raise PartitionValidationError(
+                    f"phi_offset={phi_offset!r} must be a number"
+                ) from None
+            if not math.isfinite(offset):
+                raise PartitionValidationError(
+                    f"phi_offset={phi_offset!r} must be finite"
+                )
+        try:
+            # % 1 is nonzero for NaN and inf; the limits are PartitionOptions' fold limits
+            bad_fold = symmetry_fold % 1 != 0 or not 1 <= symmetry_fold < 2**32
+        except TypeError:  # a string or None
+            bad_fold = True
+        if bad_fold:
             raise PartitionValidationError(
                 f"symmetry_fold={symmetry_fold!r} must be an integer "
                 "of at least 1 and below 2**32"
