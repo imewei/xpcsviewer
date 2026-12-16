@@ -144,20 +144,24 @@ def _get_partition_linear_jit():
 
 
 def _round12(values: Any) -> np.ndarray:
-    """Round to 12 decimals (avoids IEEE 754 bin-edge misassignment), without overflow.
+    """Round to 12 decimals (avoids IEEE 754 bin-edge misassignment).
 
-    ``np.round(x, 12)`` scales by 1e12, which overflows beyond about 1e296. Such
-    a value is far past the point where a float64 has any 12th decimal, so it is
-    returned as it is.
+    From 2**14 up, neighbouring float64 values are more than 3e-12 apart, so
+    rounding to the nearest 1e-12 gives the value back. ``np.round`` would instead
+    scale by 1e12, which rounds neighbours onto each other and overflows beyond
+    about 1e296, so such values are returned as they are.
     """
-    values = np.asarray(values, dtype=np.float64)
-    with np.errstate(over="ignore", invalid="ignore"):
-        return np.where(np.abs(values) < 1e290, np.round(values, 12), values)
+    out = np.array(values, dtype=np.float64)
+    small = np.abs(out) < 2.0**14  # False for NaN and inf
+    out[small] = np.round(out[small], 12)
+    return out
 
 
 def _linspace(start: float, stop: float, num: int) -> np.ndarray:
     """``np.linspace``, also when ``stop - start`` exceeds the float maximum."""
-    if np.isfinite(stop - start):
+    with np.errstate(over="ignore"):
+        span = stop - start
+    if np.isfinite(span):
         return np.linspace(start, stop, num)
     # halving is exact, so these are the same edges the full-range call would give
     return np.linspace(start / 2.0, stop / 2.0, num) * 2.0
@@ -555,10 +559,14 @@ def combine_partitions(
 
     Raises:
         PartitionValidationError: the two bin counts multiply beyond int64, the
-            partitions differ in shape, are not integers, or a label exceeds its
-            pack's ``num_pts``.
+            partitions differ in shape, are not integers, a bin count is below 1,
+            a label is negative, or a label exceeds its pack's ``num_pts``.
     """
     n1, n2 = int(pack1["num_pts"]), int(pack2["num_pts"])
+    if n1 < 1 or n2 < 1:
+        raise PartitionValidationError(
+            f"bin counts must be at least 1, got {n1} and {n2}"
+        )
     if n1 * n2 > np.iinfo(np.int64).max:  # the flattened index would wrap
         raise PartitionValidationError(
             f"{n1} x {n2} bins do not fit the int64 combined index"
@@ -573,6 +581,10 @@ def combine_partitions(
         if raw.dtype.kind not in "iu":
             raise PartitionValidationError(
                 f"partition labels must be integers, got {raw.dtype}"
+            )
+        if int(raw.min(initial=0)) < 0:  # the positivity test would read it as 0
+            raise PartitionValidationError(
+                f"partition has a negative label {int(raw.min())}"
             )
         if int(raw.max(initial=0)) > count:  # it would collide with the next bin
             raise PartitionValidationError(

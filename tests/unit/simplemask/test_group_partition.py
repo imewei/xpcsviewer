@@ -477,6 +477,7 @@ def test_offset_is_converted_once():
         ([[1, 1]], [[1]], "shape", np.uint32),
         ([[2**63]], [[1]], "label", np.uint64),  # int64 would wrap it to 0
         ([[1.5]], [[1]], "integer", np.float64),  # int64 would truncate it to bin 1
+        ([[-1]], [[1]], "negative", np.int8),  # it would read as an unlabelled pixel
     ],
 )
 def test_combine_refuses_packs_that_do_not_fit_together(p1, p2, match, dtype):
@@ -489,6 +490,21 @@ def test_combine_refuses_packs_that_do_not_fit_together(p1, p2, match, dtype):
 
     with pytest.raises(PartitionValidationError, match=match):
         utils.combine_partitions(pack(p1, dtype), pack(p2, np.uint32))
+
+
+@pytest.mark.parametrize(
+    ("n1", "n2", "label1"), [(2**63, 0, 2**63), (0, 3, 0), (-1, 2, 0)]
+)
+def test_combine_refuses_a_bin_count_below_one(n1, n2, label1):
+    def pack(count, label):
+        return {
+            "num_pts": count,
+            "partition": np.array([[label]], np.uint64),
+            "v_list": np.zeros(1),
+        }
+
+    with pytest.raises(PartitionValidationError, match="at least 1"):
+        utils.combine_partitions(pack(n1, label1), pack(n2, 0))
 
 
 @pytest.mark.parametrize("style_axis", ["q", "x"])

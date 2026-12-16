@@ -7,6 +7,7 @@ from xpcsviewer.backends import reset_backend, set_backend
 from xpcsviewer.simplemask.utils import (
     PartitionValidationError,
     _repair_edge_labels,
+    _round12,
     combine_partitions,
     generate_partition,
 )
@@ -471,8 +472,16 @@ def test_values_near_the_float_limits_keep_their_bins(
 ):
     use_backend(backend)
     xmap = np.array([xmap])
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")  # an overflow warning is a wrong intermediate
+    # tests/conftest.py silences NumPy errors; an overflow is a wrong intermediate
+    with np.errstate(all="raise"), warnings.catch_warnings():
+        warnings.simplefilter("error")
         out = generate_partition("x", np.ones(xmap.shape, bool), xmap, 2)
     assert out["partition"].tolist() == [labels]
     np.testing.assert_allclose(out["v_list"], centres, rtol=1e-12)
+
+
+def test_round12_only_rounds_where_a_float64_has_a_twelfth_decimal():
+    x, u = 1.5 * 2.0**960, 2.0**908  # u is the spacing of floats at x
+    large = np.array([x + 5 * u, x + 6 * u, 2.0**14, 1e300, 123456.789])
+    np.testing.assert_array_equal(_round12(large), large)  # neighbours stay apart
+    assert _round12(np.array([0.1 + 4e-14]))[0] == 0.1  # below, it still rounds
