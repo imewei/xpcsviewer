@@ -88,7 +88,11 @@ def _geometry_difference(a: Mapping[str, Any], b: Mapping[str, Any]) -> str | No
     for key in sorted(set(a) | set(b)):
         if key not in a or key not in b:
             return key
-        va, vb = a[key], b[key]
+        # Python scalars, so == is Python's exact int/float comparison: NumPy would
+        # promote an int64 to float64 and equate 2**53 + 1 with 2**53.
+        va, vb = (
+            v.item() if isinstance(v, np.generic) else v for v in (a[key], b[key])
+        )
         if key in _EXACT_GEOMETRY or not (_is_number(va) and _is_number(vb)):
             same = bool(va == vb)
         else:

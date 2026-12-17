@@ -88,7 +88,11 @@ from xpcsviewer.simplemask.ui.simplemask_ui import (
     setup_ui,
 )
 from xpcsviewer.simplemask.utils import PartitionValidationError
-from xpcsviewer.utils.atomic_publish import FileIdentity, file_identity
+from xpcsviewer.utils.atomic_publish import (
+    FileIdentity,
+    check_file_name,
+    file_identity,
+)
 from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
 
 if TYPE_CHECKING:
@@ -653,6 +657,12 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         or ``.png`` has no suffix to ``Path`` but is a missing stem, not a name to
         extend. The shared ``report_format`` rule then validates the final name.
         """
+        try:
+            # before the suffix: "dir/." has the name "dir" and would become "dir/..pdf"
+            check_file_name(file_path)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Report Not Saved", str(exc))
+            return None
         name = Path(file_path).name
         if name.lower() not in (".pdf", ".png") and Path(name).suffix == "":
             file_path += default_suffix

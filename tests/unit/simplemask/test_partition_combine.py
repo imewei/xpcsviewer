@@ -1474,3 +1474,75 @@ def test_integer_against_extended_precision_images_is_exact(
     for records in ([first, second], [second, first]):
         out = combine_partition_records(records, SRC)
         assert (out.scattering is not None) is kept
+
+
+# ------------------------------------------------- review round 5
+
+
+def _swap_after_inventory(monkeypatch, action):
+    """Run ``action()`` between the inventory and the per-path snapshot."""
+    real = partition_file._inventory
+
+    def inventory(*args, **kwargs):
+        listed = real(*args, **kwargs)
+        action()
+        return listed
+
+    monkeypatch.setattr(partition_file, "_inventory", inventory)
+
+
+def test_ids_cover_a_linked_dataset_swapped_after_the_listing(
+    tmp_path, save, monkeypatch
+):
+    a = save(_with_image(make_record(cols=slice(0, 4), n0=2)), "a.h5")
+    image, spare, keep = (tmp_path / n for n in ("image.h5", "spare.h5", "keepA.h5"))
+    for path in (image, spare):  # same content, different inodes
+        with h5py.File(path, "w") as f:
+            f["scattering"] = np.full((8, 8), 10.0, np.float32)
+    with h5py.File(a, "r+") as f:
+        del f["/qmap/scattering"]
+        f["/qmap/scattering"] = h5py.ExternalLink(image.name, "/scattering")
+    os.link(image, keep)  # keeps inode A alive and distinct from B
+    (inode_a,) = file_ids([image])
+    (inode_b,) = file_ids([spare])
+    _swap_after_inventory(monkeypatch, lambda: os.replace(spare, image))
+    _, paths, ids, _ = read_partition_with_inputs(a)
+    assert str(image) in paths
+    assert inode_b in ids  # the file the path names when it is read
+    assert inode_a in ids  # and the one the listing saw
+
+
+def test_a_path_swapped_during_the_read_is_still_refused(tmp_path, save, monkeypatch):
+    linked, target = _linked(tmp_path, save)
+    spare = tmp_path / "spare.h5"
+    _after_parse(monkeypatch, lambda: os.replace(target, spare))
+    with pytest.raises(PartitionValidationError, match="renamed or replaced"):
+        read_partition_with_inputs(linked)
+
+
+@pytest.mark.parametrize(
+    ("value_a", "value_b", "differs"),
+    [
+        (np.int64(2**53 + 1), np.float64(2**53), True),
+        (np.float64(2**53), np.int64(2**53 + 1), True),
+        (np.uint64(2**64 - 1), np.float64(2.0**64), True),
+        (np.int64(2**53), np.float64(2**53), False),
+        (np.int64(0), np.float64(-0.0), False),
+        (0.5, np.float32(0.5), False),
+        (np.float64(0.5), np.float64(0.5000001), True),
+    ],
+)
+def test_exact_swing_angles_compare_without_numpy_promotion(value_a, value_b, differs):
+    key = "swing_angle_horizontal"
+    base = {"stype": "Transmission", "swing_angle_vertical": 0.0}
+    found = _geometry_difference(base | {key: value_a}, base | {key: value_b})
+    assert (found == key) is differs
+    assert found in (None, key)
+
+
+def test_other_exact_fields_are_unchanged_by_the_scalar_conversion():
+    base = {"swing_angle_horizontal": 0.0, "swing_angle_vertical": 0.0}
+    same = base | {"stype": np.str_("Transmission")}
+    assert _geometry_difference(same, base | {"stype": "Transmission"}) is None
+    assert _geometry_difference(same, base | {"stype": "Reflection"}) == "stype"
+    assert _geometry_difference(base | {"stype": True}, base | {"stype": 1}) is None

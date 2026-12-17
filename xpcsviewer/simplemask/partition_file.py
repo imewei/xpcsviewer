@@ -885,6 +885,13 @@ def _read_partition(
                 )
             paths, ids, complete = _inventory(f, qmap, name)
             before = [_path_identity(p) for p in paths]
+            # A path re-pointed after the listing may be what a link resolves to at
+            # read time (a dataset link is opened by the parser, a group link
+            # already was): protect what the paths named at the snapshot as well as
+            # what the listing saw.
+            ids = tuple(
+                dict.fromkeys([*ids, *(i for i in before if i is not None and i[1])])
+            )
             record = parse_partition_group(qmap, length_unit=length_unit)
             if [_path_identity(p) for p in paths] != before:
                 raise _fail(

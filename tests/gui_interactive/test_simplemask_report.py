@@ -655,3 +655,33 @@ def test_a_dangling_link_spelled_as_a_directory_is_refused_with_a_warning(
     partition_window.btn_save_report.click()
     assert len(dialogs.warnings) == 1 and renders == []
     assert not target.exists()
+
+
+# ------------------------------------------------------- review round 5
+
+
+@pytest.mark.parametrize("chosen", ["sub/.", "sub/", "sub/..", ".", ".."])
+def test_a_directory_spelled_chooser_result_gets_no_suffix_and_no_file(
+    partition_window, tmp_path, monkeypatch, dialogs, renders, chosen
+):
+    (tmp_path / "sub").mkdir()
+    monkeypatch.chdir(tmp_path)
+    before = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+    pick(monkeypatch, chosen)
+    partition_window.btn_save_report.click()
+    assert len(dialogs.warnings) == 1 and renders == []
+    # refused for what was chosen, not for the name made by appending a suffix
+    assert "spelled as a directory" in dialogs.warnings[0][1]
+    after = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+    assert after == before and not list(tmp_path.rglob("*.pdf"))
+
+
+def test_suffixless_names_still_get_pdf_and_bare_suffixes_stay_refused(
+    partition_window, tmp_path, monkeypatch, dialogs, renders
+):
+    pick(monkeypatch, tmp_path / "plain")
+    partition_window.btn_save_report.click()
+    assert (tmp_path / "plain.pdf").read_bytes().startswith(PDF_MAGIC)
+    pick(monkeypatch, tmp_path / ".png")
+    partition_window.btn_save_report.click()
+    assert len(dialogs.warnings) == 1 and not (tmp_path / ".png.pdf").exists()
