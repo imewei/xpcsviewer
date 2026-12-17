@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from typing import Any, cast
 
@@ -14,6 +15,23 @@ def _positive_int(text: str) -> int:
     if value < 1:
         raise argparse.ArgumentTypeError(f"must be >= 1, got {value}")
     return value
+
+
+def render_partition_report(*args: Any, **kwargs: Any) -> Any:
+    """Call-through to ``partition_report.render_partition_report``.
+
+    Imported on first use: the parser modules must stay free of Qt and matplotlib.
+    """
+    from xpcsviewer.simplemask.partition_report import render_partition_report as real
+
+    return real(*args, **kwargs)
+
+
+def describe_frames(*args: Any, **kwargs: Any) -> str:
+    """Call-through to ``partition_report.describe_frames``."""
+    from xpcsviewer.simplemask.partition_report import describe_frames as real
+
+    return real(*args, **kwargs)
 
 
 def add_build_qmap_parser(
@@ -78,7 +96,14 @@ def add_build_qmap_parser(
     p.add_argument("--dp-num", type=int, default=36, help="dynamic bins, second axis")
     p.add_argument("--sp-num", type=int, default=360, help="static bins, second axis")
     p.add_argument(
-        "--overwrite", action="store_true", help="replace an existing output file"
+        "--report",
+        metavar="FILE",
+        help="also write a PDF or PNG report of the partition (.pdf or .png)",
+    )
+    p.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="replace an existing output file (and report)",
     )
     return p
 
@@ -88,6 +113,11 @@ def _fail(message: str, status: int = 1) -> int:
     text = message.replace("\r", "\\r").replace("\n", "\\n")
     print(f"build-qmap: {text}", file=sys.stderr)
     return status
+
+
+def _reason(exc: Exception, clean: tuple[type[BaseException], ...]) -> str:
+    # An unexpected error may have an empty or key-only message: name its type.
+    return str(exc) if isinstance(exc, clean) else f"{type(exc).__name__}: {exc}"
 
 
 def run_build_qmap(args: argparse.Namespace) -> int:
@@ -118,7 +148,7 @@ def run_build_qmap(args: argparse.Namespace) -> int:
         from xpcsviewer.simplemask.reader.exceptions import RawDataReadError
         from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
         from xpcsviewer.simplemask.utils import PartitionValidationError
-        from xpcsviewer.utils.export_guard import ExportCollisionError
+        from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
 
         clean = (
             OSError,
@@ -127,6 +157,17 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             PartitionValidationError,
             RawDataReadError,
         )
+        if args.report:  # first, so a bad name fails before anything is read or written
+            from xpcsviewer.simplemask.partition_report import (
+                for_report,
+                report_format,
+            )
+            from xpcsviewer.simplemask.reader.io_utils import file_ids, with_real_paths
+
+            try:
+                report_format(args.report)
+            except ValueError as exc:
+                return _fail(str(exc))
         load = load_raw_average(
             args.raw,
             args.beamline,
@@ -189,6 +230,27 @@ def run_build_qmap(args: argparse.Namespace) -> int:
                 "datasets or unresolved links); write to a new file instead of "
                 "using --overwrite"
             )
+        if args.report:
+            # Everything above only read. Both outputs are checked against every
+            # input (the mask's and the sidecar's files too) and each other.
+            inputs = list(
+                dict.fromkeys(
+                    [
+                        *load["input_paths"],
+                        *([args.mask] if args.mask else []),
+                        *kernel.source_inputs(),
+                        *kernel.mask_inputs,
+                    ]
+                )
+            )
+            ids = [*load["input_ids"], *kernel.input_identities()]
+            guard = ExportGuard(inputs, ids)
+            guard.claim(args.output, "the partition")
+            guard.claim(args.report, "the report")
+            if not args.overwrite:  # a dangling link counts as existing
+                for name in (args.report, args.output):
+                    if os.path.lexists(name):
+                        return _fail(f"{name} exists; pass --overwrite to replace it")
         try:
             first, second = MODES[args.mode] or names
             kernel.compute_partition(
@@ -214,13 +276,37 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             )
         except PartitionValidationError as exc:
             return _fail(f"{args.output}: {exc}")
+        if args.report:  # right after the save: the file as published
+            out_ids = file_ids([args.output])
         record = cast(dict, kernel.partition_options)
         notes = excluded_notes(record["excluded_pixels"], first)
         if notes:
             print(f"build-qmap: {'. '.join(notes)}", file=sys.stderr)
+        if args.report:
+            # The saved partition is an input of the renderer, so a report name that
+            # now resolves to it is refused and the partition stays intact. A failure
+            # from here on leaves the partition published.
+            frames = describe_frames(
+                load["frame_range"], load["frame_count"], load["frame_note"]
+            )
+            try:
+                render_partition_report(
+                    for_report(kernel.build_partition_record()),
+                    args.report,
+                    title=os.path.basename(args.output),
+                    image_note=f"{args.raw}, {frames}",
+                    input_paths=list(
+                        dict.fromkeys([*inputs, *with_real_paths([args.output])])
+                    ),
+                    input_identities=[*ids, *out_ids],
+                    replace=args.overwrite,
+                )
+            except Exception as exc:
+                return _fail(
+                    f"partition saved to {args.output}; report not written: "
+                    f"{_reason(exc, clean)}"
+                )
     except Exception as exc:
         # An unexpected error may have an empty or key-only message: name its type.
-        return _fail(
-            str(exc) if isinstance(exc, clean) else f"{type(exc).__name__}: {exc}"
-        )
+        return _fail(_reason(exc, clean))
     return 0

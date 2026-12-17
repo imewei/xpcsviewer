@@ -158,16 +158,19 @@ CLI Output:
 
    usage: xpcsviewer [-h] [--version]
                      [--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
-                     {mask-editor,twotime,build-qmap} ...
+                     {mask-editor,twotime,build-qmap,combine-qmap,qmap-report} ...
 
    XPCS Viewer CLI: Command-line tools for XPCS data analysis
 
    positional arguments:
-     {mask-editor,twotime,build-qmap}
+     {mask-editor,twotime,build-qmap,combine-qmap,qmap-report}
                            Available commands
        mask-editor         Open the mask editor
        twotime             Batch process twotime correlation data
        build-qmap          Build a Q-map partition file from a raw detector file
+       combine-qmap        Combine Q-map partition files of disjoint pixels into
+                           one file
+       qmap-report         Write a PDF or PNG report of a Q-map partition file
 
    options:
      -h, --help            show this help message and exit
@@ -257,6 +260,9 @@ when the reader cannot report the range, the file records a
    xpcsviewer build-qmap scan.h5 -o qmap.h5 \
        --bcx 512 --bcy 480 --det-dist-mm 4000 --pix-dim-mm 0.075 --energy-kev 10
 
+   # Also write a PDF or PNG report of the saved partition
+   xpcsviewer build-qmap scan.h5 -o qmap.h5 --report qmap.pdf
+
 Build-qmap Options
 ~~~~~~~~~~~~~~~~~~
 
@@ -271,8 +277,8 @@ Build-qmap Options
                                 [--axes A,B] [--style {linear,logarithmic}]
                                 [--phi-offset DEG] [--symmetry-fold N]
                                 [--dq-num N] [--sq-num N] [--dp-num N]
-                                [--sp-num N] [--overwrite]
-                                raw
+                                [--sp-num N] [--report FILE]
+                                [--overwrite] raw
 
    --num-frames N    frames to average (>= 1; default: all from --begin-idx)
    --mask FILE       HDF5 or single-page TIFF mask (1 = valid); refused if it has
@@ -293,7 +299,11 @@ Build-qmap Options
                      dynamic/static counts of the first axis, --dp-num/--sp-num
                      those of the second; a static count must be a multiple of
                      its dynamic count and is not rounded
-   --overwrite       replace an existing output file
+   --report FILE     also write a PDF or PNG report of the saved partition (the
+                     name must end in .pdf or .png; checked before anything is
+                     read). An existing OUTPUT or FILE is refused before the
+                     partition is written unless --overwrite is given
+   --overwrite       replace an existing output file (and report)
 
 Any geometry value the raw file does not provide must be given by its flag;
 otherwise the command fails and names the assumed values. The raw file, its
@@ -315,6 +325,56 @@ next valid value. Status 2 includes ``--axes`` missing with ``--mode general``,
 given with another mode or not naming exactly two axes, and ``eq`` or ``ephi``
 in ``--axes`` (use ``--mode ellipse``); these are reported before the raw file
 is read.
+
+The report is never written over the raw file, its metadata sidecar, the mask
+files or the partition. If the report cannot be written after the partition was
+published, the partition stays and the command exits 1 with
+``partition saved to OUT; report not written: <reason>``.
+
+Combining Q-map Files
+---------------------
+
+Combine two or more partition files whose masks do not overlap (for example the
+regions of one detector built separately) into one file. The inputs must share
+the detector shape, geometry, binning of the second axis and layout version; any
+difference, or an overlap, is refused and nothing is written.
+
+.. code-block:: bash
+
+   xpcsviewer combine-qmap left.h5 right.h5 -o combined.h5
+
+   # Replace an existing output; units for files that state none
+   xpcsviewer combine-qmap a.h5 b.h5 c.h5 -o combined.h5 --overwrite \
+       --assume-length-unit mm
+
+The output is required (``-o``), so a missing argument cannot turn an input into
+the output. An input, or a file an input is linked to, is never overwritten;
+``--overwrite`` is refused when an input's source files cannot all be determined
+(virtual datasets or unresolved links). Fewer than two inputs exit with status 2;
+any other failure exits 1 with one line on stderr.
+
+Q-map Reports
+-------------
+
+Write a one-page PDF or PNG report of a partition file: the geometry, the mask,
+the scattering image, the beam-centre crop, the static and dynamic maps and the
+provenance of the file.
+
+.. code-block:: bash
+
+   # qmap.pdf next to the file
+   xpcsviewer qmap-report qmap.h5
+
+   # Show the image of a raw dataset instead of the one stored in the file
+   xpcsviewer qmap-report qmap.h5 --dataset scan.h5 --begin-idx 100 \
+       --num-frames 50 -o report.png --orientation portrait
+
+``--dataset`` averages the raw frames (all by default) and refuses an image
+whose acquisition does not match the file (``--accept-unregistered-image``
+reports it anyway, and the footer says it is not registered). ``QMAP``, the raw
+file and its metadata sidecar are never overwritten; ``--overwrite`` is refused
+when their source files cannot all be determined. ``--num-frames`` must be at
+least 1; the exit status is 0, 1 (one line on stderr) or 2 (bad arguments).
 
 Python API
 ==========

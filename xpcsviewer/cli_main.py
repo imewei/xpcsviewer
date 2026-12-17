@@ -393,6 +393,14 @@ def main():
 
     add_build_qmap_parser(subparsers)
 
+    from xpcsviewer.cli.qmap_tools import (
+        add_combine_qmap_parser,
+        add_qmap_report_parser,
+    )
+
+    add_combine_qmap_parser(subparsers)
+    add_qmap_report_parser(subparsers)
+
     # Global arguments
     argparser.add_argument(
         "--log-level",
@@ -475,6 +483,23 @@ def main():
             logger.info("Interrupted by user")
             safe_shutdown()
             sys.stderr.write("build-qmap: interrupted\n")
+            sys.exit(130)
+    elif args.command in ("combine-qmap", "qmap-report"):
+        from xpcsviewer.cli import qmap_tools
+
+        run = (
+            qmap_tools.run_combine_qmap
+            if args.command == "combine-qmap"
+            else qmap_tools.run_qmap_report
+        )
+        try:
+            exit_code = run(args)
+            safe_shutdown()
+            sys.exit(exit_code)
+        except KeyboardInterrupt:
+            logger.info("Interrupted by user")
+            safe_shutdown()
+            sys.stderr.write(f"{args.command}: interrupted\n")
             sys.exit(130)
     else:
         logger.error(f"Unknown command: {args.command}")
