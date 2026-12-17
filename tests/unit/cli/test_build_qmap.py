@@ -1976,3 +1976,20 @@ def test_exclusion_notice_is_printed_once_after_a_report_succeeds(
     err = capsys.readouterr().err
     assert err.count("\n") == 1
     assert "pixels with qx <= 0 excluded" in err
+
+
+# ------------------------------------------------- review round 19
+
+
+def test_build_qmap_empty_output_name_is_refused_before_any_input_is_read(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    read = Mock(side_effect=AssertionError("an input was read"))
+    monkeypatch.setattr("xpcsviewer.simplemask.raw_file_worker.load_raw_average", read)
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert run([str(tmp_path / "missing.h5"), "-o", "", *BINS]) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "empty file name" in err
+    read.assert_not_called()
+    assert sorted(p.name for p in tmp_path.iterdir()) == before

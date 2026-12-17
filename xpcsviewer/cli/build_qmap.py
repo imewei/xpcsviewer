@@ -163,12 +163,6 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             destination_exists,
         )
 
-        try:
-            for destination in (args.output, args.report):
-                if destination is not None:
-                    check_destination(destination)
-        except ValueError as exc:
-            return _fail(str(exc))
         if args.report is not None:
             from xpcsviewer.simplemask.partition_report import (
                 for_report,
@@ -180,6 +174,12 @@ def run_build_qmap(args: argparse.Namespace) -> int:
                 report_format(args.report)
             except ValueError as exc:
                 return _fail(str(exc))
+        try:
+            for destination in (args.output, args.report):
+                if destination is not None:
+                    check_destination(destination)
+        except ValueError as exc:
+            return _fail(str(exc))
         load = load_raw_average(
             args.raw,
             args.beamline,

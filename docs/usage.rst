@@ -341,7 +341,11 @@ the detector shape, the map names and units, the ``phi_offset`` and
 numbers within a relative tolerance of 1e-9). ``layout_version`` must match only
 where both inputs state one; an input without it (an upstream file) is accepted
 next to a versioned one. The second axis is judged on the stored data: the number
-of its bins and its stored bin-centre table (within the same tolerance). A Q-map
+of its bins and its stored bin-centre table (within the same tolerance: the
+inputs agree within 1e-9, and the stored float64 table, taken per element from
+the input of smallest magnitude, is within 1e-9 plus float64 rounding of every
+input, whatever the order of the inputs). Inputs holding an ellipse (``eq`` or
+``ephi``) axis are refused. A Q-map
 file holds no bin edges, so equal centres cannot prove equal edges, and two
 regions binned over different extents that share centres are not detected. Any
 difference, an overlap of the valid pixels, or a pixel valid in one input and

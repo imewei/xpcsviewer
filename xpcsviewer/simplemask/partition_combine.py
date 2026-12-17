@@ -67,7 +67,7 @@ def _close(a: Any, b: Any) -> bool:
     )
 
 
-def _all_close(a: Any, b: Any) -> bool:
+def _all_close(a: Any, b: Any, rtol: float = _RTOL) -> bool:
     """Elementwise ``_close`` of two equally long 1-D arrays (the same rule: both
     are widened to float64, which is exact for float16 and float32, or to
     ``np.longdouble`` when either is: narrowing 1e-400 and 2e-400 to 0.0 would
@@ -79,7 +79,7 @@ def _all_close(a: Any, b: Any) -> bool:
     # whatever error state the caller set; a non-finite pair is close only if equal.
     with np.errstate(all="ignore"):
         # divided, not multiplied (see _close); x == y covers max == 0
-        near = np.abs(x - y) / np.maximum(np.abs(x), np.abs(y)) <= _RTOL
+        near = np.abs(x - y) / np.maximum(np.abs(x), np.abs(y)) <= rtol
         return bool(np.all((x == y) | (np.isfinite(x) & np.isfinite(y) & near)))
 
 
@@ -175,7 +175,7 @@ def _check_record(record: PartitionFile, name: str) -> tuple[float, int]:
         if field not in record.geometry:
             raise _fail(f"{name}: geometry field {field} missing")
     phi, fold, per_group = _read_options(record, name)
-    if tuple(record.map_names) == ("eq", "ephi"):
+    if {"eq", "ephi"} & set(record.map_names):  # either axis, in either position
         raise _fail(f"{name}: ellipse (eq/ephi) partition cannot be combined")
     if per_group:
         raise _fail(f"{name}: per-group partition cannot be combined")
@@ -341,15 +341,21 @@ def _offset_prefix(
         )
         label_offset += int(labels.max())
         grid_offset += int(getattr(record, f"{prefix}_num_pts")[0])
-    tables = [
-        _as_float64(getattr(r, f"{prefix}_v_list")[1], n, f"{prefix} dim-1 centres")
-        for r, n in zip(records, names, strict=True)
-    ]
-    centres = tables[0]
-    for record, name in zip(records, names, strict=True):
-        # the shared table is the first input's: it must stay within tolerance of
-        # every input, in that input's own precision, whatever the order
-        if not _all_close(getattr(record, f"{prefix}_v_list")[1], centres):
+    inputs = [np.asarray(getattr(r, f"{prefix}_v_list")[1]) for r in records]
+    for table, name in zip(inputs, names, strict=True):  # every input, not the first
+        _as_float64(table, name, f"{prefix} dim-1 centres")
+    # Emission does not depend on the argument order: per element the input value of
+    # smallest magnitude, taken in the widest input precision (the inputs agree
+    # pairwise within _RTOL, so they share a sign), rounded to float64 once.
+    wide = np.result_type(np.float64, *(t.dtype for t in inputs if t.dtype.kind == "f"))
+    stacked = np.stack([t.astype(wide) for t in inputs])
+    pick = np.argmin(np.abs(stacked), axis=0)
+    emitted = np.take_along_axis(stacked, pick[None], axis=0)[0]
+    centres = _as_float64(emitted, names[0], f"{prefix} dim-1 centres")
+    for table, name in zip(inputs, names, strict=True):
+        # the stored table is within _RTOL plus the float64 representation budget
+        # (relative 2 eps) of every input, in that input's own precision
+        if not _all_close(table, centres, _RTOL + 2 * np.finfo(np.float64).eps):
             raise _fail(f"{name}: {prefix} dim-1 centres does not fit float64")
     return (
         optimize_integer_array(combined),

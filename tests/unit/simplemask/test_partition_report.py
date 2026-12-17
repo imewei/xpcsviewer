@@ -1687,8 +1687,12 @@ def test_check_destination_refuses_what_realpath_reaches_but_the_os_does_not(
     symlink_or_skip(tmp_path / "via.pdf", "missing/../exists.pdf")
     with pytest.raises(ValueError):
         check_destination(tmp_path / "via.pdf")
-    for ok in ("", "new.pdf", "exists.pdf"):
-        check_destination(tmp_path / ok if ok else ok)
+    for ok in ("new.pdf", "exists.pdf"):
+        check_destination(tmp_path / ok)
+    # round 19: "" was accepted here (a nonexistent working-directory file name);
+    # an empty output name is now refused up front
+    with pytest.raises(ValueError, match="empty file name"):
+        check_destination("")
 
 
 # ------------------------------------------------- review round 12

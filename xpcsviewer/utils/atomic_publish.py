@@ -167,6 +167,8 @@ def check_destination(path: str | os.PathLike[str]) -> None:
     """
     check_file_name(path)
     text = os.fspath(path)
+    if not text:  # the callers' own format checks give an empty report name its text
+        raise ValueError("an empty file name; name the file itself")
     _require_directory(text, os.path.dirname(text))
     _check_link_chain(text)
     st = _probe(text)

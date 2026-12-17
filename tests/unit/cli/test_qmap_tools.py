@@ -1199,3 +1199,38 @@ def test_combine_and_report_two_spellings_of_one_directory_are_refused(
     argv = ["qmap-report", "Results/a.pdf", "-o", "results/a.pdf", "--overwrite"]
     assert run_report(argv) == 1
     assert _snapshot(tmp_path) == before
+
+
+# ------------------------------------------------- review round 19
+
+
+def test_combine_empty_output_name_is_refused_before_any_input_is_read(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    before = _snapshot(tmp_path)
+    # the inputs do not exist: reading one would be a different message
+    argv = ["combine-qmap", "nope1.h5", "nope2.h5", "-o", ""]
+    assert run_combine(argv) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "empty file name" in err
+    assert _snapshot(tmp_path) == before
+
+
+def test_report_empty_output_name_with_a_missing_input_keeps_the_format_message(
+    tmp_path, capsys
+):
+    assert run_report(["qmap-report", str(tmp_path / "nope.h5"), "-o", ""]) == 1
+    assert "report file name must end in" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("names", [("eq", "ephi"), ("ephi", "eq"), ("q", "ephi")])
+def test_combine_refuses_ellipse_inputs_in_any_axis_order(tmp_path, capsys, names):
+    paths = []
+    for name, cols, n0 in (("a.h5", slice(0, 4), 2), ("b.h5", slice(4, 8), 3)):
+        record = dataclasses.replace(make_record(cols=cols, n0=n0), map_names=names)
+        write_partition_file(record, tmp_path / name)
+        paths.append(str(tmp_path / name))
+    out = tmp_path / "c.h5"
+    assert run_combine(["combine-qmap", *paths, "-o", str(out)]) == 1
+    assert "ellipse" in capsys.readouterr().err and not out.exists()

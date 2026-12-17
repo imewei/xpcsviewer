@@ -1972,3 +1972,93 @@ def test_zero_and_normal_extremes_are_accepted_in_either_order(centre, reverse):
     with np.errstate(all="raise"):
         combined = combine_partition_records(pair_, SRC)
     assert combined.dynamic_v_list[1][0] == pytest.approx(centre, rel=1e-9, abs=0)
+
+
+# ------------------------------------------------- review round 19
+
+
+def _outcomes(centres, strips):
+    """(accepted?, emitted dim-1 tables as bytes) for every order of the inputs."""
+    results = set()
+    for order in itertools.permutations(range(len(centres))):
+        records = [_with_centre(strips[i], centres[i]) for i in order]
+        try:
+            combined = combine_partition_records(
+                records, [f"{i}.h5" for i in range(len(records))]
+            )
+        except PartitionValidationError:
+            results.add((False, b""))
+            continue
+        results.add(
+            (
+                True,
+                combined.dynamic_v_list[1].tobytes()
+                + combined.static_v_list[1].tobytes(),
+            )
+        )
+    return results
+
+
+@needs_extended
+@pytest.mark.parametrize(
+    "centres",
+    [
+        (LD(1), LD("1.000000001")),  # 0.99999999e-9 apart; the 2nd rounds outward
+        (LD(1), LD(1) + LD("0.6e-9"), LD("1.000000001")),  # a chain of three
+        (LD("1.000000001"), LD("1.0000000005"), LD(1)),
+    ],
+)
+def test_the_emitted_dim_1_table_does_not_depend_on_the_input_order(centres):
+    strips = _three_strips()
+    results = _outcomes(centres, strips)
+    assert len(results) == 1  # one outcome in every order
+    ((accepted, table),) = results
+    assert accepted
+    # the smallest input, rounded once to float64
+    assert np.frombuffer(table, np.float64)[0] == 1.0
+
+
+@needs_extended
+@pytest.mark.parametrize(
+    "centres",
+    [(LD(1), LD("1.0000000011")), (LD(1), LD(1) + LD("0.5e-9"), LD("1.0000000011"))],
+)
+def test_a_pair_just_outside_the_tolerance_is_refused_in_every_order(centres):
+    assert _outcomes(centres, _three_strips()) == {(False, b"")}
+
+
+@pytest.mark.parametrize(
+    "centres",
+    [
+        (1.0, 1.0 + 0.9e-9),
+        (1.0, 1.0 + 0.5e-9, 1.0 + 0.99e-9),
+        (-2.0, -2.0 * (1 + 0.9e-9)),
+    ],
+)
+def test_float64_tables_are_order_independent_too(centres):
+    results = _outcomes(centres, _three_strips())
+    assert len(results) == 1 and next(iter(results))[0]
+
+
+def test_negative_centres_emit_the_smallest_magnitude_with_the_sign_kept():
+    a, b = pair()
+    combined = combine_partition_records(
+        [_with_centre(a, -1.0 * (1 + 0.9e-9)), _with_centre(b, -1.0)], SRC
+    )
+    assert combined.dynamic_v_list[1][0] == -1.0
+
+
+@pytest.mark.parametrize(
+    "ellipse",
+    [("eq", "ephi"), ("ephi", "eq"), ("eq", "phi"), ("q", "ephi"), ("phi", "eq")],
+)
+def test_ellipse_names_are_refused_in_any_order_or_position(ellipse):
+    a, b = pair()
+    records = [dataclasses.replace(r, map_names=ellipse) for r in (a, b)]
+    assert "a.h5" in refused(records, "ellipse")
+
+
+def test_one_ellipse_input_among_legal_ones_is_refused_naming_it():
+    a, b = pair()
+    b = dataclasses.replace(b, map_names=("ephi", "eq"))
+    assert "b.h5" in refused([a, b], "ellipse")
