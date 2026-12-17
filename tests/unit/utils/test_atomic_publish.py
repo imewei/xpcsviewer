@@ -499,3 +499,75 @@ def test_a_regular_file_and_a_new_name_still_pass(tmp_path):
     (tmp_path / "there.pdf").write_bytes(b"x")
     check_destination(tmp_path / "there.pdf")
     check_destination(tmp_path / "new.pdf")
+
+
+# ------------------------------------------------- review round 21
+
+
+def _appears(make, dst):
+    """A staging callback that writes its file, then makes ``dst`` a special file."""
+    made = []
+
+    def write(tmp):
+        Path(tmp).write_bytes(b"ours")
+        made.append(make(dst))
+
+    write.made = made
+    return write
+
+
+@pytest.mark.parametrize(
+    ("replace", "identity"),
+    [
+        (True, False),  # blanket replace
+        (True, True),  # replace of a regular file the user confirmed earlier
+        (False, False),  # no overwrite
+    ],
+    ids=["blanket", "confirmed", "no-overwrite"],
+)
+def test_a_fifo_appearing_during_staging_survives(tmp_path, replace, identity):
+    dst = tmp_path / "r.pdf"
+    confirmed = None
+    if identity:
+        dst.write_bytes(b"before")
+        confirmed = file_identity(dst)
+        dst.unlink()  # gone again, so the callback's FIFO takes the name
+    write = _appears(_fifo, dst)
+    with pytest.raises((ValueError, FileExistsError)):
+        publish_file(dst, write, replace=replace, confirmed_identity=confirmed)
+    assert _kind(dst) == stat.S_IFIFO
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["r.pdf"]  # no staging left
+
+
+def test_a_fifo_replacing_the_confirmed_file_during_staging_survives(tmp_path):
+    dst = tmp_path / "r.pdf"
+    dst.write_bytes(b"before")
+    confirmed = file_identity(dst)
+
+    def write(tmp):
+        Path(tmp).write_bytes(b"ours")
+        dst.unlink()
+        _fifo(dst)
+
+    with pytest.raises((ValueError, FileExistsError)):
+        publish_file(dst, write, replace=True, confirmed_identity=confirmed)
+    assert _kind(dst) == stat.S_IFIFO
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["r.pdf"]
+
+
+def test_a_socket_appearing_during_staging_survives(tmp_path):
+    dst = tmp_path / "s"
+    socks = []
+
+    def write(tmp):
+        Path(tmp).write_bytes(b"ours")
+        socks.append(_socket(dst))
+
+    try:
+        with pytest.raises(ValueError, match="socket"):
+            publish_file(dst, write, replace=True)
+        assert _kind(dst) == stat.S_IFSOCK
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["s"]
+    finally:
+        for sock in socks:
+            sock.close()

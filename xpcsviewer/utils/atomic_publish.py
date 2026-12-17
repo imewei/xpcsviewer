@@ -265,13 +265,20 @@ def publish_file(
                 f"{given} was retargeted during the write: changed after you "
                 "confirmed it"
             )
+        # One stat for the type check and the replace decision (never an open: a
+        # FIFO that appeared while ``write`` ran must not be replaced or blocked on).
+        # What remains between this probe and os.replace is the shared TOCTOU limit.
+        now = _probe(destination)
+        if now is not None:
+            _require_regular(destination, now)
+        identity = None if now is None else (now.st_dev, now.st_ino, now.st_mtime_ns)
         if confirmed_identity is not None:
-            if file_identity(destination) != confirmed_identity:
+            if identity != confirmed_identity:
                 raise FileExistsError(
                     f"{destination} changed after you confirmed replacing it"
                 )
             os.replace(tmp, destination)
-        elif replace and file_identity(destination) is not None:
+        elif replace and identity is not None:
             os.replace(tmp, destination)
         else:
             try:
