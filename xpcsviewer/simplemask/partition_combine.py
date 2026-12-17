@@ -296,12 +296,23 @@ def _as_float32(image: np.ndarray, name: str) -> np.ndarray:
     return narrow
 
 
+_TINY = float(np.finfo(np.float64).tiny)  # the smallest normal float64
+
+
 def _as_float64(values: Any, name: str, what: str) -> np.ndarray:
-    """``values`` as the layout's float64; refused if the round trip changes a value
-    by more than ``_close`` allows (extended-range 1e-400 becoming 0.0, 1e400 inf)."""
+    """``values`` as the layout's float64. Refused: a nonzero value below the normal
+    range (subnormal spacing is absolute, so 1e-9 relative accuracy cannot hold and
+    the result would depend on input order), and any value whose round trip is
+    not within ``_close`` (extended-range 1e-400 becoming 0.0, 1e400 inf)."""
     wide = np.asarray(values)
-    with np.errstate(under="ignore"):  # a subnormal result is judged by the check below
-        narrow = wide.astype(np.float64)
+    with np.errstate(all="ignore"):
+        below = (wide != 0) & (np.abs(wide) < _TINY)
+    if below.any():
+        raise _fail(
+            f"{name}: {what} does not fit float64 "
+            "(nonzero value below the float64 normal range)"
+        )
+    narrow = wide.astype(np.float64)
     if not _all_close(wide, narrow):
         raise _fail(f"{name}: {what} does not fit float64")
     return narrow
@@ -330,9 +341,11 @@ def _offset_prefix(
         )
         label_offset += int(labels.max())
         grid_offset += int(getattr(record, f"{prefix}_num_pts")[0])
-    centres = _as_float64(
-        getattr(records[0], f"{prefix}_v_list")[1], names[0], f"{prefix} dim-1 centres"
-    )
+    tables = [
+        _as_float64(getattr(r, f"{prefix}_v_list")[1], n, f"{prefix} dim-1 centres")
+        for r, n in zip(records, names, strict=True)
+    ]
+    centres = tables[0]
     for record, name in zip(records, names, strict=True):
         # the shared table is the first input's: it must stay within tolerance of
         # every input, in that input's own precision, whatever the order

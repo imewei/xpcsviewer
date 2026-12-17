@@ -394,7 +394,8 @@ def _relatively_close(a: Any, b: Any, rtol: float) -> bool:
     return (
         bool(np.isfinite(a))
         and bool(np.isfinite(b))
-        and abs(a - b) <= rtol * max(abs(a), abs(b))
+        # divided, not multiplied: rtol * subnormal rounds up to a whole ulp
+        and (a == b or abs(a - b) / max(abs(a), abs(b)) <= rtol)  # a != b: max > 0
     )
 
 

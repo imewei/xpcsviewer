@@ -1848,3 +1848,38 @@ def test_footer_shows_the_basename_by_the_paths_own_rules(combined_record, path,
         re.fullmatch(rf"combined from: {re.escape(shown)} \([0-9a-f]{{16}}\)", t)
         for t in texts
     )
+
+
+# ------------------------------------------------- review round 18
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "close"),
+    [
+        (2.0**-1055, 2.0**-1055 + 2.0**-1074, False),  # 1.91e-6 apart: outside 1e-6
+        (1.0, 1.0 * (1 + 0.9e-6), True),  # just inside
+        (1.0, 1.0 * (1 + 1.1e-6), False),  # just outside
+        (2.0**-1055, 2.0**-1055, True),  # equal subnormals
+        (0.0, 0.0, True),
+        (0.0, 2.0**-1074, False),
+        (1e308, 1e308 * (1 + 1e-9), True),
+        (np.inf, np.inf, False),  # both must be finite
+        (np.nan, 1.0, False),
+    ],
+)
+@pytest.mark.parametrize("state", ["ignore", "raise"])
+def test_relatively_close_divides_so_a_subnormal_ulp_is_not_hidden(a, b, close, state):
+    from xpcsviewer.simplemask.partition_report import _relatively_close
+
+    with np.errstate(all=state):
+        assert _relatively_close(a, b, 1e-6) is close
+        assert _relatively_close(b, a, 1e-6) is close
+
+
+def test_registration_refuses_a_subnormal_energy_ulp_difference(record):
+    a = 2.0**-1055
+    mine = dataclasses.replace(record, geometry=dict(record.geometry, energy_kev=a))
+    meta = kernel_meta(record) | {"energy": a + 2.0**-1074}
+    with pytest.raises(PartitionValidationError, match="energy_kev"):
+        check_image_registration(mine, meta)
+    check_image_registration(mine, kernel_meta(record) | {"energy": a})

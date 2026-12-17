@@ -1801,21 +1801,13 @@ def test_equal_centres_that_float64_cannot_hold_are_refused_not_zeroed():
 
 
 @needs_extended
-@pytest.mark.parametrize(
-    ("value", "kept"),
-    [
-        (LD("1e-310"), True),  # subnormal: the round trip stays within 1e-9
-        (LD("1e-320") * (LD(1) + LD("1e-3")), False),  # 1e-3 relative lost
-    ],
-)
-def test_subnormal_centres_are_kept_only_within_tolerance(value, kept):
+@pytest.mark.parametrize("value", [LD("1e-310"), LD("1e-320") * (LD(1) + LD("1e-3"))])
+def test_subnormal_centres_are_refused(value):
+    # round 18: a nonzero value below the float64 normal range cannot be stored
+    # with the combiner's relative accuracy, so it is refused (was: kept in 1e-9)
     a, b = pair()
     a, b = _with_centre(a, value), _with_centre(b, value)
-    if not kept:
-        refused([a, b], "does not fit float64")
-        return
-    combined = combine_partition_records([a, b], SRC)
-    assert combined.dynamic_v_list[1][0] == pytest.approx(1e-310, rel=1e-9, abs=0)
+    refused([a, b], "below the float64 normal range")
 
 
 @needs_extended
@@ -1849,7 +1841,11 @@ def test_extended_range_geometry_numbers_are_compared_in_extended_precision(
 @needs_extended
 @pytest.mark.parametrize(
     ("value", "kept"),
-    [(LD("1e-310"), True), (LD("1e-320") * (LD(1) + LD("1e-3")), False)],
+    [
+        (LD("1e-300"), True),
+        (LD("1e-310"), False),  # round 18: subnormal is refused, not kept
+        (LD("1e-320") * (LD(1) + LD("1e-3")), False),
+    ],
 )
 def test_subnormal_centres_ignore_a_callers_underflow_trap(value, kept):
     a, b = pair()
@@ -1870,24 +1866,24 @@ def test_the_validator_ignores_a_callers_underflow_trap():
 
 
 @needs_extended
-def test_the_writer_and_the_combiner_ignore_a_callers_underflow_trap(tmp_path):
-    a, b = pair()
-    a, b = _with_centre(a, LD("1e-310")), _with_centre(b, LD("1e-310"))
-    with np.errstate(all="raise"):
-        combined = combine_partition_records([a, b], SRC)
-        partition_file.write_partition_file(combined, tmp_path / "c.h5")
-    got = read_partition_file(tmp_path / "c.h5").dynamic_v_list[1]
-    assert got[0] == pytest.approx(1e-310, rel=1e-9, abs=0)
-
-
-@needs_extended
-def test_writing_a_subnormal_extended_centre_ignores_a_callers_underflow_trap(tmp_path):
+def test_the_writer_ignores_a_callers_underflow_trap(tmp_path):
     a, _ = pair()
-    a = _with_centre(a, LD("1e-310"))
+    a = _with_centre(a, LD("1e-310"))  # a standalone file may hold it
     with np.errstate(all="raise"):
         partition_file.write_partition_file(a, tmp_path / "a.h5")
     got = read_partition_file(tmp_path / "a.h5").dynamic_v_list[1]
     assert got[0] == pytest.approx(1e-310, rel=1e-9, abs=0)
+
+
+@needs_extended
+def test_the_combiner_and_the_writer_ignore_a_callers_underflow_trap(tmp_path):
+    a, b = pair()
+    a, b = _with_centre(a, LD("1e-300")), _with_centre(b, LD("1e-300"))
+    with np.errstate(all="raise"):
+        combined = combine_partition_records([a, b], SRC)
+        partition_file.write_partition_file(combined, tmp_path / "c.h5")
+    got = read_partition_file(tmp_path / "c.h5").dynamic_v_list[1]
+    assert got[0] == pytest.approx(1e-300, rel=1e-9, abs=0)
 
 
 @needs_extended
@@ -1912,3 +1908,67 @@ def test_a_normal_float64_pair_within_tolerance_is_unaffected(reverse):
         pair_.reverse()
     combined = combine_partition_records(pair_, SRC)
     assert combined.dynamic_v_list[1] == pytest.approx(1.0, rel=1e-9)
+
+
+# ------------------------------------------------- review round 18
+
+_TINY = np.finfo(np.float64).tiny
+
+
+@needs_extended
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_subnormal_pair_gets_the_same_refusal_in_either_order(reverse):
+    a_value = LD(np.ldexp(1.0, -1045))
+    ulp = LD(np.ldexp(1.0, -1074))
+    pair_ = [
+        _with_centre(r, v)
+        for r, v in zip(pair(), (a_value, a_value + LD(17) / 32 * ulp), strict=True)
+    ]
+    if reverse:
+        pair_.reverse()
+    with np.errstate(all="raise"):
+        refused(pair_, "below the float64 normal range")
+
+
+@pytest.mark.parametrize("value", [1e-310, 5e-324, np.ldexp(1.0, -1045)])
+def test_float64_subnormal_centres_are_refused_too(value):
+    a, b = pair()
+    with np.errstate(all="raise"):
+        refused([_with_centre(a, value), _with_centre(b, value)], "normal range")
+
+
+@pytest.mark.parametrize("dim", [0, 1])
+@pytest.mark.parametrize("prefix", ["dynamic", "static"])
+def test_every_centre_table_refuses_a_subnormal_value(prefix, dim):
+    a, b = pair()
+    tables = list(getattr(a, f"{prefix}_v_list"))
+    tables[dim] = tables[dim].copy()
+    tables[dim][-1] = 1e-310
+    a = dataclasses.replace(a, **{f"{prefix}_v_list": tuple(tables)})
+    if dim == 1:  # the dim-1 tables of the inputs must agree to get past that check
+        other = (getattr(b, f"{prefix}_v_list")[0], tables[1])
+        b = dataclasses.replace(b, **{f"{prefix}_v_list": other})
+    message = refused([a, b], "below the float64 normal range")
+    assert "a.h5" in message and f"dim{dim}" in message.replace("-", "")
+
+
+def test_the_combiners_own_conversion_refuses_a_subnormal_value():
+    # the readers' validator refuses first; this is the combiner's own guard
+    from xpcsviewer.simplemask.partition_combine import _as_float64
+
+    with pytest.raises(PartitionValidationError, match="normal range"):
+        _as_float64(np.array([1.0, 1e-310]), "a.h5", "dynamic dim-1 centres")
+    assert _as_float64(np.array([0.0, _TINY]), "a.h5", "x").tolist() == [0.0, _TINY]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("centre", [0.0, 2.3e-308, 1e-300])
+def test_zero_and_normal_extremes_are_accepted_in_either_order(centre, reverse):
+    assert 0.0 == centre or centre > _TINY
+    a, b = pair()
+    pair_ = [_with_centre(a, centre), _with_centre(b, centre * (1 + 0.5e-9))]
+    if reverse:
+        pair_.reverse()
+    with np.errstate(all="raise"):
+        combined = combine_partition_records(pair_, SRC)
+    assert combined.dynamic_v_list[1][0] == pytest.approx(centre, rel=1e-9, abs=0)
