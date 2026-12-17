@@ -861,7 +861,7 @@ def _read_partition(
     """One open and one parse of ``path``; every failure names the file.
 
     With ``inventory`` the files behind the partition are listed first and their
-    ``(st_dev, st_ino)`` compared, path by path, before and after the read: a
+    device and inode identities compared, path by path, before and after the read: a
     file renamed or replaced meanwhile refuses the input. Without it nothing is
     listed and the last three results are empty (``True`` for complete).
     """
@@ -921,7 +921,7 @@ def read_partition_with_inputs(
     ``path`` joined to the working directory (``..`` kept) and lists the real
     path of each file, then every file HDF5 opened to reach ``/qmap`` and the
     datasets the parser reads (external links, external storage, virtual
-    sources); ``file_ids`` are their ``(st_dev, st_ino)``, the open handle's
+    sources); ``file_ids`` are their device and inode pairs, the open handle's
     first. ``complete`` is False when a virtual dataset or an unresolved link
     means the list may be short. A listed file renamed or replaced during the
     read raises ``PartitionValidationError`` (the window between the listing
