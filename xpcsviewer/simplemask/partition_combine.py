@@ -334,9 +334,14 @@ def combine_partition_records(
         "combined_from": json.dumps(entries, sort_keys=True),
     }
     if scattering is not None and all("source_frames" in r.attrs for r in records):
-        ranges = {_decode(r.attrs["source_frames"]) for r in records}
-        if len(ranges) == 1:
-            attrs["source_frames"] = ranges.pop()
+        # Compared as decoded ranges: JSON key order and spacing are not content.
+        # The inputs were validated above, so an unreadable value cannot get here.
+        ranges = {_frame_range(r.attrs["source_frames"]) for r in records}
+        agreed = ranges.pop() if len(ranges) == 1 else None
+        if agreed is not None:
+            attrs["source_frames"] = json.dumps(
+                dict(zip(("begin", "end", "total"), agreed, strict=True))
+            )
 
     dynamic = _offset_prefix(records, "dynamic")
     static = _offset_prefix(records, "static")
@@ -364,6 +369,15 @@ def combine_partition_records(
         length_unit_source="file",
         frame_note=first.frame_note if scattering is not None else "",
     )
+
+
+def _frame_range(value: Any) -> tuple[int, int, int] | None:
+    """``(begin, end, total)`` of a ``source_frames`` attribute; ``None`` if unreadable."""
+    try:
+        frames = json.loads(_decode(value))
+        return (int(frames["begin"]), int(frames["end"]), int(frames["total"]))
+    except (ValueError, TypeError, KeyError):
+        return None
 
 
 def _digest(record: PartitionFile) -> str:

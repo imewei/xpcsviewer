@@ -202,7 +202,7 @@ def run_qmap_report(args: argparse.Namespace) -> int:
         if args.overwrite and not complete:
             return _fail(command, _incomplete(args.qmap))
         scattering = image_registration = image_note = registration_note = None
-        if args.dataset:
+        if args.dataset is not None:
             load = load_raw_average(
                 args.dataset,
                 args.beamline,

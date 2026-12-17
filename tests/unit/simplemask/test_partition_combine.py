@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 import h5py
+import matplotlib.text
 import numpy as np
 import pytest
 
@@ -1325,3 +1326,50 @@ def test_asymmetric_prefixes_first_input_has_unoccupied_grid_bins(tmp_path, save
     np.testing.assert_array_equal(
         back.static_v_list[0], [0.0, 1.0, 2.0, 3.0, 4.0, 20.0, 21.0, 22.0]
     )
+
+
+# ------------------------------------------------- review round 2
+
+
+def test_differently_formatted_equal_frame_ranges_are_kept_and_reported(tmp_path, save):
+    from xpcsviewer.simplemask.partition_report import build_report_figure
+
+    ten = '{"begin": 0, "end": 10, "total": 10}'
+    shuffled = '{"total":10,"end":10,"begin":0}'
+    first = _with_range(_with_image(make_record(cols=slice(0, 4), n0=2)), ten)
+    second = _with_range(_with_image(make_record(cols=slice(4, 8), n0=3)), shuffled)
+    pa, pb = save(first, "fa.h5"), save(second, "fb.h5")
+    combine_partition_files([pa, pb], tmp_path / "fc.h5")
+    out = read_partition_file(tmp_path / "fc.h5")
+    assert out.scattering is not None
+    assert out.attrs["source_frames"] == ten  # one canonical form
+    entries = json.loads(out.attrs["combined_from"])
+    assert [e["source_frames"] for e in entries] == [ten, shuffled]  # as stored
+    fig = build_report_figure(
+        out,
+        scattering=None,
+        image_registration=None,
+        registration_note=None,
+        image_note=None,
+        crop_half_size=100,
+        orientation="landscape",
+        title=None,
+    )
+    text = "\n".join(t.get_text() for t in fig.findobj(matplotlib.text.Text))
+    assert "no frame range recorded" not in text
+    assert "frames [0, 10) of 10" in text
+
+
+def test_unreadable_frame_ranges_are_refused_not_compared_as_text():
+    first = _with_range(_with_image(make_record(cols=slice(0, 4), n0=2)), "not json")
+    second = _with_range(_with_image(make_record(cols=slice(4, 8), n0=3)), "not json")
+    with pytest.raises(PartitionValidationError, match="source_frames"):
+        combine_partition_records([first, second], SRC)
+
+
+def test_genuinely_different_frame_ranges_still_drop_the_range():
+    ten = '{"begin": 0, "end": 10, "total": 10}'
+    other = '{"total":10,"end":5,"begin":0}'
+    first = _with_range(_with_image(make_record(cols=slice(0, 4), n0=2)), ten)
+    second = _with_range(_with_image(make_record(cols=slice(4, 8), n0=3)), other)
+    assert "source_frames" not in combine_partition_records([first, second], SRC).attrs

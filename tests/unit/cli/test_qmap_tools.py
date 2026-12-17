@@ -753,3 +753,28 @@ def test_report_dot_input_through_the_real_entry_point(tmp_path):
     )
     assert done.returncode == 1, done.stderr
     assert done.stderr.startswith("qmap-report: ")
+
+
+# ------------------------------------------------- review round 2
+
+
+def test_report_empty_dataset_is_refused_through_the_entry_point(tmp_path, saved_file):
+    rep = tmp_path / "r.pdf"
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "xpcsviewer.cli_main",
+            "qmap-report",
+            str(saved_file),
+            "--dataset",
+            "",
+            "-o",
+            str(rep),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 1, done.stderr
+    assert done.stderr.startswith("qmap-report: "), done.stderr
+    assert not rep.exists()

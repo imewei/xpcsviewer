@@ -1154,3 +1154,35 @@ def test_registration_refuses_nonfinite_extra_geometry(record, bad):
     )
     with pytest.raises(PartitionValidationError, match="incident_angle"):
         check_image_registration(extra, kernel_meta(record) | {"incident_angle": bad})
+
+
+# ------------------------------------------------- review round 2
+
+
+@pytest.mark.skipif(
+    np.finfo(np.longdouble).max <= np.finfo(np.float64).max,
+    reason="longdouble is float64 on this platform",
+)
+def test_log_panel_takes_the_logarithm_in_the_input_precision(record):
+    img = np.ones(record.mask.shape, np.longdouble)
+    img[2, 3] = np.longdouble("1e400")  # finite as longdouble, inf as float64
+    assert record.mask[2, 3]
+    fig = build_report_figure(
+        record, **(FIG | dict(scattering=img, image_registration="registered"))
+    )
+    shown = _panel(fig, LOG_TITLE).images[0].get_array()
+    assert not np.ma.getmaskarray(shown)[2, 3] and shown[2, 3] == pytest.approx(400.0)
+    assert shown[0, 0] == 0.0
+
+
+@pytest.mark.parametrize("suffix", [".pdf", ".png"])
+def test_usetex_rcparam_does_not_reach_the_report(record, tmp_path, suffix):
+    import matplotlib
+
+    # a title that is not valid TeX: with usetex active it fails the render
+    with matplotlib.rc_context({"text.usetex": True}):
+        out = render_partition_report(
+            record, tmp_path / f"r{suffix}", title=r"$\unknowncommand$ 50% & _x_"
+        )
+        assert matplotlib.rcParams["text.usetex"] is True  # the caller's is restored
+    assert out.stat().st_size > 0

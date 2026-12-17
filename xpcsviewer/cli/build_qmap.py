@@ -220,7 +220,7 @@ def run_build_qmap(args: argparse.Namespace) -> int:
                 f"{args.raw}: assumed geometry: {', '.join(sorted(assumed))}; pass "
                 "--bcx/--bcy/--det-dist-mm/--pix-dim-mm/--energy-kev"
             )
-        if args.mask and not kernel.load_mask(args.mask, key=args.mask_key):
+        if args.mask is not None and not kernel.load_mask(args.mask, key=args.mask_key):
             return _fail(
                 f"could not load a mask from {args.mask}: "
                 f"{kernel.last_load_error or 'unknown error, see the log'}"
@@ -238,7 +238,7 @@ def run_build_qmap(args: argparse.Namespace) -> int:
                 dict.fromkeys(
                     [
                         *load["input_paths"],
-                        *([args.mask] if args.mask else []),
+                        *([args.mask] if args.mask is not None else []),
                         *kernel.source_inputs(),
                         *kernel.mask_inputs,
                     ]
@@ -271,7 +271,10 @@ def run_build_qmap(args: argparse.Namespace) -> int:
         try:
             kernel.save_partition(
                 args.output,
-                input_paths=[*load["input_paths"], *([args.mask] if args.mask else [])],
+                input_paths=[
+                    *load["input_paths"],
+                    *([args.mask] if args.mask is not None else []),
+                ],
                 replace=args.overwrite,
                 input_identities=load["input_ids"],  # a renamed input stays one
             )

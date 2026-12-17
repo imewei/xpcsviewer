@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
-from matplotlib import colormaps
+from matplotlib import colormaps, rc_context
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.font_manager import FontProperties
@@ -415,7 +415,8 @@ def _check_arguments(
 
 def _log_image(image: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, bool]:
     """``log10`` of exactly the ``mask & isfinite & (> 0)`` pixels, NaN elsewhere."""
-    values = np.asarray(image, dtype=np.float64)
+    # float64 at least, but a wider input keeps its range: 1e400 is finite there
+    values = np.asarray(image, dtype=np.result_type(image.dtype, np.float64))
     chosen = mask.astype(bool) & np.isfinite(values) & (values > 0)
     shown = np.full(values.shape, np.nan)
     shown[chosen] = np.log10(values[chosen])
@@ -724,26 +725,29 @@ def render_partition_report(
         raise ValueError("confirmed_identity requires replace=True")
     if not replace and os.path.lexists(output):  # a dangling link counts
         raise FileExistsError(f"{output} exists; pass replace=True to replace it")
-    fig = build_report_figure(
-        record,
-        scattering=scattering,
-        image_registration=image_registration,
-        registration_note=registration_note,
-        image_note=image_note,
-        crop_half_size=crop_half_size,
-        orientation=orientation,
-        title=title,
-    )
+    # parse_math=False does not switch the TeX path off: a caller's usetex would
+    # send titles and paths through LaTeX, at measuring and at save time.
+    with rc_context({"text.usetex": False}):
+        fig = build_report_figure(
+            record,
+            scattering=scattering,
+            image_registration=image_registration,
+            registration_note=registration_note,
+            image_note=image_note,
+            crop_half_size=crop_half_size,
+            orientation=orientation,
+            title=title,
+        )
 
-    def write(tmp_path: str) -> None:
-        fig.savefig(tmp_path, format=fmt)
+        def write(tmp_path: str) -> None:
+            fig.savefig(tmp_path, format=fmt)
 
-    publish_file(
-        output,
-        write,
-        replace=replace,
-        input_paths=input_paths,
-        input_identities=input_identities,
-        confirmed_identity=confirmed_identity,
-    )
+        publish_file(
+            output,
+            write,
+            replace=replace,
+            input_paths=input_paths,
+            input_identities=input_identities,
+            confirmed_identity=confirmed_identity,
+        )
     return Path(output)

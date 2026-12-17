@@ -1642,3 +1642,30 @@ def test_build_qmap_empty_report_name_is_refused_through_the_entry_point(tmp_pat
     assert "report file name must end in .pdf or .png" in done.stderr
     assert not out.exists()
     assert not list(tmp_path.glob("*.pdf")) and not list(tmp_path.glob("*.png"))
+
+
+# ------------------------------------------------- review round 2
+
+
+def test_build_qmap_empty_mask_name_is_refused_through_the_entry_point(tmp_path, raw):
+    out = tmp_path / "q.h5"
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "xpcsviewer.cli_main",
+            "build-qmap",
+            str(raw),
+            "-o",
+            str(out),
+            "--mask",
+            "",
+            *BINS,
+            *GEOMETRY,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 1, done.stderr
+    assert "could not load a mask" in done.stderr
+    assert not out.exists()
