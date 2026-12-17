@@ -160,6 +160,12 @@ def run_combine_qmap(args: argparse.Namespace) -> int:
             replace=args.overwrite,
             length_unit=args.assume_length_unit,
         )
+    except FileExistsError as exc:
+        if not args.overwrite and os.path.lexists(args.output):
+            return _fail(
+                "combine-qmap", f"{args.output} exists; pass --overwrite to replace it"
+            )
+        return _fail("combine-qmap", _message(exc))
     except Exception as exc:
         return _fail("combine-qmap", _message(exc))
     return 0

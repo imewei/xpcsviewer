@@ -1600,3 +1600,20 @@ def test_build_qmap_report_shows_the_written_digest_and_layout_version(
     assert f"content_sha256: {stored[:16]}" in shown
     assert "layout_version: 1" in shown
     assert seen[0][2]["title"] == "q.h5" and "q.h5" in shown
+
+
+def test_build_qmap_report_name_that_is_a_mask_backing_file_is_protected_by_path(
+    tmp_path, raw, monkeypatch
+):
+    """On a file system without inode numbers no identity covers the mask's backing
+    file, so only ``kernel.mask_inputs`` (a path) can protect it."""
+    monkeypatch.setattr(SimpleMaskKernel, "input_identities", lambda self: ())
+    wrap_load(monkeypatch, input_ids=())
+    backing = _mask_file(tmp_path / "r.pdf")  # HDF5 content under a report name
+    with h5py.File(tmp_path / "m.h5", "w") as f:
+        f["mask"] = h5py.ExternalLink("r.pdf", "/mask")
+    before = backing.read_bytes()
+    out = tmp_path / "q.h5"
+    argv = [str(raw), "-o", str(out), "--mask", str(tmp_path / "m.h5")]
+    assert run([*argv, "--report", str(backing), "--overwrite", *BINS]) == 1
+    assert backing.read_bytes() == before and not out.exists()

@@ -173,6 +173,19 @@ def test_combine_cli_never_overwrites_an_input_or_clobbers(tmp_path, two_files, 
     assert read_partition_file(out).dynamic_num_pts == (5, 1)
 
 
+def test_combine_cli_existing_output_names_overwrite(tmp_path, two_files):
+    out = tmp_path / "c.h5"
+    out.write_bytes(b"old")
+    argv = [sys.executable, "-m", "xpcsviewer.cli_main", "combine-qmap", *two_files]
+    done = subprocess.run(
+        [*argv, "-o", str(out)], capture_output=True, text=True
+    )  # the real entry point
+    assert done.returncode == 1 and out.read_bytes() == b"old"
+    line = [t for t in done.stderr.splitlines() if t.startswith("combine-qmap:")]
+    assert len(line) == 1 and str(out) in line[0] and "--overwrite" in line[0]
+    assert "replace=True" not in done.stderr
+
+
 def test_report_default_output_next_to_input(saved_file):
     assert run_report(["qmap-report", str(saved_file)]) == 0
     assert saved_file.with_suffix(".pdf").read_bytes()[:4] == b"%PDF"
