@@ -67,7 +67,9 @@ def check_destination(path: str | os.PathLike[str]) -> None:
     ``missing/../link`` fails in the OS (so ``os.path.lexists`` says absent) but
     ``os.path.realpath`` collapses it lexically to ``link``, whose dangling target
     would then be created. Symlinked parents and real ``..`` components pass. An
-    existing directory is refused too: no file can replace it.
+    existing directory is refused too: no file can replace it. So is a destination
+    that the OS and ``realpath`` resolve to different files, or a link the OS cannot
+    follow whose ``realpath`` names an existing file (``link -> spare.pdf/.``).
 
     Raises:
         ValueError: ``path`` is spelled as a directory or is one, or its parent is
@@ -82,6 +84,19 @@ def check_destination(path: str | os.PathLike[str]) -> None:
         raise ValueError(
             f"{text!r}: its parent {parent!r} is not an existing directory as "
             "spelled (a '..' after a missing name is not collapsed)"
+        )
+    # realpath collapses a link target such as "spare.pdf/." lexically, to a file
+    # the OS cannot open through the link (ENOTDIR): publishing would replace it.
+    real = os.path.realpath(text)
+    if os.path.exists(text):
+        if not os.path.exists(real) or not os.path.samefile(text, real):
+            raise ValueError(
+                f"{text!r} does not lead to the file it is resolved to ({real!r})"
+            )
+    elif real != os.path.abspath(text) and os.path.lexists(real):
+        # a link the OS cannot follow, yet realpath names an existing file
+        raise ValueError(
+            f"{text!r} cannot be opened as spelled, but resolves to {real!r}"
         )
 
 

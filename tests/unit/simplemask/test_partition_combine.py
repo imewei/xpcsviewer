@@ -1665,3 +1665,40 @@ def test_geometry_comparison_is_the_same_under_strict_numpy_errors():
             want = _geometry_difference(ga, gb)
         with np.errstate(all="raise"):
             assert _geometry_difference(ga, gb) == want
+
+
+# ------------------------------------------------- review round 10
+
+_LOW = 2.0**-1045
+_NEXT = _LOW + 2.0**-1074  # relative difference 1.86e-9: outside the 1e-9 rule
+
+
+@pytest.mark.parametrize("state", ["ignore", "raise"])
+def test_subnormal_centres_are_compared_by_relative_difference(state):
+    from xpcsviewer.simplemask.partition_combine import _all_close, _close
+
+    assert _NEXT != _LOW and (_NEXT - _LOW) / _NEXT > 1e-9
+    with np.errstate(all=state):
+        assert not _all_close(np.array([_LOW]), np.array([_NEXT]))
+        assert not _all_close(np.array([_NEXT]), np.array([_LOW]))
+        assert _all_close(np.array([_LOW]), np.array([_LOW]))
+        # truly within 1e-9, and just outside it, at an ordinary scale
+        assert _all_close(np.array([1.0]), np.array([1.0 + 0.9e-9]))
+        assert not _all_close(np.array([1.0]), np.array([1.0 + 1.2e-9]))
+        # a subnormal pair far inside the tolerance cannot exist (one ulp is 1.86e-9
+        # at best), so equal values are the only accepted ones
+        assert _all_close(np.array([0.0]), np.array([-0.0]))
+        assert not _all_close(np.array([0.0]), np.array([5e-324]))
+        assert not _all_close(np.array([np.inf]), np.array([1.0]))
+    assert not _close(_LOW, _NEXT) and not _close(_NEXT, _LOW)
+    assert _close(1.0, 1.0 + 0.9e-9) and not _close(1.0, 1.0 + 1.2e-9)
+    assert _close(0.0, -0.0) and not _close(0.0, 5e-324)
+
+
+def test_geometry_difference_uses_the_same_relative_rule_at_the_boundary():
+    for a, b in ((_LOW, _NEXT), (1.0, 1.0 + 1.2e-9)):
+        assert _geometry_difference({"det_dist": a}, {"det_dist": b}) == "det_dist"
+        assert _geometry_difference({"det_dist": np.float64(a)}, {"det_dist": b}) == (
+            "det_dist"
+        )
+    assert _geometry_difference({"det_dist": 1.0}, {"det_dist": 1.0 + 0.9e-9}) is None

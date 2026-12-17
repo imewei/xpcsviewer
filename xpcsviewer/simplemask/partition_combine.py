@@ -48,7 +48,7 @@ def _fail(message: str) -> PartitionValidationError:
 
 
 def _close(a: Any, b: Any) -> bool:
-    """``abs(a - b) <= 1e-9 * max(abs(a), abs(b))``, symmetric, zero absolute part.
+    """``abs(a - b) / max(abs(a), abs(b)) <= 1e-9``, symmetric, zero absolute part.
 
     Both operands become Python floats first: NumPy scalar promotion would give
     ``max(abs(float16), abs(float64))`` a float16 tolerance of zero.
@@ -59,7 +59,8 @@ def _close(a: Any, b: Any) -> bool:
     return (
         math.isfinite(x)
         and math.isfinite(y)
-        and abs(x - y) <= _RTOL * max(abs(x), abs(y))
+        # divided, not multiplied: rtol * subnormal rounds up to one whole ulp
+        and abs(x - y) / max(abs(x), abs(y)) <= _RTOL  # x != y: the max is > 0
     )
 
 
@@ -70,7 +71,8 @@ def _all_close(a: Any, b: Any) -> bool:
     # Underflow (subnormal centres) and overflow (1e308 vs -1e308) are expected here
     # whatever error state the caller set; a non-finite pair is close only if equal.
     with np.errstate(all="ignore"):
-        near = np.abs(x - y) <= _RTOL * np.maximum(np.abs(x), np.abs(y))
+        # divided, not multiplied (see _close); x == y covers max == 0
+        near = np.abs(x - y) / np.maximum(np.abs(x), np.abs(y)) <= _RTOL
         return bool(np.all((x == y) | (np.isfinite(x) & np.isfinite(y) & near)))
 
 

@@ -1738,3 +1738,23 @@ def test_build_qmap_destination_that_is_a_directory_is_refused_up_front(
     assert "is a directory" in capsys.readouterr().err
     assert not (tmp_path / "new.h5").exists() and not (tmp_path / "new.pdf").exists()
     assert list(directory.iterdir()) == []
+
+
+# ------------------------------------------------- review round 10
+
+
+@pytest.mark.parametrize("which", ["output", "report"])
+def test_build_qmap_through_a_link_that_leads_into_a_file_is_refused(
+    tmp_path, raw, which
+):
+    name = {"output": "q.h5", "report": "r.pdf"}[which]
+    spare = tmp_path / "spare"
+    spare.write_bytes(b"precious")
+    symlink_or_skip(tmp_path / name, "spare/.")
+    names = {"output": str(tmp_path / "q2.h5"), "report": str(tmp_path / "r2.pdf")}
+    names[which] = str(tmp_path / name)
+    before = sorted(p.name for p in tmp_path.iterdir())
+    argv = [str(raw), "-o", names["output"], "--report", names["report"], *BINS]
+    assert run([*argv, "--overwrite"]) == 1
+    assert spare.read_bytes() == b"precious"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before

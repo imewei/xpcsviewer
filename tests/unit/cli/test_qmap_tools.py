@@ -937,3 +937,44 @@ def test_combine_destination_that_is_a_directory_is_refused(
     assert run_combine(argv) == 1
     assert "is a directory" in capsys.readouterr().err
     assert list(dest.iterdir()) == []
+
+
+# ------------------------------------------------- review round 10
+
+
+def _through_a_file(tmp_path, name):
+    """``name`` a symlink to ``spare/.`` where ``spare`` is a regular file: the OS
+    cannot open the link (ENOTDIR), a lexical ``realpath`` names ``spare``."""
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
+    spare = tmp_path / f"spare-{name}"
+    spare.write_bytes(b"precious")
+    symlink_or_skip(tmp_path / name, f"{spare.name}/.")
+    return tmp_path / name, spare
+
+
+def test_report_through_a_link_that_leads_into_a_file_is_refused(
+    tmp_path, saved_file, capsys
+):
+    link, spare = _through_a_file(tmp_path, "r.pdf")
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert (
+        run_report(["qmap-report", str(saved_file), "-o", str(link), "--overwrite"])
+        == 1
+    )
+    assert spare.read_bytes() == b"precious"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+    assert "qmap-report: " in capsys.readouterr().err
+
+
+def test_combine_through_a_link_that_leads_into_a_file_is_refused(
+    tmp_path, two_files, capsys
+):
+    link, spare = _through_a_file(tmp_path, "c.h5")
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert (
+        run_combine(["combine-qmap", *two_files, "-o", str(link), "--overwrite"]) == 1
+    )
+    assert spare.read_bytes() == b"precious"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+    assert "combine-qmap: " in capsys.readouterr().err

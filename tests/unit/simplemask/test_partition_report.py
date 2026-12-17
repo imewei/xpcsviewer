@@ -1619,3 +1619,38 @@ def test_report_bytes_do_not_depend_on_the_callers_rc_params(record, tmp_path, s
         "hostile" + suffix, _HOSTILE | {"axes.prop_cycle": cycler(color=["r", "g"])}
     )
     assert hostile == plain
+
+
+# ------------------------------------------------- review round 10
+
+
+def test_report_through_a_link_that_leads_into_a_file_is_refused(record, tmp_path):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
+    spare = tmp_path / "spare"
+    spare.write_bytes(b"precious")
+    symlink_or_skip(tmp_path / "r.pdf", "spare/.")
+    with pytest.raises(ValueError):
+        render_partition_report(record, tmp_path / "r.pdf", replace=True)
+    assert spare.read_bytes() == b"precious"
+
+
+def test_check_destination_keeps_the_valid_spellings(tmp_path):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+    from xpcsviewer.utils.atomic_publish import check_destination
+
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "real").mkdir()
+    (tmp_path / "file.pdf").write_bytes(b"x")
+    symlink_or_skip(tmp_path / "linkdir", tmp_path / "real")
+    symlink_or_skip(tmp_path / "tolink.pdf", tmp_path / "file.pdf")
+    symlink_or_skip(tmp_path / "dangling.pdf", tmp_path / "nowhere.pdf")
+    for ok in (
+        "new.pdf",
+        "file.pdf",
+        "tolink.pdf",  # a link to an existing regular file
+        "dangling.pdf",  # refused later, by the no-clobber rule, not here
+        "sub/../new.pdf",
+        "linkdir/new.pdf",
+    ):
+        check_destination(tmp_path / ok)
