@@ -199,3 +199,23 @@ def swung_record(record: PartitionFile) -> PartitionFile:
             "swing_angle_vertical": -0.5,
         },
     )
+
+
+# Standing links whose target is a spelling the OS cannot open as a file: the
+# publisher's realpath collapses it lexically and would create a regular file.
+LINK_VARIANTS = ["missing/.", "missing/", "missing/..", "chain", "nodir/x.pdf"]
+
+
+def standing_link(tmp_path: Any, name: str, variant: str) -> Any:
+    """``tmp_path/name`` a symlink of the given ``LINK_VARIANTS`` kind; a regular file
+    ``keep`` is written beside it. Returns the link."""
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
+    (tmp_path / "keep").write_bytes(b"precious")
+    link = tmp_path / name
+    if variant == "chain":
+        symlink_or_skip(tmp_path / "s1", "missing/.")
+        symlink_or_skip(link, "s1")
+    else:
+        symlink_or_skip(link, variant)
+    return link

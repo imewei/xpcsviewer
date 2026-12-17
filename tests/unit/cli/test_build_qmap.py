@@ -17,6 +17,7 @@ from tests.unit.simplemask.conftest import (
     _write_raw_scan,
     symlink_or_skip,
 )
+from tests.unit.simplemask.partition_helpers import LINK_VARIANTS, standing_link
 from xpcsviewer.cli import build_qmap
 from xpcsviewer.cli.build_qmap import add_build_qmap_parser, run_build_qmap
 from xpcsviewer.simplemask.partition_file import partition_digest, read_partition_file
@@ -1777,3 +1778,69 @@ def test_build_qmap_through_a_walk_into_a_file_is_refused(tmp_path, raw, which):
     assert run([*argv, "--overwrite"]) == 1
     assert (tmp_path / name).read_bytes() == b"precious"
     assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+# ------------------------------------------------- review round 12
+
+
+@pytest.mark.parametrize("variant", LINK_VARIANTS)
+@pytest.mark.parametrize("which", ["output", "report"])
+def test_build_qmap_over_a_standing_link_with_an_unopenable_target_is_refused(
+    tmp_path, raw, which, variant
+):
+    name = {"output": "q.h5", "report": "r.pdf"}[which]
+    link = standing_link(tmp_path, name, variant)
+    names = {"output": str(tmp_path / "q2.h5"), "report": str(tmp_path / "r2.pdf")}
+    names[which] = str(link)
+    before = sorted(p.name for p in tmp_path.iterdir())
+    argv = [str(raw), "-o", names["output"], "--report", names["report"], *BINS]
+    assert run([*argv, "--overwrite"]) == 1
+    assert (tmp_path / "keep").read_bytes() == b"precious"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+    assert not (tmp_path / "missing").exists() and not (tmp_path / "nodir").exists()
+
+
+_EVIL = "a\nb\rc"
+
+
+def _one_line(capsys):
+    err = capsys.readouterr().err
+    assert err.endswith("\n") and err.count("\n") == 1 and "\r" not in err, repr(err)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "existing_report",
+        "existing_output",
+        "missing_raw",
+        "missing_mask",
+        "bad_report_suffix",
+        "output_spelled_as_directory",
+        "directory_output",
+    ],
+)
+def test_build_qmap_failures_stay_on_one_line_for_names_with_line_breaks(
+    tmp_path, raw, capsys, case
+):
+    evil = tmp_path / f"{_EVIL}.pdf"
+    out, argv = str(tmp_path / "q.h5"), [*BINS]
+    if case == "existing_report":
+        evil.write_bytes(b"x")
+        argv = [str(raw), "-o", out, "--report", str(evil), *BINS]
+    elif case == "existing_output":
+        (tmp_path / f"{_EVIL}.h5").write_bytes(b"x")
+        argv = [str(raw), "-o", str(tmp_path / f"{_EVIL}.h5"), *BINS]
+    elif case == "missing_raw":
+        argv = [str(tmp_path / f"{_EVIL}.h5"), "-o", out, *BINS]
+    elif case == "missing_mask":
+        argv = [str(raw), "-o", out, "--mask", str(tmp_path / _EVIL), *BINS]
+    elif case == "bad_report_suffix":
+        argv = [str(raw), "-o", out, "--report", str(tmp_path / f"{_EVIL}.txt"), *BINS]
+    elif case == "output_spelled_as_directory":
+        argv = [str(raw), "-o", f"{tmp_path}/{_EVIL}/", *BINS]
+    else:
+        (tmp_path / _EVIL).mkdir()
+        argv = [str(raw), "-o", str(tmp_path / _EVIL), "--overwrite", *BINS]
+    assert run(argv) != 0
+    _one_line(capsys)

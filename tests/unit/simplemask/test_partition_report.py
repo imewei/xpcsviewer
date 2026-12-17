@@ -33,10 +33,12 @@ from xpcsviewer.utils.atomic_publish import file_identity
 from xpcsviewer.utils.export_guard import ExportCollisionError
 
 from .partition_helpers import (
+    LINK_VARIANTS,
     SWUNG,
     kernel_meta,
     make_record,
     make_versionless,
+    standing_link,
     swung_record,
 )
 
@@ -1684,3 +1686,70 @@ def test_check_destination_refuses_what_realpath_reaches_but_the_os_does_not(
         check_destination(tmp_path / "via.pdf")
     for ok in ("", "new.pdf", "exists.pdf"):
         check_destination(tmp_path / ok if ok else ok)
+
+
+# ------------------------------------------------- review round 12
+
+
+@pytest.mark.parametrize("variant", LINK_VARIANTS)
+def test_report_over_a_standing_link_with_an_unopenable_target_is_refused(
+    record, tmp_path, variant
+):
+    link = standing_link(tmp_path, "r.pdf", variant)
+    before = sorted(p.name for p in tmp_path.iterdir())
+    with pytest.raises(ValueError):
+        render_partition_report(record, link, replace=True)
+    assert (tmp_path / "keep").read_bytes() == b"precious"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+def test_link_chains_keep_their_valid_forms_and_refuse_loops(tmp_path):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+    from xpcsviewer.utils.atomic_publish import check_destination
+
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "file.pdf").write_bytes(b"x")
+    symlink_or_skip(tmp_path / "to_file", "file.pdf")  # relative, existing file
+    symlink_or_skip(tmp_path / "abs_file", tmp_path / "file.pdf")  # absolute
+    symlink_or_skip(tmp_path / "to_new", "new.pdf")  # a new name, parent exists
+    symlink_or_skip(tmp_path / "abs_new", tmp_path / "sub" / "new.pdf")
+    symlink_or_skip(tmp_path / "sub" / "up", "../file.pdf")  # relative to its own dir
+    symlink_or_skip(tmp_path / "two_hops", "to_new")
+    symlink_or_skip(tmp_path / "linkdir", tmp_path / "sub")
+    symlink_or_skip(tmp_path / "linkdir" / "inner", "new.pdf")
+    for ok in (
+        "to_file",
+        "abs_file",
+        "to_new",
+        "abs_new",
+        "sub/up",
+        "two_hops",
+        "linkdir/new.pdf",
+        "linkdir/inner",
+    ):
+        check_destination(tmp_path / ok)
+    symlink_or_skip(tmp_path / "a", "b")
+    symlink_or_skip(tmp_path / "b", "a")
+    with pytest.raises(ValueError, match="loop"):
+        check_destination(tmp_path / "a")
+    previous = "end"
+    for i in range(45):  # a chain longer than the hop cap
+        symlink_or_skip(tmp_path / f"h{i}", previous)
+        previous = f"h{i}"
+    with pytest.raises(ValueError, match="hops"):
+        check_destination(tmp_path / previous)
+
+
+def test_parent_spellings_through_links(tmp_path):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+    from xpcsviewer.utils.atomic_publish import check_destination
+
+    (tmp_path / "real").mkdir()
+    (tmp_path / "file").write_bytes(b"x")
+    symlink_or_skip(tmp_path / "into_file", "file")  # a parent that is a file
+    symlink_or_skip(tmp_path / "dot_dir", "real/.")  # a directory spelled with /.
+    check_destination(tmp_path / "dot_dir" / "new.pdf")
+    with pytest.raises(ValueError, match="not an existing directory"):
+        check_destination(tmp_path / "into_file" / "new.pdf")
+    with pytest.raises(ValueError, match="not an existing directory"):
+        check_destination(tmp_path / "file" / "new.pdf")

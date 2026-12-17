@@ -10,9 +10,11 @@ import numpy as np
 import pytest
 
 from tests.unit.simplemask.partition_helpers import (
+    LINK_VARIANTS,
     SWUNG,
     kernel_meta,
     make_record,
+    standing_link,
     swung_record,
 )
 from xpcsviewer.cli import qmap_tools
@@ -1015,3 +1017,90 @@ def test_combine_through_a_walk_into_a_file_is_refused(tmp_path, two_files, caps
     assert victim.read_bytes() == b"precious"
     assert sorted(p.name for p in tmp_path.iterdir()) == before
     assert "combine-qmap: " in capsys.readouterr().err
+
+
+# ------------------------------------------------- review round 12
+
+
+@pytest.mark.parametrize("variant", LINK_VARIANTS)
+def test_report_over_a_standing_link_with_an_unopenable_target_is_refused(
+    tmp_path, saved_file, capsys, variant
+):
+    link = standing_link(tmp_path, "r.pdf", variant)
+    before = sorted(p.name for p in tmp_path.iterdir())
+    argv = ["qmap-report", str(saved_file), "-o", str(link), "--overwrite"]
+    assert run_report(argv) == 1
+    assert (tmp_path / "keep").read_bytes() == b"precious"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+    assert not (tmp_path / "missing").exists() and not (tmp_path / "nodir").exists()
+
+
+@pytest.mark.parametrize("variant", LINK_VARIANTS)
+def test_combine_over_a_standing_link_with_an_unopenable_target_is_refused(
+    tmp_path, two_files, capsys, variant
+):
+    link = standing_link(tmp_path, "c.h5", variant)
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert (
+        run_combine(["combine-qmap", *two_files, "-o", str(link), "--overwrite"]) == 1
+    )
+    assert (tmp_path / "keep").read_bytes() == b"precious"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+    assert not (tmp_path / "missing").exists() and not (tmp_path / "nodir").exists()
+
+
+_EVIL = "a\nb\rc"
+
+
+def _one_line(capsys):
+    err = capsys.readouterr().err
+    assert err.endswith("\n") and err.count("\n") == 1 and "\r" not in err, repr(err)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "report_missing_input",
+        "report_existing_output",
+        "report_bad_suffix",
+        "report_dataset",
+        "report_directory",
+        "combine_missing_input",
+        "combine_existing_output",
+        "combine_directory",
+    ],
+)
+def test_report_and_combine_failures_stay_on_one_line_for_names_with_line_breaks(
+    tmp_path, saved_file, two_files, capsys, case
+):
+    evil = tmp_path / _EVIL
+    if case == "report_missing_input":
+        argv, runner = ["qmap-report", str(tmp_path / f"{_EVIL}.h5")], run_report
+    elif case == "report_existing_output":
+        (tmp_path / f"{_EVIL}.pdf").write_bytes(b"x")
+        argv = ["qmap-report", str(saved_file), "-o", str(tmp_path / f"{_EVIL}.pdf")]
+        runner = run_report
+    elif case == "report_bad_suffix":
+        argv = ["qmap-report", str(saved_file), "-o", str(tmp_path / f"{_EVIL}.txt")]
+        runner = run_report
+    elif case == "report_dataset":
+        argv = ["qmap-report", str(saved_file), "--dataset", _EVIL]
+        runner = run_report
+    elif case == "report_directory":
+        evil.mkdir()
+        argv = ["qmap-report", str(saved_file), "-o", str(evil), "--overwrite"]
+        runner = run_report
+    elif case == "combine_missing_input":
+        argv = ["combine-qmap", two_files[0], str(tmp_path / f"{_EVIL}.h5")]
+        argv += ["-o", str(tmp_path / "c.h5")]
+        runner = run_combine
+    elif case == "combine_existing_output":
+        (tmp_path / f"{_EVIL}.h5").write_bytes(b"x")
+        argv = ["combine-qmap", *two_files, "-o", str(tmp_path / f"{_EVIL}.h5")]
+        runner = run_combine
+    else:
+        evil.mkdir()
+        argv = ["combine-qmap", *two_files, "-o", str(evil), "--overwrite"]
+        runner = run_combine
+    assert runner(argv) != 0
+    _one_line(capsys)
