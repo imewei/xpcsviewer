@@ -69,6 +69,11 @@ from xpcsviewer.simplemask.partition_options import (
     excluded_notes,
     least_multiple,
 )
+from xpcsviewer.simplemask.partition_report import (
+    for_report,
+    render_partition_report,
+    report_format,
+)
 from xpcsviewer.simplemask.pyqtgraph_mod import ImageViewROI
 from xpcsviewer.simplemask.raw_file_worker import (
     RawFileLoadResult,
@@ -150,6 +155,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     btn_toggle_partition: QPushButton
     btn_export_partition: QPushButton
     btn_save_partition: QPushButton
+    btn_save_report: QPushButton
 
     btn_find_beam_center: QPushButton
     btn_goto_max: QPushButton
@@ -327,6 +333,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self.btn_toggle_partition.clicked.connect(self._on_toggle_partition)
         self.btn_export_partition.clicked.connect(self.export_partition_to_viewer)
         self.btn_save_partition.clicked.connect(self._on_save_partition)
+        self.btn_save_report.clicked.connect(self._on_save_report)
         for spinbox in (
             self.spin_dq_num,
             self.spin_sq_num,
@@ -576,9 +583,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         agreed to replace (``None`` for a new name). A name that ends in none of
         ``suffixes`` gets ``suffixes[0]``; ``what`` names the output in a refusal.
         """
-        # A partition is built from the loaded masks too: none may be replaced.
-        # A saved mask may replace the mask file it was loaded from (as before).
-        from_masks = what == "partition"
+        # A partition and a report are built from the loaded masks too: none may be
+        # replaced. A saved mask may replace the mask file it was loaded from.
+        from_masks = what in ("partition", "report")
         inputs = [
             *self._protected_paths(),
             *(self.kernel.mask_inputs if self.kernel and from_masks else ()),
@@ -603,7 +610,12 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         )
         if not file_path:
             return None
-        if not file_path.lower().endswith(suffixes):
+        if what == "report":
+            report_path = self._report_name(file_path, suffixes[0])
+            if report_path is None:
+                return None
+            file_path = report_path
+        elif not file_path.lower().endswith(suffixes):
             file_path += suffixes[0]
 
         try:
@@ -628,6 +640,23 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             if reply != QMessageBox.StandardButton.Yes:
                 return None
         return file_path, identity
+
+    def _report_name(self, file_path: str, default_suffix: str) -> str | None:
+        """The report's final name, or ``None`` (after a warning) when refused.
+
+        ``default_suffix`` goes only to an ordinary suffix-less name: a bare ``.pdf``
+        or ``.png`` has no suffix to ``Path`` but is a missing stem, not a name to
+        extend. The shared ``report_format`` rule then validates the final name.
+        """
+        name = Path(file_path).name
+        if name.lower() not in (".pdf", ".png") and Path(name).suffix == "":
+            file_path += default_suffix
+        try:
+            report_format(file_path)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Report Not Saved", str(exc))
+            return None
+        return file_path
 
     def _on_save_partition(self) -> None:
         """Save the partition as a standalone Q-map file."""
@@ -663,14 +692,77 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self.status_bar.showMessage(f"Partition saved to {Path(path).name}")
         logger.info(f"Saved partition to {path}")
 
+    def _on_save_report(self) -> None:
+        """Save a one-page PDF or PNG report of the partition."""
+        if self.kernel is None:
+            return
+        if not self.resolve_pending_edits("save the report", uses_partition=True):
+            return
+        choice = self._choose_destination(
+            "Save Report",
+            "qmap_report.pdf",
+            suffixes=(".pdf", ".png"),
+            file_filter="PDF (*.pdf);;PNG (*.png);;All Files (*)",
+            what="report",
+        )
+        if choice is None:
+            return
+        path, identity = choice
+        kernel = self.kernel
+        try:
+            # The record and the protections are taken together, after the dialog,
+            # so both describe the data current now (a raw load may have finished).
+            record = for_report(kernel.build_partition_record())
+            input_paths = [*self._protected_paths(), *kernel.mask_inputs]
+            input_identities = [
+                *self._partition_identities(),
+                *kernel.blemish_input_ids,
+            ]
+            # A load that finished during the overwrite question may have left
+            # inputs unlisted; a new destination cannot be one of them.
+            if identity is not None and self._refuse_replacing_with_unlisted_inputs(
+                "report", path
+            ):
+                return
+            render_partition_report(
+                record,
+                path,
+                image_registration="file",
+                replace=identity is not None,
+                confirmed_identity=identity,
+                input_paths=input_paths,
+                input_identities=input_identities,
+            )
+        except PartitionUnavailableError as exc:
+            QMessageBox.warning(self, "Report Not Saved", str(exc))
+            return
+        except PartitionValidationError as exc:
+            QMessageBox.warning(self, "Report Not Saved", f"{path}: {exc}")
+            return
+        except (OSError, ExportCollisionError) as exc:
+            self._report_failed_save("report", path, exc)
+            return
+        except (RuntimeError, TypeError, ValueError) as exc:
+            # h5py and matplotlib report some failures this way.
+            self._report_failed_save("report", path, exc)
+            return
+        self.status_bar.showMessage(f"Report saved to {Path(path).name}")
+        logger.info(f"Saved report to {path}")
+
     def _refuse_replacing_with_unlisted_inputs(self, what: str, path: str) -> bool:
         """Refuse replacing an existing file when an input's files are unknown."""
         unlisted = []
         if not self._raw_inputs_complete:
             unlisted.append("raw input")
-        if what == "partition" and self.kernel and not self.kernel.mask_inputs_complete:
+        kernel = self.kernel
+        if (
+            what in ("partition", "report")
+            and kernel
+            and not kernel.mask_inputs_complete
+        ):
             unlisted.append("loaded mask")
-        elif what == "mask" and self.kernel and not self.kernel.blemish_inputs_complete:
+        # a report draws the blemish, a saved mask carries it
+        if what in ("mask", "report") and kernel and not kernel.blemish_inputs_complete:
             unlisted.append("loaded blemish")
         if not unlisted:
             return False
@@ -689,12 +781,14 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     def _export_guard(self, inputs: list[str], *, masks: bool = False) -> ExportGuard:
         """A guard over ``inputs`` and the inodes of the installed source and the raw
         loader's and the loaded blemish files (a rename); ``masks`` adds the loaded
-        mask files' inodes (a partition is built from them; a saved mask may
-        replace the mask file it was loaded from, but not a blemish file)."""
+        mask files' inodes (a partition or a report is built from them; a saved mask
+        may replace the mask file it was loaded from, but not a blemish file)."""
         if not self.kernel:
             return ExportGuard(inputs)
         if masks:
-            return ExportGuard(inputs, self._partition_identities())
+            return ExportGuard(
+                inputs, (*self._partition_identities(), *self.kernel.blemish_input_ids)
+            )
         return ExportGuard(
             inputs,
             (
@@ -1753,6 +1847,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         available = self.kernel is not None and self.kernel.new_partition is not None
         self.btn_export_partition.setEnabled(available and not self._standalone)
         self.btn_save_partition.setEnabled(available)
+        self.btn_save_report.setEnabled(available)
         self.btn_toggle_partition.setEnabled(available)
         if self._show_partition_overlay:
             if not available:

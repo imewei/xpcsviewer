@@ -314,6 +314,15 @@ def setup_ui(window) -> None:
     save_partition_layout.addWidget(window.btn_save_partition)
     partition_layout.addRow(save_partition_layout)
 
+    # Save a one-page report of the partition
+    save_report_layout = QHBoxLayout()
+    window.btn_save_report = QPushButton("Save Report...")
+    window.btn_save_report.setToolTip(
+        "Save a one-page PDF or PNG report of the partition"
+    )
+    save_report_layout.addWidget(window.btn_save_report)
+    partition_layout.addRow(save_report_layout)
+
     # Show partition overlay toggle
     partition_overlay_layout = QHBoxLayout()
     window.btn_toggle_partition = QPushButton("Show Partition")
@@ -340,6 +349,7 @@ def setup_ui(window) -> None:
     set_density(right_panel, "compact")
     set_button_style(window.btn_export_partition, "secondary")
     set_button_style(window.btn_save_partition, "secondary")
+    set_button_style(window.btn_save_report, "secondary")
     set_button_style(window.btn_toggle_partition, "secondary")
 
     # The panel scrolls when the window is short, instead of squeezing its fields.
