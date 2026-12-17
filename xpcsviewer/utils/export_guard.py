@@ -25,14 +25,16 @@ def _real(path: str | os.PathLike[str]) -> str:
     return os.path.normcase(os.path.realpath(os.fspath(path)))
 
 
-def _folded(path: str | os.PathLike[str]) -> tuple[Any, str]:
+def _folded(path: str | os.PathLike[str], is_input: bool = False) -> tuple[Any, str]:
     """(directory, file name) with the name in NFC and case-folded: two names that
     are equal here are one entry on a case-insensitive or normalizing file system.
 
     The directory is its (st_dev, st_ino), so two spellings of one directory (a
     case-insensitive volume, a link, a bind) are one; an absent directory, or a
     file system without inode numbers, falls back to its resolved text. Any other
-    error from ``stat`` (ELOOP, ENOTDIR, EACCES, ...) refuses.
+    error from ``stat`` (ELOOP, ENOTDIR, EACCES, ...) refuses, except for an input
+    (``is_input``), whose obsolete path may now run below a file: its captured inode
+    still guards it, so ENOTDIR also falls back to the text.
     """
     directory, name = os.path.split(os.path.realpath(os.fspath(path)))
     leaf = unicodedata.normalize("NFC", name).casefold()
@@ -40,6 +42,13 @@ def _folded(path: str | os.PathLike[str]) -> tuple[Any, str]:
         st = os.stat(directory or ".")
     except FileNotFoundError:
         return os.path.normcase(directory), leaf
+    except NotADirectoryError:
+        if is_input:
+            return os.path.normcase(directory), leaf
+        raise ExportCollisionError(
+            f"refusing to write {os.fspath(path)}: its directory cannot be "
+            "opened as spelled (Not a directory)"
+        ) from None
     except OSError as exc:
         raise ExportCollisionError(
             f"refusing to write {os.fspath(path)}: its directory cannot be "
@@ -76,7 +85,7 @@ class ExportGuard:
     ) -> None:
         input_paths = list(input_paths)  # an iterator would be spent by the first index
         self._inputs = {_real(p): os.fspath(p) for p in input_paths}
-        self._folded_inputs = {_folded(p): os.fspath(p) for p in input_paths}
+        self._folded_inputs = {_folded(p, True): os.fspath(p) for p in input_paths}
         # (st_dev, st_ino) of inputs that may since have been renamed or moved;
         # an inode of 0 (some Windows file systems) identifies nothing.
         self._identities = {(d, i) for d, i in identities if i}

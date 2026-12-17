@@ -300,7 +300,8 @@ def _as_float64(values: Any, name: str, what: str) -> np.ndarray:
     """``values`` as the layout's float64; refused if the round trip changes a value
     by more than ``_close`` allows (extended-range 1e-400 becoming 0.0, 1e400 inf)."""
     wide = np.asarray(values)
-    narrow = wide.astype(np.float64)
+    with np.errstate(under="ignore"):  # a subnormal result is judged by the check below
+        narrow = wide.astype(np.float64)
     if not _all_close(wide, narrow):
         raise _fail(f"{name}: {what} does not fit float64")
     return narrow
@@ -329,17 +330,18 @@ def _offset_prefix(
         )
         label_offset += int(labels.max())
         grid_offset += int(getattr(record, f"{prefix}_num_pts")[0])
+    centres = _as_float64(
+        getattr(records[0], f"{prefix}_v_list")[1], names[0], f"{prefix} dim-1 centres"
+    )
+    for record, name in zip(records, names, strict=True):
+        # the shared table is the first input's: it must stay within tolerance of
+        # every input, in that input's own precision, whatever the order
+        if not _all_close(getattr(record, f"{prefix}_v_list")[1], centres):
+            raise _fail(f"{name}: {prefix} dim-1 centres does not fit float64")
     return (
         optimize_integer_array(combined),
         (grid_offset, n1),
-        (
-            np.concatenate(axis0),
-            _as_float64(
-                getattr(records[0], f"{prefix}_v_list")[1],
-                names[0],
-                f"{prefix} dim-1 centres",
-            ),
-        ),
+        (np.concatenate(axis0), centres),
         np.concatenate(mappings),
     )
 

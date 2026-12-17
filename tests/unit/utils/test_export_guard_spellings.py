@@ -1,5 +1,7 @@
 """ExportGuard: two spellings of one directory, and iterator inputs."""
 
+import os
+
 import pytest
 
 from xpcsviewer.utils import export_guard
@@ -50,3 +52,55 @@ def test_inputs_behave_alike_whatever_container_they_come_in(
     guard = ExportGuard(container([tmp_path / given]))
     with pytest.raises(ExportCollisionError):
         guard.claim(tmp_path / claimed)
+
+
+def _identity(path):
+    st = os.stat(path)
+    return (st.st_dev, st.st_ino)
+
+
+def test_an_obsolete_input_path_does_not_block_an_unrelated_export(tmp_path):
+    (tmp_path / "old").mkdir()
+    run = tmp_path / "old" / "run.h5"
+    run.write_bytes(b"x")
+    identity = _identity(run)
+    (tmp_path / "old").rename(tmp_path / "moved")
+    (tmp_path / "old").write_bytes(b"now a regular file")
+    guard = ExportGuard([run], [identity])  # the path is obsolete, the inode is not
+    other = tmp_path / "out" / "report.pdf"
+    other.parent.mkdir()
+    assert guard.claim(other) == str(other)
+    # the captured inode still protects the moved file
+    with pytest.raises(ExportCollisionError):
+        guard.claim(tmp_path / "moved" / "run.h5")
+
+
+def test_an_obsolete_input_path_below_a_file_does_not_block(tmp_path):
+    (tmp_path / "old" / "sub").mkdir(parents=True)
+    run = tmp_path / "old" / "sub" / "run.h5"
+    run.write_bytes(b"x")
+    identity = _identity(run)
+    (tmp_path / "old").rename(tmp_path / "moved")
+    (tmp_path / "old").write_bytes(b"now a regular file")  # old/sub is ENOTDIR
+    guard = ExportGuard([run], [identity])
+    guard.claim(tmp_path / "report.pdf")
+    with pytest.raises(ExportCollisionError):
+        guard.claim(tmp_path / "moved" / "sub" / "run.h5")
+
+
+def test_an_obsolete_input_path_with_a_missing_parent_does_not_block(tmp_path):
+    (tmp_path / "old").mkdir()
+    run = tmp_path / "old" / "run.h5"
+    run.write_bytes(b"x")
+    identity = _identity(run)
+    (tmp_path / "old").rename(tmp_path / "moved")
+    guard = ExportGuard([run], [identity])
+    guard.claim(tmp_path / "report.pdf")
+    with pytest.raises(ExportCollisionError):
+        guard.claim(tmp_path / "moved" / "run.h5")
+
+
+def test_a_destination_below_a_file_is_still_refused(tmp_path):
+    (tmp_path / "file").write_bytes(b"x")
+    with pytest.raises(ExportCollisionError, match="cannot be opened"):
+        ExportGuard().claim(tmp_path / "file" / "sub" / "q.pdf")

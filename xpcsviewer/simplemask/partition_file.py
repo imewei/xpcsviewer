@@ -279,8 +279,9 @@ def _validate(
                 or v_list.dtype.kind != "f"
             ):
                 raise _fail(f"{name}: must be a 1-D floating array")
-            # As stored (float64): a finite longdouble can overflow on writing.
-            with np.errstate(over="ignore"):
+            # As stored (float64): a finite longdouble can overflow on writing, and
+            # a subnormal one underflows (kept by the round-trip checks, not trapped).
+            with np.errstate(over="ignore", under="ignore"):
                 stored = v_list.astype(np.float64)
             if not np.isfinite(stored).all():
                 raise _fail(f"{name}: bin centres must be finite")
@@ -484,10 +485,12 @@ def _write(record: PartitionFile, tmp: str) -> None:
                 np.asarray(getattr(record, f"{prefix}_num_pts"), dtype=np.int64),
             )
             for i, v_list in enumerate(getattr(record, f"{prefix}_v_list")):
+                with np.errstate(under="ignore"):  # a subnormal centre is not an error
+                    stored = np.asarray(v_list, dtype=np.float64)
                 _put(
                     q,
                     f"{prefix}_v_list_dim{i}",
-                    np.asarray(v_list, dtype=np.float64),
+                    stored,
                     {
                         "unit": record.map_units[i],
                         "name": record.map_names[i],

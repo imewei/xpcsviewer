@@ -1841,3 +1841,74 @@ def test_extended_range_geometry_numbers_are_compared_in_extended_precision(
     # called directly: the readers validate named fields in float64 before this
     result = _geometry_difference({"extra": LD("1e-400")}, {"extra": value_b})
     assert (result is None) is same
+
+
+# ------------------------------------------------- review round 17
+
+
+@needs_extended
+@pytest.mark.parametrize(
+    ("value", "kept"),
+    [(LD("1e-310"), True), (LD("1e-320") * (LD(1) + LD("1e-3")), False)],
+)
+def test_subnormal_centres_ignore_a_callers_underflow_trap(value, kept):
+    a, b = pair()
+    a, b = _with_centre(a, value), _with_centre(b, value)
+    with np.errstate(all="raise"):
+        if kept:
+            combine_partition_records([a, b], SRC)
+        else:
+            refused([a, b], "does not fit float64")
+
+
+@needs_extended
+def test_the_validator_ignores_a_callers_underflow_trap():
+    a, _ = pair()
+    a = _with_centre(a, LD("1e-310"))
+    with np.errstate(all="raise"):
+        validate_partition(a)  # no FloatingPointError
+
+
+@needs_extended
+def test_the_writer_and_the_combiner_ignore_a_callers_underflow_trap(tmp_path):
+    a, b = pair()
+    a, b = _with_centre(a, LD("1e-310")), _with_centre(b, LD("1e-310"))
+    with np.errstate(all="raise"):
+        combined = combine_partition_records([a, b], SRC)
+        partition_file.write_partition_file(combined, tmp_path / "c.h5")
+    got = read_partition_file(tmp_path / "c.h5").dynamic_v_list[1]
+    assert got[0] == pytest.approx(1e-310, rel=1e-9, abs=0)
+
+
+@needs_extended
+def test_writing_a_subnormal_extended_centre_ignores_a_callers_underflow_trap(tmp_path):
+    a, _ = pair()
+    a = _with_centre(a, LD("1e-310"))
+    with np.errstate(all="raise"):
+        partition_file.write_partition_file(a, tmp_path / "a.h5")
+    got = read_partition_file(tmp_path / "a.h5").dynamic_v_list[1]
+    assert got[0] == pytest.approx(1e-310, rel=1e-9, abs=0)
+
+
+@needs_extended
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_shared_centre_must_stay_within_tolerance_of_every_input(reverse):
+    """Both inputs agree within 1e-9 and both round to x in float64, but x is
+    1.5e-9 from the second: refused in either order, never order dependent."""
+    x = LD(np.float64(1e-315))
+    centres = [x * (1 + 0.75e-9), x * (1 + 1.5e-9)]
+    a, b = pair()
+    pair_ = [_with_centre(a, centres[0]), _with_centre(b, centres[1])]
+    if reverse:
+        pair_.reverse()
+    refused(pair_, "does not fit float64")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_normal_float64_pair_within_tolerance_is_unaffected(reverse):
+    a, b = pair()
+    pair_ = [_with_centre(a, 1.0), _with_centre(b, 1.0 * (1 + 0.5e-9))]
+    if reverse:
+        pair_.reverse()
+    combined = combine_partition_records(pair_, SRC)
+    assert combined.dynamic_v_list[1] == pytest.approx(1.0, rel=1e-9)
