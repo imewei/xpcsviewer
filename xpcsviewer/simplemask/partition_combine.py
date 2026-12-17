@@ -351,6 +351,7 @@ def _offset_prefix(
     stacked = np.stack([t.astype(wide) for t in inputs])
     pick = np.argmin(np.abs(stacked), axis=0)
     emitted = np.take_along_axis(stacked, pick[None], axis=0)[0]
+    emitted = emitted + 0.0  # -0.0 ties with +0.0 in argmin: one sign, any order
     centres = _as_float64(emitted, names[0], f"{prefix} dim-1 centres")
     for table, name in zip(inputs, names, strict=True):
         # the stored table is within _RTOL plus the float64 representation budget

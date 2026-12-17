@@ -145,6 +145,25 @@ def _check_link_chain(text: str) -> None:
     raise ValueError(f"{text!r}: a loop of links, or more than {_MAX_LINK_HOPS} hops")
 
 
+_KINDS = (
+    (stat.S_ISFIFO, "a FIFO (named pipe)"),
+    (stat.S_ISSOCK, "a socket"),
+    (stat.S_ISCHR, "a character device"),
+    (stat.S_ISBLK, "a block device"),
+)
+
+
+def _require_regular(text: str, st: os.stat_result) -> None:
+    """Refuse an existing destination that is not a regular file (``st`` follows the
+    link chain; a stat, never an open, so a FIFO cannot block): ``os.replace`` would
+    swap the pipe, socket or device entry for an ordinary file."""
+    if stat.S_ISDIR(st.st_mode):  # os.replace cannot replace it, after the work
+        raise ValueError(f"{text!r} is a directory; name a file")
+    if not stat.S_ISREG(st.st_mode):
+        kind = next((n for test, n in _KINDS if test(st.st_mode)), "not a regular file")
+        raise ValueError(f"{text!r} is {kind}, not a regular file; name another file")
+
+
 def check_destination(path: str | os.PathLike[str]) -> None:
     """``check_file_name`` plus: the OS must open the spelling, and reach the file the
     publisher operates on (``realpath``).
@@ -174,8 +193,7 @@ def check_destination(path: str | os.PathLike[str]) -> None:
     st = _probe(text)
     real = os.path.realpath(text)
     if st is not None:
-        if stat.S_ISDIR(st.st_mode):  # os.replace cannot replace it, after the work
-            raise ValueError(f"{text!r} is a directory; name a file")
+        _require_regular(text, st)
         real_st = _probe(real)
         if real_st is None or not os.path.samestat(st, real_st):
             raise ValueError(
@@ -213,6 +231,9 @@ def publish_file(
     destination = os.path.realpath(given)
 
     ExportGuard(input_paths, input_identities).claim(destination)
+    existing = _probe(destination)
+    if existing is not None:
+        _require_regular(destination, existing)
     directory, name = os.path.split(destination)
     # Reserve the staging name exclusively: only a file we created is ever unlinked.
     for _ in range(_STAGING_ATTEMPTS):

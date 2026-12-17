@@ -2062,3 +2062,34 @@ def test_one_ellipse_input_among_legal_ones_is_refused_naming_it():
     a, b = pair()
     b = dataclasses.replace(b, map_names=("ephi", "eq"))
     assert "b.h5" in refused([a, b], "ellipse")
+
+
+# ------------------------------------------------- review round 20
+
+
+@pytest.mark.parametrize(
+    "dtype", [np.float64, pytest.param(np.longdouble, marks=needs_extended)]
+)
+@pytest.mark.parametrize("zeros", [(0.0, -0.0), (0.0, -0.0, 0.0), (-0.0, -0.0, 0.0)])
+def test_signed_zero_centres_emit_the_same_table_whichever_input_holds_which(
+    dtype, zeros
+):
+    strips = _three_strips()[: len(zeros)]
+    names = [f"{i}.h5" for i in range(len(zeros))]
+    tables, digests = set(), set()
+    for signs in itertools.permutations(zeros):  # which input holds -0.0
+        records = [
+            _with_centre(r, dtype(z)) for r, z in zip(strips, signs, strict=True)
+        ]
+        combined = combine_partition_records(records, names)
+        table = combined.dynamic_v_list[1]
+        assert not np.signbit(table).any()  # +0.0, whichever input came first
+        tables.add(table.tobytes() + combined.static_v_list[1].tobytes())
+        digests.add(partition_digest(combined))
+    assert len(tables) == 1
+    assert len(digests) == 1, "the digest encodes the zero's sign bit"
+    # and the argument order itself never changes the table
+    for order in itertools.permutations(range(len(zeros))):
+        records = [_with_centre(strips[i], dtype(zeros[i])) for i in order]
+        got = combine_partition_records(records, [names[i] for i in order])
+        assert got.dynamic_v_list[1].tobytes() in {t[:8] for t in tables}

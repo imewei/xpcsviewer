@@ -586,7 +586,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
         Returns the final path and the identity of the existing file the user
         agreed to replace (``None`` for a new name). A name that ends in none of
-        ``suffixes`` gets ``suffixes[0]``; ``what`` names the output in a refusal.
+        ``suffixes`` gets the suffix of the selected filter (``suffixes[0]`` when none
+        matches); ``what`` names the output in a refusal.
         """
         # A partition and a report are built from the loaded masks too: none may be
         # replaced. A saved mask may replace the mask file it was loaded from.
@@ -606,7 +607,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 continue
             start = candidate
             break
-        file_path, _ = QFileDialog.getSaveFileName(
+        file_path, selected = QFileDialog.getSaveFileName(
             self,
             title,
             start,
@@ -615,8 +616,12 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         )
         if not file_path:
             return None
+        # the suffix of the filter the user selected, else the first one
+        default = next(
+            (x for x in suffixes if f"*{x}" in selected.lower()), suffixes[0]
+        )
         if what == "report":
-            report_path = self._report_name(file_path, suffixes[0])
+            report_path = self._report_name(file_path, default)
             if report_path is None:
                 return None
             file_path = report_path
@@ -626,7 +631,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 *(self.kernel.mask_inputs if self.kernel else ()),
             ]
         elif not file_path.lower().endswith(suffixes):
-            file_path += suffixes[0]
+            file_path += default
 
         try:
             self._export_guard(inputs, masks=from_masks).claim(file_path)

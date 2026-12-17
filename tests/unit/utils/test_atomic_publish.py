@@ -409,3 +409,93 @@ def test_unknown_inodes_do_not_make_two_files_the_same(tmp_path, monkeypatch):
     assert other.read_bytes() == b"new" and source.read_bytes() == b"source"
     with pytest.raises(ExportCollisionError):  # the path still protects it
         publish_file(str(source), put(b"new"), replace=True, input_paths=[str(source)])
+
+
+# ------------------------------------------------- review round 20
+
+
+def _fifo(path):
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("no named pipes on this platform")
+    os.mkfifo(path)
+    return path
+
+
+def _socket(path):
+    import socket
+
+    if not hasattr(socket, "AF_UNIX"):
+        pytest.skip("no Unix sockets on this platform")
+    sock = socket.socket(socket.AF_UNIX)
+    try:
+        sock.bind(str(path))
+    except OSError as exc:  # path over the ~108 byte limit, or no permission
+        sock.close()
+        pytest.skip(f"cannot bind a Unix socket here: {exc}")
+    return sock
+
+
+def _kind(path):
+    return stat.S_IFMT(os.lstat(path).st_mode)
+
+
+def test_a_fifo_destination_is_refused_and_left_alone(tmp_path):
+    from xpcsviewer.utils.atomic_publish import check_destination
+
+    target = _fifo(tmp_path / "r.pdf")
+    with pytest.raises(ValueError, match="FIFO"):
+        check_destination(target)  # a stat, never an open: it must not block
+    assert _kind(target) == stat.S_IFIFO
+
+
+def test_a_symlink_to_a_fifo_is_refused(tmp_path):
+    from xpcsviewer.utils.atomic_publish import check_destination
+
+    fifo = _fifo(tmp_path / "pipe")
+    link = tmp_path / "r.pdf"
+    symlink_or_skip(link, fifo)
+    with pytest.raises(ValueError, match="FIFO"):
+        check_destination(link)
+    assert _kind(fifo) == stat.S_IFIFO and link.is_symlink()
+
+
+def test_a_unix_socket_destination_is_refused(tmp_path):
+    from xpcsviewer.utils.atomic_publish import check_destination
+
+    sock = _socket(tmp_path / "s")
+    try:
+        with pytest.raises(ValueError, match="socket"):
+            check_destination(tmp_path / "s")
+        assert _kind(tmp_path / "s") == stat.S_IFSOCK
+    finally:
+        sock.close()
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/null"), reason="no /dev/null")
+def test_a_device_destination_is_refused():
+    from xpcsviewer.utils.atomic_publish import check_destination
+
+    with pytest.raises(ValueError, match="device"):
+        check_destination("/dev/null")  # stat only: nothing is opened or written
+
+
+@pytest.mark.parametrize("make", [_fifo])
+def test_publish_file_will_not_replace_a_special_file(tmp_path, make):
+    target = make(tmp_path / "r.pdf")
+
+    def write(tmp):
+        with open(tmp, "wb") as f:
+            f.write(b"x")
+
+    with pytest.raises(ValueError, match="FIFO"):
+        publish_file(target, write, replace=True)
+    assert _kind(target) == stat.S_IFIFO
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["r.pdf"]  # no staging left
+
+
+def test_a_regular_file_and_a_new_name_still_pass(tmp_path):
+    from xpcsviewer.utils.atomic_publish import check_destination
+
+    (tmp_path / "there.pdf").write_bytes(b"x")
+    check_destination(tmp_path / "there.pdf")
+    check_destination(tmp_path / "new.pdf")

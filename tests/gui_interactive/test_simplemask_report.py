@@ -100,15 +100,16 @@ def footers(monkeypatch):
     return pages
 
 
-def pick(monkeypatch, path, *, before=None, seen=None):
-    """Make the save dialog return ``path`` (after running ``before``)."""
+def pick(monkeypatch, path, *, before=None, seen=None, selected_filter=""):
+    """Make the save dialog return ``path`` (after running ``before``) and the
+    name filter the user had selected."""
 
     def chosen(*a, **k):
         if seen is not None:
             seen.append(k)
         if before is not None:
             before()
-        return (str(path), "")
+        return (str(path), selected_filter)
 
     monkeypatch.setattr(QFileDialog, "getSaveFileName", chosen)
 
@@ -710,3 +711,44 @@ def test_a_directory_named_like_the_final_name_is_refused(
     assert len(dialogs.warnings) == 1 and renders == []
     assert "is a directory" in dialogs.warnings[0][1]
     assert list((tmp_path / "scan.pdf").iterdir()) == []
+
+
+# ------------------------------------------------- review round 20
+
+PDF_FILTER, PNG_FILTER, ALL_FILTER = "PDF (*.pdf)", "PNG (*.png)", "All Files (*)"
+
+
+@pytest.mark.parametrize(
+    ("typed", "selected", "saved"),
+    [
+        ("r", PNG_FILTER, "r.png"),
+        ("r", PDF_FILTER, "r.pdf"),
+        ("r", ALL_FILTER, "r.pdf"),
+        ("r", "", "r.pdf"),
+        ("r", "Something (*.xyz)", "r.pdf"),
+        ("x.png", PDF_FILTER, "x.png"),  # an explicit suffix is never rewritten
+        ("x.pdf", PNG_FILTER, "x.pdf"),
+        ("x.PNG", PDF_FILTER, "x.PNG"),
+    ],
+)
+def test_a_suffixless_report_name_takes_the_selected_filters_suffix(
+    partition_window, tmp_path, monkeypatch, typed, selected, saved
+):
+    pick(monkeypatch, tmp_path / typed, selected_filter=selected)
+    partition_window.btn_save_report.click()
+    assert (tmp_path / saved).exists()
+    assert [
+        p.name for p in tmp_path.iterdir() if p.suffix.lower() in (".pdf", ".png")
+    ] == [saved]
+
+
+def test_the_mask_and_partition_choosers_still_append_their_default_suffix(
+    partition_window, tmp_path, monkeypatch
+):
+    for selected in ("", "HDF5 Files (*.h5 *.hdf5)", "All Files (*)"):
+        pick(monkeypatch, tmp_path / "q", selected_filter=selected)
+        chosen = partition_window._choose_destination("t", "q.h5")
+        assert chosen is not None and chosen[0] == str(tmp_path / "q.h5")
+        pick(monkeypatch, tmp_path / "q.hdf5", selected_filter=selected)
+        chosen = partition_window._choose_destination("t", "q.h5")
+        assert chosen is not None and chosen[0] == str(tmp_path / "q.hdf5")
