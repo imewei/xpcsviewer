@@ -81,6 +81,53 @@ _REPORT_RC: Any = {  # rc_context wants the stub's Literal keys
     "figure.edgecolor": _PAPER,
     "savefig.facecolor": _PAPER,
     "savefig.edgecolor": _PAPER,
+    "savefig.bbox": "standard",
+    "savefig.pad_inches": 0.1,
+    "savefig.dpi": "figure",
+    "figure.constrained_layout.use": False,
+    "figure.autolayout": False,
+    "figure.frameon": True,
+    "savefig.transparent": False,
+    # Appearance of axes, ticks, text and the file writers: the matplotlib defaults.
+    # (axes.prop_cycle, image.* and lines.* were checked: every colour, cmap,
+    # interpolation and line the report draws is passed explicitly.)
+    "axes.grid": False,
+    "axes.linewidth": 0.8,
+    "axes.titlepad": 6.0,
+    "axes.labelpad": 4.0,
+    "axes.titleweight": "normal",
+    "axes.titlelocation": "center",
+    "axes.labelweight": "normal",
+    "axes.axisbelow": "line",
+    "axes.spines.left": True,
+    "axes.spines.bottom": True,
+    "axes.spines.top": True,
+    "axes.spines.right": True,
+    "axes.formatter.use_mathtext": False,
+    "xaxis.labellocation": "center",
+    "yaxis.labellocation": "center",
+    "xtick.direction": "out",
+    "ytick.direction": "out",
+    "xtick.major.size": 3.5,
+    "ytick.major.size": 3.5,
+    "xtick.major.width": 0.8,
+    "ytick.major.width": 0.8,
+    "xtick.major.pad": 3.5,
+    "ytick.major.pad": 3.5,
+    "xtick.top": False,
+    "xtick.bottom": True,
+    "ytick.left": True,
+    "ytick.right": False,
+    "xtick.minor.visible": False,
+    "ytick.minor.visible": False,
+    "font.sans-serif": ["DejaVu Sans"],
+    "text.antialiased": True,
+    "patch.antialiased": True,
+    "path.sketch": None,
+    "pdf.compression": 6,
+    "pdf.fonttype": 3,
+    "pdf.use14corefonts": False,
+    "pdf.inheritcolor": False,
 }
 _MARGIN = 0.45  # inches, every side
 _TITLE_PT, _HEAD_PT, _FOOT_PT, _PANEL_PT, _TICK_PT = 11.0, 8.0, 6.5, 8.0, 6.0
@@ -295,9 +342,9 @@ def image_beam_center(image_metadata: Mapping[str, Any]) -> tuple[float, float]:
     centre = []
     for axis, swing_key in (("bcx", _SWING_KEYS[0]), ("bcy", _SWING_KEYS[1])):
         swing = _swing_number(image_metadata, swing_key)
-        centre.append(
-            float(image_metadata[axis]) + scale * float(np.tan(np.deg2rad(swing)))
-        )
+        with np.errstate(all="ignore"):  # tan of an extreme swing is nan or huge
+            shift = scale * float(np.tan(np.deg2rad(swing)))
+        centre.append(float(image_metadata[axis]) + shift)
     return centre[0], centre[1]
 
 
@@ -621,7 +668,13 @@ def _build_report_figure(
     )
     image = external if external is not None else record.scattering
     page_w, page_h = _PAGE_INCHES[orientation]
-    fig = Figure(figsize=(page_w, page_h), dpi=_DPI, facecolor=_PAPER, edgecolor=_PAPER)
+    fig = Figure(
+        figsize=(page_w, page_h),
+        dpi=_DPI,
+        facecolor=_PAPER,
+        edgecolor=_PAPER,
+    )
+    fig.set_layout_engine("none")  # the explicit GridSpec margins, not the rcs
     FigureCanvasAgg(fig)
     fitter = _Fitter(fig)
     room = (page_w - 2 * _MARGIN) * _DPI * _WIDTH_SAFETY  # pixels per text line
@@ -822,7 +875,14 @@ def render_partition_report(
 
         def write(tmp_path: str) -> None:
             # black text on a light page whatever savefig.facecolor says
-            fig.savefig(tmp_path, format=fmt, facecolor=_PAPER, edgecolor=_PAPER)
+            fig.savefig(
+                tmp_path,
+                format=fmt,
+                facecolor=_PAPER,
+                edgecolor=_PAPER,
+                bbox_inches=None,  # the page, not the artists' bounding box
+                dpi=_DPI,
+            )
 
         publish_file(
             output,

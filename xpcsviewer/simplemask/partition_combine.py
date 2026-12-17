@@ -67,9 +67,11 @@ def _all_close(a: Any, b: Any) -> bool:
     """Elementwise ``_close`` of two equally long 1-D arrays (the same rule: both
     are widened to float64, which is exact for float16 and float32)."""
     x, y = np.asarray(a, np.float64), np.asarray(b, np.float64)
-    return bool(
-        np.all((x == y) | (np.abs(x - y) <= _RTOL * np.maximum(abs(x), abs(y))))
-    )
+    # Underflow (subnormal centres) and overflow (1e308 vs -1e308) are expected here
+    # whatever error state the caller set; a non-finite pair is close only if equal.
+    with np.errstate(all="ignore"):
+        near = np.abs(x - y) <= _RTOL * np.maximum(np.abs(x), np.abs(y))
+        return bool(np.all((x == y) | (np.isfinite(x) & np.isfinite(y) & near)))
 
 
 def _is_number(value: Any) -> bool:
@@ -291,7 +293,8 @@ def _offset_prefix(
     """Combined map (narrowed), grid, ``v_list`` pair and index mapping of one
     prefix. Labels are offset by each input's label count ``K`` and grid indices
     by its dim-0 count ``n0``: an unoccupied bin makes them differ."""
-    n1 = getattr(records[0], f"{prefix}_num_pts")[1]
+    # Python ints: a NumPy uint64 count would promote the int64 indices to float64.
+    n1 = int(getattr(records[0], f"{prefix}_num_pts")[1])
     label_offset = grid_offset = 0
     combined = np.zeros(records[0].mask.shape, np.int64)
     mappings, axis0 = [], []
@@ -302,7 +305,7 @@ def _offset_prefix(
         mappings.append((grid // n1 + grid_offset) * n1 + grid % n1)
         axis0.append(np.asarray(getattr(record, f"{prefix}_v_list")[0], np.float64))
         label_offset += int(labels.max())
-        grid_offset += getattr(record, f"{prefix}_num_pts")[0]
+        grid_offset += int(getattr(record, f"{prefix}_num_pts")[0])
     return (
         optimize_integer_array(combined),
         (grid_offset, n1),

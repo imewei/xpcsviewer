@@ -1577,3 +1577,91 @@ def test_equal_huge_integer_phi_offsets_are_kept_exactly():
         [with_options(a, phi_offset=3), with_options(b, phi_offset=3.0)], SRC
     )
     assert json.loads(same.attrs["partition_options"])["phi_offset"] == 3
+
+
+# ------------------------------------------------- review round 9
+
+
+def _counts_as(rec, dtype):
+    return dataclasses.replace(
+        rec,
+        dynamic_num_pts=tuple(dtype(n) for n in rec.dynamic_num_pts),
+        static_num_pts=tuple(dtype(n) for n in rec.static_num_pts),
+    )
+
+
+@pytest.mark.parametrize("dtype", [np.uint64, np.int32, np.uint8, np.int64])
+def test_numpy_integer_bin_counts_combine_like_python_ints(tmp_path, dtype):
+    plain = combine_partition_records(pair(), SRC)
+    a, b = pair()
+    out = combine_partition_records([_counts_as(a, dtype), _counts_as(b, dtype)], SRC)
+    validate_partition(out)
+    for prefix in ("dynamic", "static"):
+        got = getattr(out, f"{prefix}_index_mapping")
+        want = getattr(plain, f"{prefix}_index_mapping")
+        assert got.dtype == np.int64 and np.array_equal(got, want)
+        assert getattr(out, f"{prefix}_num_pts") == getattr(plain, f"{prefix}_num_pts")
+        assert all(type(n) is int for n in getattr(out, f"{prefix}_num_pts"))
+    path = tmp_path / "c.h5"
+    partition_file.write_partition_file(out, path)
+    assert np.array_equal(
+        read_partition_file(path).dynamic_index_mapping, plain.dynamic_index_mapping
+    )
+
+
+# Underflow and overflow in the tolerance test are expected, never errors.
+@pytest.mark.parametrize("state", ["ignore", "raise"])
+def test_dim1_centres_compare_under_any_numpy_error_state(state):
+    from xpcsviewer.simplemask.partition_combine import _all_close
+
+    sub = np.array([1e-310, 2e-310])
+    nudged, doubled = sub * (1 + 1e-12), sub * 2  # built under the default state
+    with np.errstate(all=state):
+        assert _all_close(sub, sub.copy())
+        assert _all_close(sub, nudged)
+        assert not _all_close(sub, doubled)
+        assert not _all_close(np.array([1e308]), np.array([-1e308]))
+        assert not _all_close(np.array([np.nan]), np.array([1.0]))
+        assert not _all_close(np.array([np.inf]), np.array([1.0]))
+        assert _all_close(np.array([np.inf]), np.array([np.inf]))
+        assert _all_close(np.array([1.7e308]), np.array([1.7e308]))
+
+
+_EXTREME = [1e308, -1e308, 1e-310, 5e-324, 0.0, np.nan, np.inf, -np.inf, 1.7e38, 3e39]
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32, np.int64, np.uint64])
+def test_combine_gives_the_same_answer_under_strict_numpy_errors(dtype):
+    a, b = pair()
+    for value in _EXTREME:
+        if np.dtype(dtype).kind in "iu" and not np.isfinite(value):
+            continue
+        if np.dtype(dtype).kind in "iu" and not (0 <= value < 2**63):
+            continue
+        for other in (np.float64, np.float32, dtype):
+            ra = _with_pixels(a, dtype, value)
+            rb = _with_pixels(b, other, value)
+            outcomes = []
+            for state in ("ignore", "raise"):
+                with np.errstate(all=state):
+                    try:
+                        out = combine_partition_records([ra, rb], SRC)
+                        outcomes.append(
+                            (
+                                None
+                                if out.scattering is None
+                                else out.scattering.tobytes()
+                            )
+                        )
+                    except PartitionValidationError as exc:
+                        outcomes.append(str(exc))
+            assert outcomes[0] == outcomes[1], (dtype, other, value)
+
+
+def test_geometry_comparison_is_the_same_under_strict_numpy_errors():
+    for x, y in [(1e308, -1e308), (1e-310, 1e-310), (5e-324, 0.0), (np.nan, 1.0)]:
+        ga, gb = {"det_dist": np.float64(x)}, {"det_dist": np.float64(y)}
+        with np.errstate(all="ignore"):
+            want = _geometry_difference(ga, gb)
+        with np.errstate(all="raise"):
+            assert _geometry_difference(ga, gb) == want

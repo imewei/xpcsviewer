@@ -1392,18 +1392,230 @@ def test_writer_casts_the_image_whatever_the_callers_numpy_error_state(
 def test_footer_is_measured_with_the_font_it_is_drawn_in(record, orientation, rc):
     import matplotlib
 
+    from xpcsviewer.simplemask.partition_report import _MARGIN, _REPORT_RC
+
     long = dataclasses.replace(record, source_file="/data/" + "W" * 400 + ".h5")
     with matplotlib.rc_context(rc):
         fig = build_report_figure(long, **(FIG | dict(orientation=orientation)))
-    fig.canvas.draw()
-    _inside(fig)
-    from xpcsviewer.simplemask.partition_report import _MARGIN
-
-    renderer = fig.canvas.get_renderer()
-    edge = fig.bbox.width - _MARGIN * fig.dpi  # the fitter's budget is the margins
-    for t in fig.texts:
-        assert t.get_window_extent(renderer).x1 <= edge + 0.5, t.get_text()
+        # drawn as an export draws: under the report's own rc, inside the caller's
+        with matplotlib.rc_context(_REPORT_RC):
+            fig.canvas.draw()
+            _inside(fig)
+            renderer = fig.canvas.get_renderer()
+            edge = fig.bbox.width - _MARGIN * fig.dpi  # the fitter's budget
+            for t in fig.texts:
+                assert t.get_window_extent(renderer).x1 <= edge + 0.5, t.get_text()
     with matplotlib.rc_context({}):
         plain = build_report_figure(long, **(FIG | dict(orientation=orientation)))
     # the caller's style does not change the footer
     assert [t.get_text() for t in fig.texts] == [t.get_text() for t in plain.texts]
+
+
+_EXTREME = [1e308, -1e308, 1e-310, 5e-324, 0.0, 90.0, 1e19, np.nan, np.inf]
+
+
+def _outcome(fn):
+    try:
+        return ("ok", repr(fn()))  # repr: nan != nan
+    except Exception as exc:  # the type and the message are part of the outcome
+        return (type(exc).__name__, str(exc))
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "det_dist",
+        "pix_dim",
+        "energy",
+        "bcx",
+        "bcy",
+        "swing_angle_horizontal",
+        "swing_angle_vertical",
+    ],
+)
+def test_registration_is_the_same_under_strict_numpy_errors(record, key):
+    meta = kernel_meta(record)
+    for value in _EXTREME:
+        for wrap in (float, np.float64, np.float32):
+            try:
+                bad = meta | {key: wrap(value)}
+            except OverflowError:
+                continue
+            with np.errstate(all="ignore"):
+                want = _outcome(lambda: check_image_registration(record, bad))
+                centre = _outcome(lambda: image_beam_center(bad))
+            with np.errstate(all="raise"):
+                assert _outcome(lambda: check_image_registration(record, bad)) == want
+                assert _outcome(lambda: image_beam_center(bad)) == centre
+
+
+def test_record_with_extreme_geometry_registers_under_strict_numpy_errors(record):
+    for key, value in [("detector_distance_m", 1e300), ("pixel_size_m", 1e-300)]:
+        geometry = dict(record.geometry) | {key: value}
+        rec = dataclasses.replace(record, geometry=geometry)
+        meta = kernel_meta(record)
+        with np.errstate(all="ignore"):
+            want = _outcome(lambda: check_image_registration(rec, meta))
+        with np.errstate(all="raise"):
+            assert _outcome(lambda: check_image_registration(rec, meta)) == want
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32, np.int64, np.uint8])
+def test_rendering_extreme_images_is_the_same_under_strict_numpy_errors(
+    record, tmp_path, dtype
+):
+    values = [v for v in _EXTREME if np.isfinite(v) or np.dtype(dtype).kind == "f"]
+    for value in values:
+        image = np.full(record.mask.shape, 2, np.float64)
+        try:
+            image[1, 1] = value
+            image = image.astype(dtype)
+        except (OverflowError, ValueError):
+            continue
+        rec = dataclasses.replace(record, scattering=image)
+        names = {}
+        for state in ("ignore", "raise"):
+            with np.errstate(all=state):
+                names[state] = _outcome(
+                    lambda: render_partition_report(
+                        rec, tmp_path / f"{state}.png", replace=True
+                    ).read_bytes()
+                )
+        assert names["ignore"] == names["raise"], (dtype, value)
+
+
+_CALLER_STYLES = {
+    "constrained": {"figure.constrained_layout.use": True},
+    "autolayout": {"figure.autolayout": True},
+    "tight": {"savefig.bbox": "tight", "savefig.pad_inches": 1.0},
+    "dpi": {"savefig.dpi": 300, "figure.dpi": 50, "figure.figsize": (3.0, 2.0)},
+}
+_PAGES = {"portrait": (8.5, 11.0), "landscape": (11.0, 8.5)}
+
+
+def _bands(fig):
+    """(panel boxes, header boxes, footer boxes) in display pixels, drawn."""
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    texts = [t for t in fig.texts if t.get_text()]
+    mid = fig.bbox.height / 2
+    boxes = [(t, t.get_window_extent(renderer)) for t in texts]
+    return (
+        [a.get_window_extent(renderer) for a in fig.axes],
+        [e for t, e in boxes if e.y0 > mid],
+        [e for t, e in boxes if e.y1 <= mid],
+    )
+
+
+@pytest.mark.parametrize("orientation", ["portrait", "landscape"])
+@pytest.mark.parametrize("style", sorted(_CALLER_STYLES))
+def test_panels_keep_their_place_whatever_layout_the_caller_asks_for(
+    record, orientation, style
+):
+    import matplotlib
+
+    kw = FIG | dict(orientation=orientation)
+    plain = build_report_figure(record, **kw)
+    with matplotlib.rc_context(_CALLER_STYLES[style]):
+        fig = build_report_figure(record, **kw)
+        fig.canvas.draw()
+    assert tuple(fig.get_size_inches()) == _PAGES[orientation]
+    panels, header, footer = _bands(fig)
+    assert header and footer and len(panels) == 6
+    for e in panels:
+        assert e.y0 >= max(f.y1 for f in footer) - 0.5
+        assert e.y1 <= min(h.y0 for h in header) + 0.5
+        assert 0 <= e.x0 and e.x1 <= fig.bbox.width and 0 <= e.y0
+    _inside(fig)
+    for mine, theirs in zip(panels, _bands(plain)[0], strict=True):
+        assert np.allclose(mine.extents, theirs.extents, atol=0.5)
+
+
+@pytest.mark.parametrize("orientation", ["portrait", "landscape"])
+@pytest.mark.parametrize("style", sorted(_CALLER_STYLES))
+def test_exported_page_is_exactly_the_page_whatever_the_callers_savefig_style(
+    record, tmp_path, orientation, style
+):
+    import matplotlib
+    from PIL import Image
+
+    width, height = _PAGES[orientation]
+    with matplotlib.rc_context(_CALLER_STYLES[style]):
+        png = render_partition_report(
+            record, tmp_path / "r.png", orientation=orientation
+        )
+        pdf = render_partition_report(
+            record, tmp_path / "r.pdf", orientation=orientation
+        )
+    assert Image.open(png).size == (round(width * 150), round(height * 150))
+    box = re.search(rb"/MediaBox\s*\[([^\]]*)\]", pdf.read_bytes())
+    assert box is not None
+    x0, y0, x1, y1 = (float(v) for v in box.group(1).split())
+    assert (x1 - x0, y1 - y0) == (width * 72, height * 72)
+
+
+_HOSTILE = {
+    "axes.grid": True,
+    "axes.linewidth": 3,
+    "axes.titlepad": 30,
+    "axes.labelpad": 30,
+    "axes.titleweight": "bold",
+    "axes.titlelocation": "left",
+    "axes.labelweight": "bold",
+    "axes.axisbelow": False,
+    "axes.spines.top": False,
+    "axes.formatter.use_mathtext": True,
+    "axes.titlesize": 30,
+    "axes.xmargin": 0.4,
+    "xaxis.labellocation": "left",
+    "xtick.direction": "in",
+    "xtick.major.size": 12,
+    "xtick.major.width": 3,
+    "xtick.major.pad": 12,
+    "xtick.top": True,
+    "ytick.right": True,
+    "xtick.minor.visible": True,
+    "xtick.labelsize": 20,
+    "font.sans-serif": ["DejaVu Serif"],
+    "font.size": 20,
+    "font.weight": "bold",
+    "text.antialiased": False,
+    "patch.antialiased": False,
+    "path.sketch": (1, 100, 2),
+    "image.cmap": "gray",
+    "image.interpolation": "bilinear",
+    "image.origin": "lower",
+    "lines.linewidth": 5,
+    "mathtext.fontset": "stix",
+    "figure.frameon": False,
+    "figure.dpi": 30,
+    "figure.figsize": (2, 2),
+    "figure.constrained_layout.use": True,
+    "savefig.dpi": 300,
+    "savefig.bbox": "tight",
+    "savefig.transparent": True,
+    "pdf.compression": 0,
+    "pdf.use14corefonts": True,
+    "pdf.inheritcolor": True,
+    "pdf.fonttype": 42,
+}
+
+
+@pytest.mark.parametrize("suffix", [".png", ".pdf"])
+def test_report_bytes_do_not_depend_on_the_callers_rc_params(record, tmp_path, suffix):
+    import matplotlib
+    from cycler import cycler
+
+    image = np.random.default_rng(0).uniform(1, 100, record.mask.shape)
+    rec = dataclasses.replace(record, scattering=image)
+
+    def render(name, rc):
+        with matplotlib.rc_context(rc):
+            data = render_partition_report(rec, tmp_path / name).read_bytes()
+        return re.sub(rb"/(CreationDate|ModDate|ID)[^\n]*", b"", data)
+
+    plain = render("plain" + suffix, {})
+    hostile = render(
+        "hostile" + suffix, _HOSTILE | {"axes.prop_cycle": cycler(color=["r", "g"])}
+    )
+    assert hostile == plain
