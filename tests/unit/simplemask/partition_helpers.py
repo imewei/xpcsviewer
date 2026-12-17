@@ -16,6 +16,7 @@ import h5py
 import numpy as np
 
 from xpcsviewer.simplemask.partition_file import PartitionFile, validate_partition
+from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 
 _GEOMETRY = {
     "beam_center_x": 3.5,
@@ -146,3 +147,55 @@ def make_versionless(path: Any) -> None:
             del q[name].attrs["unit"]
         for attr in ("layout_version", "content_sha256", "xpcsviewer_artifact"):
             del q.attrs[attr]
+
+
+def kernel_meta(rec: PartitionFile) -> dict[str, Any]:
+    """What ``load_raw_average`` reports for the acquisition ``rec`` was built from
+    (kernel units: millimetres, the unswung stored centre; swing 0)."""
+    g = rec.geometry
+    return {
+        "bcx": g["beam_center_x"],
+        "bcy": g["beam_center_y"],
+        "pix_dim": g["pixel_size_m"] * 1e3,
+        "det_dist": g["detector_distance_m"] * 1e3,
+        "energy": g["energy_kev"],
+        "stype": g["stype"],
+        "swing_angle_horizontal": 0.0,
+        "swing_angle_vertical": 0.0,
+    }
+
+
+SWUNG = {
+    "bcx": 100,
+    "bcy": 50,
+    "det_dist": 5000.0,
+    "pix_dim": 0.075,
+    "energy": 10.0,
+    "stype": "Transmission",
+    "swing_angle_horizontal": 1.0,
+    "swing_angle_vertical": -0.5,
+}
+
+
+def swung_record(record: PartitionFile) -> PartitionFile:
+    """The same acquisition as ``SWUNG``; the file centre is on-image, as
+    ``SimpleMaskKernel.compute_partition()`` writes it."""
+    # Build the record with make_record(shape=(100, 200), ...): the geometry below
+    # belongs to that acquisition.
+    assert record.mask.shape == (100, 200)
+    k = SimpleMaskKernel()
+    k.read_data(np.ones((100, 200)), SWUNG)
+    part = k.compute_partition()
+    return dataclasses.replace(
+        record,
+        geometry=dict(record.geometry)
+        | {
+            "beam_center_x": part["beam_center_x"],
+            "beam_center_y": part["beam_center_y"],
+            "pixel_size_m": 75e-6,
+            "detector_distance_m": 5.0,
+            "energy_kev": 10.0,
+            "swing_angle_horizontal": 1.0,
+            "swing_angle_vertical": -0.5,
+        },
+    )

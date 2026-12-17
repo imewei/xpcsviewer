@@ -1,0 +1,1104 @@
+import dataclasses
+import json
+import os
+import re
+import subprocess
+import sys
+
+import h5py
+import matplotlib.figure
+import matplotlib.text
+import numpy as np
+import pytest
+
+from xpcsviewer.simplemask.partition_combine import combine_partition_files
+from xpcsviewer.simplemask.partition_file import (
+    partition_digest,
+    read_partition_file,
+    write_partition_file,
+)
+from xpcsviewer.simplemask.partition_report import (
+    build_report_figure,
+    check_image_registration,
+    describe_frames,
+    for_report,
+    image_beam_center,
+    render_partition_report,
+    report_format,
+)
+from xpcsviewer.simplemask.reader.io_utils import file_ids
+from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
+from xpcsviewer.simplemask.utils import PartitionValidationError
+from xpcsviewer.utils.atomic_publish import file_identity
+from xpcsviewer.utils.export_guard import ExportCollisionError
+
+from .partition_helpers import (
+    SWUNG,
+    kernel_meta,
+    make_record,
+    make_versionless,
+    swung_record,
+)
+
+
+def _texts(fig):
+    return [t.get_text() for t in fig.findobj(matplotlib.text.Text)]
+
+
+FIG = dict(
+    scattering=None,
+    image_registration=None,
+    registration_note=None,
+    image_note=None,
+    crop_half_size=100,
+    orientation="landscape",
+    title=None,
+)
+LOG_TITLE = "scattering x mask (log10)"
+CROP_TITLE = "beam-centre crop"
+NO_IMAGE = "not available: no scattering image in file; pass --dataset"
+
+
+def _text(rec, **kw):
+    return "\n".join(_texts(build_report_figure(rec, **(FIG | kw))))
+
+
+def _panel(fig, title):
+    (ax,) = [a for a in fig.axes if a.get_title() == title]
+    return ax
+
+
+def _inside(fig):
+    """Every header, footer and panel-title text lies within the figure."""
+    renderer = fig.canvas.get_renderer()
+    width, height = fig.bbox.width, fig.bbox.height
+    for t in [*fig.texts, *(a.title for a in fig.axes)]:
+        if not t.get_text():
+            continue
+        e = t.get_window_extent(renderer)
+        assert -0.5 <= e.x0 and e.x1 <= width + 0.5, (t.get_text(), e)
+        assert -0.5 <= e.y0 and e.y1 <= height + 0.5, (t.get_text(), e)
+
+
+def _wide(**kw):
+    return make_record(cols=slice(0, 200), n0=2, shape=(100, 200), **kw)
+
+
+@pytest.fixture
+def record():
+    return make_record(cols=slice(0, 8), n0=2)  # swing 0
+
+
+@pytest.fixture
+def record_without_scattering(record):
+    return dataclasses.replace(record, scattering=None)
+
+
+@pytest.fixture
+def combined_record(tmp_path, save):
+    a = save(make_record(cols=slice(0, 4), n0=2), "a.h5")
+    b = save(make_record(cols=slice(4, 8), n0=3), "b.h5")
+    combine_partition_files([a, b], tmp_path / "c.h5")
+    return read_partition_file(tmp_path / "c.h5")
+
+
+@pytest.fixture
+def upstream_record(tmp_path, save, record):
+    path = save(record, "u.h5")
+    make_versionless(path)  # metres, no unit attrs, no layout_version, no digest
+    return read_partition_file(path, length_unit="m")
+
+
+def test_pdf_and_png_are_written(record, tmp_path):
+    assert (
+        render_partition_report(record, tmp_path / "r.pdf").read_bytes()[:4] == b"%PDF"
+    )
+    assert (
+        render_partition_report(record, tmp_path / "r.png").read_bytes()[:8]
+        == b"\x89PNG\r\n\x1a\n"
+    )
+
+
+def test_unknown_suffix_is_refused(record, tmp_path):
+    with pytest.raises(ValueError, match=r"\.pdf or \.png"):
+        render_partition_report(record, tmp_path / "r.svg")
+
+
+def test_header_uses_file_units(record):
+    rec = dataclasses.replace(
+        record,
+        geometry=dict(record.geometry)
+        | {"detector_distance_m": 5.0, "pixel_size_m": 75e-6, "energy_kev": 10.0},
+    )
+    text = _text(rec)
+    # file units, 4 significant digits
+    assert "distance: 5 m" in text
+    assert "pixel size: 75.0 µm" in text
+    assert "energy: 10 keV" in text
+
+
+def test_missing_scattering_is_stated(record_without_scattering):
+    fig = build_report_figure(record_without_scattering, **FIG)
+    text = "\n".join(_texts(fig))
+    assert len(fig.axes) >= 6
+    # the scattering x mask panel and the beam-centre crop
+    assert text.count(NO_IMAGE) == 2
+
+
+def test_six_axes_and_footer_fields(record):
+    fig = build_report_figure(record, **FIG)
+    text = "\n".join(_texts(fig))
+    assert len(fig.axes) >= 6
+    assert partition_digest(record)[:16] in text
+    assert "layout_version" in text
+    assert "partition_options" in text
+
+
+def test_footer_shows_the_averaged_frame_range(record):
+    frames = '{"begin": 100, "end": 150, "total": 1200}'
+    own = dataclasses.replace(record, attrs=dict(record.attrs, source_frames=frames))
+    assert "frames [100, 150) of 1200" in _text(own)
+    note = (
+        "scan.h5, frames [0, 1200) of 1200"  # what the CLI passes for an external image
+    )
+    shown = _text(
+        record,
+        scattering=np.ones(record.mask.shape),
+        image_registration="registered",
+        image_note=note,
+    )
+    assert note in shown
+
+
+def test_footer_prints_a_stored_frame_note(record, save):
+    unknown = "averaged frame range unknown"
+    no_range = {k: v for k, v in record.attrs.items() if k != "source_frames"}
+    stored = dataclasses.replace(record, attrs=no_range, frame_note=unknown)
+    text = _text(stored)
+    assert unknown in text
+    assert "single image" not in text
+    assert "no frame range recorded" not in text
+    # from disk: 01 persists and reads the note
+    assert unknown in _text(read_partition_file(save(stored, "n.h5")))
+    # image_note describes the image shown and wins
+    assert unknown not in _text(stored, image_note="scan.h5, frames [0, 10) of 10")
+
+
+def test_footer_never_guesses_single_image(record):
+    bare = dataclasses.replace(
+        record, attrs={k: v for k, v in record.attrs.items() if k != "source_frames"}
+    )
+    text = _text(bare)
+    # absent attr: not recorded, not "single image"
+    assert "no frame range recorded" in text
+    assert "single image" not in text
+    unknown = (
+        "scan.h5, averaged frame range unknown"  # RawLoad.frame_note, from the CLI
+    )
+    assert unknown in _text(bare, image_note=unknown)
+    assert "single image" not in _text(bare, image_note=unknown)
+
+
+@pytest.mark.parametrize(
+    "rng,count,note,expected",
+    [
+        ((0, 1200), 1200, "", "frames [0, 1200) of 1200"),
+        ((100, 150), 1200, "", "frames [100, 150) of 1200"),
+        ((0, 10), None, "", "frames [0, 10)"),
+        ((0, 10), 10, "approximate", "frames [0, 10) of 10 (approximate)"),
+        (None, None, "", "single image"),  # a 2-D source: no range and no note
+        (None, None, "averaged frame range unknown", "averaged frame range unknown"),
+        # unknown range of a stack: never "single image"
+        (None, 1200, "averaged frame range unknown", "averaged frame range unknown"),
+    ],
+)
+def test_describe_frames(rng, count, note, expected):
+    assert describe_frames(rng, count, note) == expected
+
+
+def test_existing_output_needs_replace(record, tmp_path):
+    dest = tmp_path / "r.pdf"
+    dest.write_bytes(b"old")
+    with pytest.raises(FileExistsError):
+        render_partition_report(record, dest)
+    assert dest.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [dest]
+    assert (
+        render_partition_report(record, dest, replace=True).read_bytes()[:4] == b"%PDF"
+    )
+
+
+def test_file_appearing_during_the_write_survives(record, tmp_path, monkeypatch):
+    dest = tmp_path / "r.pdf"
+    real = matplotlib.figure.Figure.savefig
+
+    def savefig_then_race(self, fname, *a, **k):
+        real(self, fname, *a, **k)
+        dest.write_bytes(b"theirs")
+
+    monkeypatch.setattr(matplotlib.figure.Figure, "savefig", savefig_then_race)
+    with pytest.raises(FileExistsError):
+        render_partition_report(record, dest)
+    assert dest.read_bytes() == b"theirs"
+    assert list(tmp_path.iterdir()) == [dest]
+
+
+@pytest.mark.parametrize("as_iterable", [list, iter])
+def test_output_may_not_alias_an_input(record, tmp_path, as_iterable):
+    # publish_file materializes input_paths once; a generator must still protect them
+    inp = tmp_path / "scan_metadata.pdf"
+    inp.write_bytes(b"input")  # stand-in for a raw file's metadata sidecar
+    link = tmp_path / "l.pdf"
+    link.symlink_to(inp)
+    for dest in (inp, link):
+        with pytest.raises(ExportCollisionError):
+            render_partition_report(
+                record, dest, replace=True, input_paths=as_iterable([str(inp)])
+            )
+    assert inp.read_bytes() == b"input"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["l.pdf", "scan_metadata.pdf"]
+    # a plain new file passes the recheck
+    out = render_partition_report(
+        record, tmp_path / "ok.pdf", input_paths=as_iterable([str(inp)])
+    )
+    assert out.read_bytes()[:4] == b"%PDF"
+
+
+def test_combined_file_lists_inputs(combined_record):
+    text = _text(combined_record)
+    entries = json.loads(combined_record.attrs["combined_from"])
+    assert len(entries) == 2
+    assert "combined from" in text
+    for e in entries:
+        assert os.path.basename(e["path"]) in text
+        assert e["content_sha256"][:16] in text
+
+
+def test_assumed_units_are_flagged(upstream_record, record):
+    assert "length_unit_source: assumed by caller: m" in _text(upstream_record)
+    assert "length_unit_source: file" in _text(record)
+
+
+def test_registration_mismatch_is_refused(record):
+    check_image_registration(record, kernel_meta(record))
+    with pytest.raises(PartitionValidationError, match="detector_distance_m"):
+        check_image_registration(record, kernel_meta(record) | {"det_dist": 4000.0})
+
+
+def test_image_beam_center_matches_the_kernel():
+    k = SimpleMaskKernel()
+    k.read_data(np.ones((100, 200)), SWUNG)
+    part = k.compute_partition()
+    assert image_beam_center(SWUNG) == pytest.approx(
+        (part["beam_center_x"], part["beam_center_y"]), abs=1e-9
+    )
+    # about 1263.7
+    assert image_beam_center(SWUNG)[0] == pytest.approx(
+        100 + 5000.0 / 0.075 * np.tan(np.deg2rad(1.0))
+    )
+
+
+def test_missing_geometry_in_image_metadata_is_not_defaulted():
+    with pytest.raises(KeyError, match="det_dist"):
+        image_beam_center({k: v for k, v in SWUNG.items() if k != "det_dist"})
+
+
+def test_swung_acquisition_registers_with_itself():
+    swung = swung_record(_wide())
+    on_image_x = swung.geometry["beam_center_x"]
+    check_image_registration(swung, SWUNG)  # no raise
+    with pytest.raises(
+        PartitionValidationError, match="beam_center_x"
+    ):  # offset acquisition
+        check_image_registration(swung, SWUNG | {"bcx": SWUNG["bcx"] + 3.0})
+    with pytest.raises(
+        PartitionValidationError, match="beam_center_x"
+    ):  # swing applied twice
+        check_image_registration(swung, SWUNG | {"bcx": on_image_x})
+    with pytest.raises(
+        PartitionValidationError, match="swing_angle_horizontal"
+    ):  # swing before centre
+        check_image_registration(swung, SWUNG | {"swing_angle_horizontal": 0.5})
+    with pytest.raises(PartitionValidationError, match="stype"):
+        check_image_registration(swung, SWUNG | {"stype": "Reflection"})
+
+
+def test_extra_geometry_key_must_match_image_metadata(record):
+    # stand-in for a project 06 field
+    extra = dataclasses.replace(
+        record, geometry=dict(record.geometry) | {"incident_angle": 0.2}
+    )
+    with pytest.raises(PartitionValidationError, match="incident_angle"):
+        check_image_registration(extra, kernel_meta(record))
+    check_image_registration(extra, kernel_meta(record) | {"incident_angle": 0.2})
+
+
+def test_unregistered_image_is_labelled(record):
+    image = np.ones(record.mask.shape)
+    note = "scan.h5, frames [0, 10) of 10"
+    label = "image not registered to partition geometry"
+    assert label in _text(
+        record,
+        scattering=image,
+        image_registration="accepted-unregistered",
+        image_note=note,
+    )
+    assert label not in _text(
+        record, scattering=image, image_registration="registered", image_note=note
+    )
+
+
+def test_scattering_shape_mismatch_is_refused(record, tmp_path):
+    wrong = np.ones((3, 3))
+    with pytest.raises(ValueError, match=r"scattering shape \(3, 3\).*\(8, 8\)"):
+        render_partition_report(
+            record,
+            tmp_path / "r.pdf",
+            scattering=wrong,
+            image_registration="registered",
+        )
+    assert list(tmp_path.iterdir()) == []  # refused before any file is created
+
+
+@pytest.mark.parametrize("suffix", [".pdf", ".png"])
+def test_failed_render_keeps_old_file_and_leaves_no_temp(
+    record, tmp_path, monkeypatch, suffix
+):
+    dest = tmp_path / f"r{suffix}"
+    dest.write_bytes(b"old")
+
+    def boom(self, *a, **k):
+        raise OSError("disk full")
+
+    # the one write path for both formats
+    monkeypatch.setattr(matplotlib.figure.Figure, "savefig", boom)
+    with pytest.raises(OSError, match="disk full"):
+        render_partition_report(record, dest, replace=True)
+    assert dest.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [dest]
+    with pytest.raises(OSError, match="disk full"):
+        render_partition_report(record, tmp_path / f"new{suffix}")
+    assert list(tmp_path.iterdir()) == [dest]
+
+
+def test_does_not_import_pyplot(record, tmp_path, save):
+    src = save(record, "r.h5")
+    code = (
+        "import sys\n"
+        "from xpcsviewer.simplemask.partition_file import read_partition_file\n"
+        "from xpcsviewer.simplemask.partition_report import render_partition_report\n"
+        "rec = read_partition_file(sys.argv[1])\n"
+        "for out in sys.argv[2:]: render_partition_report(rec, out)\n"
+        "assert 'matplotlib.pyplot' not in sys.modules, 'pyplot imported'\n"
+    )
+    subprocess.run(  # fresh process
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            code,
+            str(src),
+            str(tmp_path / "r.png"),
+            str(tmp_path / "r.pdf"),
+        ],
+        check=True,
+    )
+
+
+# ---------------------------------------------------------------- Step 3b: crop clipping
+
+
+def test_swung_centre_off_the_detector_leaves_the_crop_unavailable():
+    swung = swung_record(_wide())  # centre about (1264, -532) on a 200 x 100 detector
+    fig = build_report_figure(
+        swung,
+        **(
+            FIG
+            | dict(
+                scattering=np.ones((100, 200)),
+                image_registration="registered",
+                image_note="n",
+            )
+        ),
+    )
+    crop = _panel(fig, CROP_TITLE)
+    assert "not available: beam centre outside the detector" in [
+        t.get_text() for t in crop.texts
+    ]
+    assert not crop.images  # no pixels from a negative slice
+    assert _panel(fig, LOG_TITLE).images
+
+
+def test_crop_near_a_corner_is_the_intersection_with_the_detector():
+    rec = _wide(beam_center_x=5.0, beam_center_y=3.0)
+    img = np.arange(1.0, 20001.0).reshape(100, 200)
+    fig = build_report_figure(
+        rec,
+        **(
+            FIG
+            | dict(
+                scattering=img,
+                image_registration="registered",
+                image_note="n",
+                crop_half_size=10,
+            )
+        ),
+    )
+    shown = _panel(fig, CROP_TITLE).images[0].get_array()
+    # rows [0, 3 + 10), columns [0, 5 + 10): smaller than 2 * crop_half_size
+    assert shown.shape == (13, 15)
+    np.testing.assert_allclose(shown.filled(np.nan), np.log10(img[:13, :15]))
+    assert tuple(_panel(fig, CROP_TITLE).images[0].get_extent()) == (
+        -0.5,
+        14.5,
+        12.5,
+        -0.5,
+    )
+
+
+def test_crop_near_the_far_corner_is_clipped_to_the_detector():
+    rec = _wide(beam_center_x=196.0, beam_center_y=97.0)
+    img = np.arange(1.0, 20001.0).reshape(100, 200)
+    fig = build_report_figure(
+        rec,
+        **(
+            FIG
+            | dict(
+                scattering=img,
+                image_registration="registered",
+                image_note="n",
+                crop_half_size=10,
+            )
+        ),
+    )
+    crop = _panel(fig, CROP_TITLE).images[0]
+    # columns [186, 200), rows [87, 100)
+    assert crop.get_array().shape == (13, 14)
+    assert tuple(crop.get_extent()) == (185.5, 199.5, 99.5, 86.5)
+    np.testing.assert_allclose(
+        crop.get_array().filled(np.nan), np.log10(img[87:, 186:])
+    )
+
+
+@pytest.mark.parametrize(
+    "centre,cols",
+    [(4.49, (3, 5)), (4.5, (4, 6)), (4.75, (4, 6)), (-0.4, (0, 1))],
+)
+def test_crop_is_centred_on_the_pixel_containing_the_beam(centre, cols):
+    # ci = floor(centre + 0.5); crop_half_size 1 takes pixels ci - 1 and ci
+    rec = make_record(cols=slice(0, 8), n0=2, beam_center_x=centre, beam_center_y=3.5)
+    img = np.arange(1.0, 65.0).reshape(8, 8)
+    fig = build_report_figure(
+        rec,
+        **(
+            FIG
+            | dict(
+                scattering=img,
+                image_registration="registered",
+                image_note="n",
+                crop_half_size=1,
+            )
+        ),
+    )
+    shown = _panel(fig, CROP_TITLE).images[0].get_array()
+    np.testing.assert_allclose(
+        shown.filled(np.nan), np.log10(img[3:5, cols[0] : cols[1]])
+    )
+
+
+def test_crop_with_the_pixel_just_off_the_detector_is_unavailable():
+    rec = make_record(cols=slice(0, 8), n0=2, beam_center_x=-0.6, beam_center_y=3.5)
+    fig = build_report_figure(
+        rec,
+        **(
+            FIG
+            | dict(
+                scattering=np.ones((8, 8)),
+                image_registration="registered",
+                image_note="n",
+                crop_half_size=1,
+            )
+        ),
+    )
+    crop = _panel(fig, CROP_TITLE)
+    assert not crop.images
+    assert "not available: beam centre outside the detector" in [
+        t.get_text() for t in crop.texts
+    ]
+
+
+# ------------------------------------------------ Step 3c: registration, overflow, provenance
+
+
+def test_invalid_record_is_refused_before_any_file(record, tmp_path):
+    mask = record.mask.copy()
+    mask[0, 0] = 0  # a labelled pixel outside the mask
+    with pytest.raises(PartitionValidationError):
+        render_partition_report(
+            dataclasses.replace(record, mask=mask), tmp_path / "r.pdf"
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_combined_footer_keeps_the_range_through_reopen(tmp_path, save):
+    frames = '{"begin": 0, "end": 10, "total": 10}'
+
+    def with_image(cols, n0):
+        r = make_record(cols=cols, n0=n0)
+        return dataclasses.replace(
+            r,
+            scattering=np.ones(r.mask.shape, np.float32),
+            attrs=dict(r.attrs, source_frames=frames),
+        )
+
+    a = save(with_image(slice(0, 4), 2), "a.h5")
+    b = save(with_image(slice(4, 8), 3), "b.h5")
+    combine_partition_files([a, b], tmp_path / "c.h5")
+    assert "frames [0, 10) of 10" in _text(read_partition_file(tmp_path / "c.h5"))
+
+
+def test_beam_centre_tolerance_is_absolute_001_px(record):
+    meta = kernel_meta(record)
+    check_image_registration(record, meta | {"bcx": meta["bcx"] + 0.005})
+    check_image_registration(record, meta | {"bcy": meta["bcy"] - 0.005})
+    with pytest.raises(PartitionValidationError, match="beam_center_x"):
+        check_image_registration(record, meta | {"bcx": meta["bcx"] + 0.02})
+    with pytest.raises(PartitionValidationError, match="beam_center_y"):
+        check_image_registration(record, meta | {"bcy": meta["bcy"] + 0.02})
+
+
+def test_beam_centre_error_is_refused_at_an_89_degree_swing():
+    meta = SWUNG | {"swing_angle_horizontal": 89.0}
+    cx, cy = image_beam_center(meta)
+    assert cx > 3e6  # millions of pixels off the detector
+    rec = dataclasses.replace(
+        _wide(),
+        geometry=dict(_wide().geometry)
+        | {
+            "beam_center_x": cx,
+            "beam_center_y": cy,
+            "swing_angle_horizontal": 89.0,
+            "swing_angle_vertical": -0.5,
+        },
+    )
+    check_image_registration(rec, meta)
+    with pytest.raises(PartitionValidationError, match="beam_center_x"):
+        check_image_registration(rec, meta | {"bcx": meta["bcx"] + 3})  # a 3 px error
+
+
+@pytest.mark.parametrize(
+    "field,key",
+    [
+        ("pixel_size_m", "pix_dim"),
+        ("detector_distance_m", "det_dist"),
+        ("energy_kev", "energy"),
+    ],
+)
+def test_relative_tolerance_is_1e6_per_field(record, field, key):
+    meta = kernel_meta(record)
+    check_image_registration(record, meta | {key: meta[key] * (1 + 0.5e-6)})
+    with pytest.raises(PartitionValidationError, match=field):
+        check_image_registration(record, meta | {key: meta[key] * (1 + 2e-6)})
+
+
+@pytest.mark.parametrize("key", ["swing_angle_horizontal", "swing_angle_vertical"])
+def test_swing_tolerance_is_1e9_degrees(record, key):
+    meta = kernel_meta(record)
+    check_image_registration(record, meta | {key: 0.5e-9})
+    with pytest.raises(PartitionValidationError, match=key):
+        check_image_registration(record, meta | {key: 2e-9})
+
+
+def test_stype_is_compared_exactly(record):
+    with pytest.raises(PartitionValidationError, match="stype"):
+        check_image_registration(
+            record, kernel_meta(record) | {"stype": "transmission"}
+        )
+
+
+def test_legacy_qmap_without_geometry_attrs_is_refused_by_field(record):
+    legacy = dataclasses.replace(
+        record,
+        geometry={
+            k: v
+            for k, v in record.geometry.items()
+            if k not in ("stype", "swing_angle_horizontal", "swing_angle_vertical")
+        },
+    )
+    with pytest.raises(PartitionValidationError, match="stype missing in the Q-map"):
+        check_image_registration(legacy, kernel_meta(record))
+
+
+@pytest.mark.parametrize(
+    "key", ["bcx", "bcy", "det_dist", "pix_dim", "energy", "stype"]
+)
+def test_missing_image_metadata_is_a_refusal_not_a_default(record, key):
+    meta = {k: v for k, v in kernel_meta(record).items() if k != key}
+    with pytest.raises(PartitionValidationError, match=f"{key} missing in the image"):
+        check_image_registration(record, meta)
+
+
+@pytest.mark.parametrize("orientation", ["landscape", "portrait"])
+def test_line_breaks_in_the_title_stay_on_one_line(record, orientation):
+    fig = build_report_figure(
+        record, **(FIG | dict(orientation=orientation, title="a\nb\tc\x07" * 12))
+    )
+    assert all("\n" not in t for t in _texts(fig))
+    assert "a\\nb\\tc\\x07" in "\n".join(_texts(fig))
+    _inside(fig)
+
+
+def test_scattering_without_a_positive_finite_pixel_is_stated(record, tmp_path):
+    img = np.array([0.0, -1.0, np.nan, np.inf, -np.inf, 0.0, -2.0, np.nan])
+    img = np.tile(img, (8, 1))
+    fig = build_report_figure(
+        record, **(FIG | dict(scattering=img, image_registration="registered"))
+    )
+    message = "not available: no positive finite scattering inside the mask"
+    assert message in [t.get_text() for t in _panel(fig, LOG_TITLE).texts]
+    assert not _panel(fig, LOG_TITLE).images
+    render_partition_report(
+        record, tmp_path / "r.pdf", scattering=img, image_registration="registered"
+    )
+
+
+def test_log_panel_draws_exactly_the_finite_positive_pixels_inside_the_mask():
+    rec = make_record(cols=slice(0, 6), n0=2)  # columns 6, 7 are outside the mask
+    img = np.arange(1.0, 65.0).reshape(8, 8)
+    img[0, 0], img[1, 1], img[2, 2], img[3, 3] = 0.0, -5.0, np.nan, np.inf
+    img[4, 7] = 100.0  # positive but outside the mask
+    chosen = rec.mask.astype(bool) & np.isfinite(img) & (img > 0)
+    fig = build_report_figure(
+        rec, **(FIG | dict(scattering=img, image_registration="registered"))
+    )
+    shown = _panel(fig, LOG_TITLE).images[0].get_array()
+    assert (~np.ma.getmaskarray(shown) == chosen).all()
+    np.testing.assert_allclose(shown.compressed(), np.log10(img[chosen]))
+
+
+@pytest.mark.parametrize("name", ["combined_from", "partition_options"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        7,
+        np.array([1, 2]),
+        "{",
+        "null",
+        "7",
+        "[1, 2]",
+        '{"a": 1, "a": 2}',
+        "[" * 2000 + "]" * 2000,
+        "{" * 2000 + "}" * 2000,
+    ],
+    ids=[
+        "int",
+        "array",
+        "bad-json",
+        "null",
+        "number",
+        "array-json",
+        "duplicate",
+        "deep-list",
+        "deep-dict",
+    ],
+)
+def test_unreadable_optional_provenance_is_marked_through_a_saved_file(
+    record, save, tmp_path, name, value
+):
+    path = save(record, "p.h5")
+    with h5py.File(path, "r+") as f:
+        f["/qmap"].attrs[name] = value
+    loaded = read_partition_file(path)
+    assert f"provenance unreadable: {name}" in _text(loaded)
+    out = render_partition_report(loaded, tmp_path / "r.pdf")
+    assert out.read_bytes()[:4] == b"%PDF"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[{}]",
+        "null",
+        '[{"path": 7, "content_sha256": null}]',
+        "[]",
+        '[{"path": "a"}]',
+        '["a"]',
+    ],
+)
+def test_combined_from_that_is_not_a_list_of_entries_is_marked(record, text):
+    rec = dataclasses.replace(record, attrs=dict(record.attrs, combined_from=text))
+    assert "provenance unreadable: combined_from" in _text(rec)
+
+
+@pytest.mark.parametrize("name", ["combined_from", "partition_options"])
+@pytest.mark.parametrize("shape", ["list", "dict"])
+def test_nesting_deeper_than_the_parser_allows_is_marked(record, name, shape):
+    # the parser's own recursion limit is hit (RecursionError, not ValueError)
+    depth = 200_000
+    text = (
+        "[" * depth + "]" * depth
+        if shape == "list"
+        else '{"a":' * depth + "1" + "}" * depth
+    )
+    rec = dataclasses.replace(record, attrs=dict(record.attrs, **{name: text}))
+    assert f"provenance unreadable: {name}" in _text(rec)
+
+
+def test_malformed_combined_from_in_a_record_still_renders(record, tmp_path):
+    rec = dataclasses.replace(record, attrs=dict(record.attrs, combined_from="{"))
+    assert render_partition_report(rec, tmp_path / "r.pdf").exists()
+    assert "provenance unreadable: combined_from" in _text(rec)
+
+
+def test_valid_partition_options_are_displayed_and_readable_ones_not_marked(record):
+    text = _text(record)
+    assert "q-phi" in text
+    assert "provenance unreadable" not in text
+
+
+def test_a_combined_file_with_30_long_inputs_lists_six(record):
+    def path(i):
+        base = f"f{i:02d}_" + "n" * 47 + ".h5"  # 54 characters, longer than 40
+        return "/data/" + "d" * (120 - len("/data/") - 1 - len(base)) + "/" + base
+
+    entries = [{"path": path(i), "content_sha256": f"{i:02x}" * 32} for i in range(30)]
+    assert all(len(e["path"]) == 120 for e in entries)
+    rec = dataclasses.replace(
+        record, attrs=dict(record.attrs, combined_from=json.dumps(entries))
+    )
+    fig = build_report_figure(rec, **FIG)
+    texts = _texts(fig)
+    lines = [t for t in texts if t.startswith("combined from:")]
+    assert len(lines) == 6
+    for line in lines:
+        name = re.fullmatch(r"combined from: (.*) \([0-9a-f]{16}\)", line).group(1)
+        assert len(name) <= 40
+    assert "and 24 more (see combined_from)" in texts
+    _inside(fig)
+
+
+@pytest.mark.parametrize("orientation", ["landscape", "portrait"])
+def test_long_footer_strings_fit_the_page(record, orientation):
+    options = json.dumps({"mode": "q-phi", "extra": "x" * 600})
+    rec = dataclasses.replace(
+        record,
+        source_file="/data/" + "s" * 500 + ".h5",
+        attrs=dict(record.attrs, partition_options=options),
+    )
+    fig = build_report_figure(
+        rec,
+        **(FIG | dict(orientation=orientation, image_note="n" * 500, title="t" * 500)),
+    )
+    _inside(fig)
+    assert any("…" in t for t in _texts(fig))  # truncated, not wrapped
+    assert "n" * 500 not in "\n".join(_texts(fig))
+
+
+def test_wide_glyphs_fit_a_portrait_page(record):
+    rec = dataclasses.replace(record, source_file="/data/" + "W" * 200 + ".h5")
+    _inside(
+        build_report_figure(
+            rec, **(FIG | dict(orientation="portrait", title="W" * 200))
+        )
+    )
+
+
+@pytest.mark.parametrize("orientation", ["landscape", "portrait"])
+def test_thirty_newlines_in_a_basename_stay_on_one_footer_line(record, orientation):
+    rec = dataclasses.replace(record, source_file="/data/" + "\n" * 30 + "scan.h5")
+    fig = build_report_figure(rec, **(FIG | dict(orientation=orientation)))
+    footer = [t for t in _texts(fig) if t.startswith("source_file:")]
+    assert len(footer) == 1
+    assert all("\n" not in t for t in _texts(fig))
+    _inside(fig)
+
+
+@pytest.mark.parametrize("suffix", [".pdf", ".png"])
+def test_mathtext_in_names_and_provenance_is_literal(record, tmp_path, suffix):
+    name = r"$\unknowncommand$.h5"
+    entries = [{"path": "/d/" + name, "content_sha256": "a" * 64}]
+    rec = dataclasses.replace(
+        record,
+        map_names=(name, "phi"),
+        source_file="/data/" + name,
+        attrs=dict(
+            record.attrs,
+            combined_from=json.dumps(entries),
+            partition_options=json.dumps({"mode": name}),
+        ),
+    )
+    out = render_partition_report(
+        rec, tmp_path / f"r{suffix}", title=name, image_note=name
+    )
+    assert out.stat().st_size > 0
+    assert name in _text(rec, title=name)
+
+
+def test_2048_square_record_without_scattering_exports_to_png(tmp_path):
+    rec = make_record(cols=slice(0, 2048), n0=2, shape=(2048, 2048))
+    fig = build_report_figure(rec, **FIG)
+    assert "\n".join(_texts(fig)).count(NO_IMAGE) == 2
+    out = render_partition_report(rec, tmp_path / "r.png")
+    assert out.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_report_format_is_one_function_for_the_suffix(tmp_path):
+    for bad in (".pdf", ".png", "r", "r.svg", "r.pdf.bak", tmp_path / "x"):
+        with pytest.raises(ValueError, match=r"\.pdf or \.png"):
+            report_format(bad)
+    assert report_format("R.PDF") == "pdf"
+    assert report_format("r.png") == "png"
+    assert report_format(tmp_path / "Dir.pdf" / "r.PNG") == "png"
+
+
+def test_dangling_symlink_output_is_refused_before_staging(record, tmp_path):
+    target = tmp_path / "t.pdf"
+    link = tmp_path / "r.pdf"
+    os.symlink(target, link)
+    with pytest.raises(FileExistsError):
+        render_partition_report(record, link)
+    assert not target.exists()
+    assert list(tmp_path.iterdir()) == [link]
+
+
+def test_generator_input_paths_protect_the_inputs_through_the_renderer(
+    record, tmp_path, monkeypatch
+):
+    src = tmp_path / "in.bin"
+    src.write_bytes(b"input")
+    dest = tmp_path / "r.pdf"
+    real = matplotlib.figure.Figure.savefig
+
+    def savefig_then_alias(self, fname, *a, **k):
+        real(self, fname, *a, **k)
+        os.link(src, dest)  # an alias of the input appears at the destination
+
+    monkeypatch.setattr(matplotlib.figure.Figure, "savefig", savefig_then_alias)
+    with pytest.raises(ExportCollisionError):
+        render_partition_report(record, dest, input_paths=(p for p in [str(src)]))
+    assert src.read_bytes() == b"input"
+    assert dest.read_bytes() == b"input"  # not replaced
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["in.bin", "r.pdf"]
+
+
+def test_swung_report_with_a_registered_image_of_the_same_shape(tmp_path):
+    swung = swung_record(_wide())
+    check_image_registration(swung, SWUNG)
+    out = render_partition_report(
+        swung,
+        tmp_path / "r.png",
+        scattering=np.ones((100, 200)),
+        image_registration="registered",
+        image_note="scan.h5, frames [0, 10) of 10",
+    )
+    assert out.exists()
+    # matching metadata does not excuse another detector shape
+    with pytest.raises(
+        ValueError, match=r"scattering shape \(100, 100\).*\(100, 200\)"
+    ):
+        render_partition_report(
+            swung,
+            tmp_path / "w.png",
+            scattering=np.ones((100, 100)),
+            image_registration="registered",
+        )
+    assert [p.name for p in tmp_path.iterdir()] == ["r.png"]
+
+
+@pytest.mark.parametrize(
+    "registration,note,expected",
+    [
+        (
+            "accepted-unregistered",
+            "placeholder metadata",
+            "image not registered to partition geometry (placeholder metadata)",
+        ),
+        (
+            "accepted-unregistered",
+            "swing_angle_horizontal differs",
+            "image not registered to partition geometry (swing_angle_horizontal differs)",
+        ),
+    ],
+)
+def test_registration_note_is_shown_on_the_registration_line(
+    record, registration, note, expected
+):
+    text = _text(
+        record,
+        scattering=np.ones(record.mask.shape),
+        image_registration=registration,
+        registration_note=note,
+        image_note="n",
+    )
+    assert expected in text
+    assert "accepted-unregistered" not in text
+
+
+@pytest.mark.parametrize("registration", [None, "file"])
+def test_external_image_needs_a_registration_state(record, tmp_path, registration):
+    with pytest.raises(ValueError, match="image_registration"):
+        render_partition_report(
+            record,
+            tmp_path / "r.pdf",
+            scattering=np.ones(record.mask.shape),
+            image_registration=registration,
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "registration", ["registered", "accepted-unregistered", "other"]
+)
+def test_registration_state_without_an_image_is_refused(record, tmp_path, registration):
+    with pytest.raises(ValueError, match="image_registration"):
+        render_partition_report(
+            record, tmp_path / "r.pdf", image_registration=registration
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("registration", [None, "file"])
+def test_the_records_own_image_renders_with_none_or_file(
+    record, tmp_path, registration
+):
+    rec = dataclasses.replace(record, scattering=np.ones((8, 8), np.float32))
+    out = render_partition_report(
+        rec, tmp_path / "r.pdf", image_registration=registration
+    )
+    assert out.exists()
+
+
+@pytest.mark.parametrize("registration", ["registered", "accepted-unregistered"])
+def test_registered_states_render_with_an_external_image(
+    record, tmp_path, registration
+):
+    out = render_partition_report(
+        record,
+        tmp_path / "r.pdf",
+        scattering=np.ones((8, 8)),
+        image_registration=registration,
+    )
+    assert out.exists()
+
+
+def test_external_image_never_shows_the_records_own_frame_range(record):
+    frames = '{"begin": 100, "end": 150, "total": 1200}'
+    own = dataclasses.replace(record, attrs=dict(record.attrs, source_frames=frames))
+    text = _text(own, scattering=np.ones((8, 8)), image_registration="registered")
+    assert "image: frame provenance unavailable (external image)" in text
+    assert "frames [100, 150)" not in text
+
+
+@pytest.mark.parametrize("bad", [0, -1, 1.5, 100.0, True, "5"])
+def test_bad_crop_half_size_is_refused_before_any_write(record, tmp_path, bad):
+    with pytest.raises(ValueError, match="crop_half_size"):
+        render_partition_report(record, tmp_path / "r.pdf", crop_half_size=bad)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_crop_half_size_one_renders(record, tmp_path):
+    assert render_partition_report(
+        record, tmp_path / "r.pdf", crop_half_size=1
+    ).exists()
+
+
+def test_unknown_orientation_is_refused(record, tmp_path):
+    with pytest.raises(ValueError, match="orientation"):
+        render_partition_report(record, tmp_path / "r.pdf", orientation="square")
+
+
+def test_for_report_adds_the_writers_layout_version(partitioned, tmp_path):
+    rec = partitioned.build_partition_record()
+    assert "layout_version" not in rec.attrs
+    out = tmp_path / "q.h5"
+    write_partition_file(rec, out)
+    stored = read_partition_file(out).attrs["layout_version"]
+    shown = for_report(rec)
+    assert shown.attrs["layout_version"] == stored
+    assert "layout_version" not in rec.attrs  # a copy
+    assert f"layout_version: {int(stored)}" in _text(shown)
+
+
+# ------------------------------------------------------------- Step 4b: identities
+
+
+def test_confirmed_identity_replaces_the_confirmed_file(record, tmp_path):
+    dest = tmp_path / "r.pdf"
+    dest.write_bytes(b"old")
+    out = render_partition_report(
+        record, dest, replace=True, confirmed_identity=file_identity(dest)
+    )
+    assert out.read_bytes()[:4] == b"%PDF"
+
+
+def test_a_file_replaced_after_confirmation_is_not_overwritten(record, tmp_path):
+    dest = tmp_path / "r.pdf"
+    dest.write_bytes(b"old")
+    identity = file_identity(dest)
+    other = tmp_path / "other"
+    other.write_bytes(b"theirs")
+    os.replace(other, dest)
+    with pytest.raises(FileExistsError):
+        render_partition_report(record, dest, replace=True, confirmed_identity=identity)
+    assert dest.read_bytes() == b"theirs"
+    assert list(tmp_path.iterdir()) == [dest]
+
+
+def test_confirmed_identity_needs_replace(record, tmp_path):
+    dest = tmp_path / "r.pdf"
+    dest.write_bytes(b"old")
+    with pytest.raises(ValueError, match="confirmed_identity"):
+        render_partition_report(record, dest, confirmed_identity=file_identity(dest))
+    assert dest.read_bytes() == b"old"
+
+
+def test_a_destination_renamed_from_an_input_is_refused(record, tmp_path):
+    src = tmp_path / "in.bin"
+    src.write_bytes(b"input")
+    ids = file_ids([str(src)])
+    dest = tmp_path / "r.pdf"
+    os.rename(src, dest)
+    with pytest.raises(ExportCollisionError):
+        render_partition_report(record, dest, replace=True, input_identities=ids)
+    assert dest.read_bytes() == b"input"
+
+
+def test_a_malformed_combined_from_on_an_input_does_not_stop_a_combine(tmp_path, save):
+    # combine never consumes an input's own combined_from
+    first = make_record(cols=slice(0, 4), n0=2)
+    first = dataclasses.replace(first, attrs=dict(first.attrs, combined_from="{"))
+    a = save(first, "a.h5")
+    b = save(make_record(cols=slice(4, 8), n0=3), "b.h5")
+    combine_partition_files([a, b], tmp_path / "c.h5")
+    entries = json.loads(read_partition_file(tmp_path / "c.h5").attrs["combined_from"])
+    assert len(entries) == 2
+
+
+def test_a_legacy_qmap_renders_with_an_accepted_unregistered_image(record, tmp_path):
+    legacy = dataclasses.replace(
+        record,
+        geometry={
+            k: v
+            for k, v in record.geometry.items()
+            if k not in ("stype", "swing_angle_horizontal", "swing_angle_vertical")
+        },
+    )
+    with pytest.raises(PartitionValidationError, match="stype missing in the Q-map"):
+        check_image_registration(legacy, kernel_meta(record))
+    out = render_partition_report(
+        legacy,
+        tmp_path / "r.pdf",
+        scattering=np.ones(record.mask.shape),
+        image_registration="accepted-unregistered",
+        registration_note="stype missing in the Q-map",
+    )
+    assert out.read_bytes()[:4] == b"%PDF"
+
+
+@pytest.mark.parametrize("bad", [np.ones((8, 8), complex), np.full((8, 8), "x")])
+def test_a_non_real_scattering_image_is_refused(record, tmp_path, bad):
+    with pytest.raises(ValueError, match="scattering must be real"):
+        render_partition_report(
+            record, tmp_path / "r.pdf", scattering=bad, image_registration="registered"
+        )
+    assert list(tmp_path.iterdir()) == []
