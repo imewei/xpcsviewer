@@ -1302,3 +1302,36 @@ def test_check_destination_requires_the_parent_to_resolve_as_spelled(
     for bad in ("missing/r.pdf", "missing/../r.pdf", f"{tmp_path}/missing/../r.pdf"):
         with pytest.raises(ValueError, match="missing"):
             check_file_name(bad)
+
+
+def test_check_destination_refuses_an_existing_directory(tmp_path):
+    from xpcsviewer.utils.atomic_publish import check_destination
+
+    (tmp_path / "d.pdf").mkdir()
+    with pytest.raises(ValueError, match="is a directory"):
+        check_destination(tmp_path / "d.pdf")
+    check_destination(tmp_path / "f.pdf")
+
+
+def test_renderer_refuses_a_directory_destination(record, tmp_path):
+    (tmp_path / "d.pdf").mkdir()
+    with pytest.raises(ValueError, match="is a directory"):
+        render_partition_report(record, tmp_path / "d.pdf", replace=True)
+    assert list(tmp_path.iterdir()) == [tmp_path / "d.pdf"]
+
+
+@pytest.mark.parametrize("key", ["swing_angle_horizontal", "swing_angle_vertical"])
+@pytest.mark.parametrize("bad", ["", "0", None, [], False, {}, b""])
+def test_a_supplied_non_numeric_swing_is_refused_not_read_as_zero(record, key, bad):
+    meta = kernel_meta(record)
+    check_image_registration(record, meta)  # zero swing, key absent: registers
+    with pytest.raises(PartitionValidationError, match=key):
+        check_image_registration(record, meta | {key: bad})
+    with pytest.raises(PartitionValidationError, match=key):
+        image_beam_center(meta | {key: bad})
+
+
+def test_numeric_and_absent_swings_still_register(record):
+    meta = kernel_meta(record)
+    check_image_registration(record, meta | {"swing_angle_horizontal": 0})
+    check_image_registration(record, meta | {"swing_angle_vertical": np.float32(0.0)})

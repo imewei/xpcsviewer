@@ -1546,3 +1546,34 @@ def test_other_exact_fields_are_unchanged_by_the_scalar_conversion():
     assert _geometry_difference(same, base | {"stype": "Transmission"}) is None
     assert _geometry_difference(same, base | {"stype": "Reflection"}) == "stype"
     assert _geometry_difference(base | {"stype": True}, base | {"stype": 1}) is None
+
+
+# ------------------------------------------------- review round 7
+
+
+def test_phi_offsets_differing_beyond_float_precision_are_refused():
+    a, b = pair()
+    big = 2**53
+    msg = refused(
+        [with_options(a, phi_offset=big), with_options(b, phi_offset=big + 1)],
+        "phi_offset",
+    )
+    assert "a.h5" in msg and "b.h5" in msg
+    # an int and a float that differ by one unit of the integer
+    refused(
+        [with_options(a, phi_offset=big + 1), with_options(b, phi_offset=float(big))],
+        "phi_offset",
+    )
+
+
+def test_equal_huge_integer_phi_offsets_are_kept_exactly():
+    a, b = pair()
+    big = 2**53 + 1
+    out = combine_partition_records(
+        [with_options(a, phi_offset=big), with_options(b, phi_offset=big)], SRC
+    )
+    assert json.loads(out.attrs["partition_options"])["phi_offset"] == big
+    same = combine_partition_records(
+        [with_options(a, phi_offset=3), with_options(b, phi_offset=3.0)], SRC
+    )
+    assert json.loads(same.attrs["partition_options"])["phi_offset"] == 3

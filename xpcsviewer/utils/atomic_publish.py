@@ -66,13 +66,17 @@ def check_destination(path: str | os.PathLike[str]) -> None:
 
     ``missing/../link`` fails in the OS (so ``os.path.lexists`` says absent) but
     ``os.path.realpath`` collapses it lexically to ``link``, whose dangling target
-    would then be created. Symlinked parents and real ``..`` components pass.
+    would then be created. Symlinked parents and real ``..`` components pass. An
+    existing directory is refused too: no file can replace it.
 
     Raises:
-        ValueError: ``path`` is spelled as a directory, or its parent is not one.
+        ValueError: ``path`` is spelled as a directory or is one, or its parent is
+            not one.
     """
     check_file_name(path)
     text = os.fspath(path)
+    if os.path.isdir(text):  # os.replace cannot replace it, after the work is done
+        raise ValueError(f"{text!r} is a directory; name a file")
     parent = os.path.dirname(text)
     if not os.path.isdir(parent or "."):
         raise ValueError(

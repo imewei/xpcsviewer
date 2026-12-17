@@ -1723,3 +1723,18 @@ def test_build_qmap_destinations_with_a_real_parent_still_export(
     assert run(argv) == 0
     assert (tmp_path / "q.h5").stat().st_size > 0
     assert (tmp_path / "r.pdf").stat().st_size > 0
+
+
+@pytest.mark.parametrize("which", ["output", "report"])
+def test_build_qmap_destination_that_is_a_directory_is_refused_up_front(
+    tmp_path, raw, capsys, which
+):
+    directory = tmp_path / ("q.h5" if which == "output" else "r.pdf")
+    directory.mkdir()
+    names = {"output": str(tmp_path / "new.h5"), "report": str(tmp_path / "new.pdf")}
+    names[which] = str(directory)
+    argv = [str(raw), "-o", names["output"], "--report", names["report"], *BINS]
+    assert run([*argv, "--overwrite"]) == 1
+    assert "is a directory" in capsys.readouterr().err
+    assert not (tmp_path / "new.h5").exists() and not (tmp_path / "new.pdf").exists()
+    assert list(directory.iterdir()) == []

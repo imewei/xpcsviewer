@@ -915,3 +915,25 @@ def test_a_soft_link_to_a_group_qmap_still_reads(tmp_path, saved_file):
         f["qmap"] = h5py.SoftLink("/holder/qmap")
     record, paths, _, _ = read_partition_with_inputs(path)
     assert record.mask.shape == (8, 8) and str(saved_file) in paths
+
+
+def test_report_destination_that_is_a_directory_is_refused(
+    tmp_path, saved_file, capsys
+):
+    dest = tmp_path / "r.pdf"
+    dest.mkdir()
+    argv = ["qmap-report", str(saved_file), "-o", str(dest), "--overwrite"]
+    assert run_report(argv) == 1
+    assert "is a directory" in capsys.readouterr().err
+    assert list(dest.iterdir()) == []
+
+
+def test_combine_destination_that_is_a_directory_is_refused(
+    tmp_path, two_files, capsys
+):
+    dest = tmp_path / "c.h5"
+    dest.mkdir()
+    argv = ["combine-qmap", *two_files, "-o", str(dest), "--overwrite"]
+    assert run_combine(argv) == 1
+    assert "is a directory" in capsys.readouterr().err
+    assert list(dest.iterdir()) == []

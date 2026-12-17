@@ -125,16 +125,17 @@ def _read_options(record: PartitionFile, name: str) -> tuple[float, int, bool]:
         raise bad("must be a JSON object")
 
     phi = options.get("phi_offset")
-    phi_value = 0.0
+    phi_value: int | float = 0.0
     if phi is not None:
         try:
             if isinstance(phi, bool) or not isinstance(phi, (int, float)):
                 raise TypeError
-            phi_value = float(phi)
+            finite = math.isfinite(float(phi))  # OverflowError for a huge int
         except (TypeError, OverflowError):
             raise bad("phi_offset must be a finite number or null") from None
-        if not math.isfinite(phi_value):
+        if not finite:
             raise bad("phi_offset must be a finite number or null")
+        phi_value = phi  # as read: no float() copy, so 2**53 + 1 stays itself
     fold = options.get("symmetry_fold")
     if fold is None:
         fold = 1

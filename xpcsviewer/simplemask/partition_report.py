@@ -287,7 +287,7 @@ def image_beam_center(image_metadata: Mapping[str, Any]) -> tuple[float, float]:
     scale = float(image_metadata["det_dist"]) / pix_dim
     centre = []
     for axis, swing_key in (("bcx", _SWING_KEYS[0]), ("bcy", _SWING_KEYS[1])):
-        swing = float(image_metadata.get(swing_key) or 0.0)
+        swing = _swing_number(image_metadata, swing_key)
         centre.append(
             float(image_metadata[axis]) + scale * float(np.tan(np.deg2rad(swing)))
         )
@@ -311,6 +311,18 @@ def _meta_number(meta: Mapping[str, Any], key: str) -> float:
             f"{key}: image metadata value is not a number, got {value!r}"
         )
     return float(value)
+
+
+def _swing_number(meta: Mapping[str, Any], key: str) -> float:
+    """The swing angle in degrees: 0 only when the key is absent. A supplied value
+    that is not a number (``""``, ``None``, ``[]``, a bool) is refused, not read as 0."""
+    if key not in meta:
+        return 0.0
+    if meta[key] is None:  # supplied, so not "absent"
+        raise PartitionValidationError(
+            f"{key}: image metadata value is not a number, got None"
+        )
+    return _meta_number(meta, key)
 
 
 def _relatively_close(a: float, b: float, rtol: float) -> bool:
@@ -350,7 +362,7 @@ def check_image_registration(
         )
     for key in _SWING_KEYS:
         mine = _record_number(geometry, key)
-        theirs = float(image_metadata.get(key) or 0.0)
+        theirs = _swing_number(image_metadata, key)
         if not abs(mine - theirs) <= _SWING_ATOL_DEG:
             raise PartitionValidationError(
                 f"{key} differs: Q-map {mine:.9g} deg, image {theirs:.9g} deg"
