@@ -56,6 +56,13 @@ _PAPER = "white"
 # caller style (dark backgrounds, usetex) reaches the text, ticks, axes or page.
 _REPORT_RC: Any = {  # rc_context wants the stub's Literal keys
     "text.usetex": False,
+    # The fitter measures with these; the drawn text must not inherit a caller's.
+    "font.family": ["sans-serif"],
+    "font.style": "normal",
+    "font.variant": "normal",
+    "font.weight": "normal",
+    "font.stretch": "normal",
+    "font.size": 10.0,
     "text.color": _INK,
     "axes.labelcolor": _INK,
     "axes.titlecolor": _INK,
@@ -670,6 +677,7 @@ def _build_report_figure(
             (foot - i * line_inches(_FOOT_PT)) / page_h,
             fitter.fit(value, _FOOT_PT, room, prefix=prefix),
             fontsize=_FOOT_PT,
+            fontweight="normal",
             color=_INK,
             va="top",
             ha="left",

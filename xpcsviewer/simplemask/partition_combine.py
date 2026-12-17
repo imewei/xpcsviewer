@@ -349,7 +349,7 @@ def combine_partition_records(
     for record, source in zip(records, sources, strict=True):
         entry: dict[str, Any] = {
             "path": source,
-            "content_sha256": _digest(record),
+            "content_sha256": partition_digest(record),
             "partition_options": _decode(record.attrs.get("partition_options", "{}")),
             "length_unit_source": record.length_unit_source,
         }
@@ -416,12 +416,6 @@ def _frame_range(value: Any) -> tuple[int, int, int] | None:
         return (int(frames["begin"]), int(frames["end"]), int(frames["total"]))
     except (ValueError, TypeError, KeyError):
         return None
-
-
-def _digest(record: PartitionFile) -> str:
-    # An input's float64 image may not fit float32: the digest's cast is its own.
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        return partition_digest(record)
 
 
 def combine_partition_files(

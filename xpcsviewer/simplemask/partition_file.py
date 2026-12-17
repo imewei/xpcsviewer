@@ -392,9 +392,17 @@ def _array(a: Any, dtype: str) -> bytes:
 def partition_digest(record: PartitionFile) -> str:
     """SHA-256 of the canonical encoding of ``record`` (see the design spec).
 
+    The float32 cast of the image may overflow to inf; that is the digest's defined
+    value, whatever error state the caller set in NumPy.
+
     Integer widths and byte order on disk do not matter; any value does.
     ``source_file``, ``frame_note`` and ``attrs`` are provenance and excluded.
     """
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        return _digest(record)
+
+
+def _digest(record: PartitionFile) -> str:
     h = hashlib.sha256()
 
     def field(name: str, value: bytes) -> None:
@@ -501,7 +509,9 @@ def _write(record: PartitionFile, tmp: str) -> None:
             _put(q, name, float(record.geometry[key]), {"unit": _SCALAR_UNITS[name]})
         q.create_dataset("source_file", data=record.source_file, dtype=string)
         if record.scattering is not None:
-            _put(q, "scattering", np.asarray(record.scattering, dtype=np.float32))
+            with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+                narrow = np.asarray(record.scattering, dtype=np.float32)
+            _put(q, "scattering", narrow)
 
         # Writer-owned constants: whatever the record carried is replaced.
         from xpcsviewer import __version__ as package_version

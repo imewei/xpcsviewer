@@ -1335,3 +1335,75 @@ def test_numeric_and_absent_swings_still_register(record):
     meta = kernel_meta(record)
     check_image_registration(record, meta | {"swing_angle_horizontal": 0})
     check_image_registration(record, meta | {"swing_angle_vertical": np.float32(0.0)})
+
+
+# ------------------------------------------------- review round 8
+
+# Digest of make_record(cols=slice(0, 8), n0=2), taken before the errstate isolation.
+PINNED_DIGEST = "2769182f02b5508edb19626bff24bf2460ad2a423cf606a04f76f9b5560d4b5b"
+
+
+def _big_float64(record):
+    image = np.full(record.mask.shape, 5.0)
+    image[2, 3] = 1e40  # finite float64, inf as float32
+    return dataclasses.replace(record, scattering=image)
+
+
+def test_digest_of_a_fixed_record_is_pinned(record):
+    assert partition_digest(record) == PINNED_DIGEST
+
+
+def test_digest_ignores_the_callers_numpy_error_state(record):
+    big = _big_float64(record)
+    with np.errstate(all="ignore"):
+        expected = partition_digest(big)
+    with np.errstate(all="raise"):
+        assert partition_digest(big) == expected
+    with np.errstate(all="raise"):
+        assert partition_digest(record) == PINNED_DIGEST
+
+
+@pytest.mark.parametrize("suffix", [".pdf", ".png"])
+def test_report_renders_under_strict_numpy_errors(record, tmp_path, suffix):
+    big = _big_float64(record)
+    with np.errstate(all="raise"):
+        out = render_partition_report(big, tmp_path / f"r{suffix}")
+    assert out.stat().st_size > 0
+
+
+def test_writer_casts_the_image_whatever_the_callers_numpy_error_state(
+    record, tmp_path
+):
+    big = _big_float64(record)
+    with np.errstate(all="ignore"):
+        write_partition_file(big, tmp_path / "d.h5")
+    with np.errstate(all="raise"):
+        write_partition_file(big, tmp_path / "s.h5")
+    a = read_partition_file(tmp_path / "d.h5").scattering
+    b = read_partition_file(tmp_path / "s.h5").scattering
+    assert np.isinf(b[2, 3]) and np.array_equal(a, b)
+
+
+@pytest.mark.parametrize("orientation", ["portrait", "landscape"])
+@pytest.mark.parametrize(
+    "rc",
+    [{"font.weight": "bold"}, {"font.weight": "bold", "font.style": "italic"}],
+)
+def test_footer_is_measured_with_the_font_it_is_drawn_in(record, orientation, rc):
+    import matplotlib
+
+    long = dataclasses.replace(record, source_file="/data/" + "W" * 400 + ".h5")
+    with matplotlib.rc_context(rc):
+        fig = build_report_figure(long, **(FIG | dict(orientation=orientation)))
+    fig.canvas.draw()
+    _inside(fig)
+    from xpcsviewer.simplemask.partition_report import _MARGIN
+
+    renderer = fig.canvas.get_renderer()
+    edge = fig.bbox.width - _MARGIN * fig.dpi  # the fitter's budget is the margins
+    for t in fig.texts:
+        assert t.get_window_extent(renderer).x1 <= edge + 0.5, t.get_text()
+    with matplotlib.rc_context({}):
+        plain = build_report_figure(long, **(FIG | dict(orientation=orientation)))
+    # the caller's style does not change the footer
+    assert [t.get_text() for t in fig.texts] == [t.get_text() for t in plain.texts]

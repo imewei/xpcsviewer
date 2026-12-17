@@ -685,3 +685,28 @@ def test_suffixless_names_still_get_pdf_and_bare_suffixes_stay_refused(
     pick(monkeypatch, tmp_path / ".png")
     partition_window.btn_save_report.click()
     assert len(dialogs.warnings) == 1 and not (tmp_path / ".png.pdf").exists()
+
+
+# ------------------------------------------------------- review round 8
+
+
+def test_a_directory_named_like_the_stem_does_not_block_the_suffixed_name(
+    partition_window, tmp_path, monkeypatch, dialogs, renders
+):
+    (tmp_path / "scan").mkdir()
+    pick(monkeypatch, tmp_path / "scan")
+    partition_window.btn_save_report.click()
+    assert dialogs.warnings == []
+    assert (tmp_path / "scan.pdf").read_bytes().startswith(PDF_MAGIC)
+    assert list((tmp_path / "scan").iterdir()) == []
+
+
+def test_a_directory_named_like_the_final_name_is_refused(
+    partition_window, tmp_path, monkeypatch, dialogs, renders
+):
+    (tmp_path / "scan.pdf").mkdir()
+    pick(monkeypatch, tmp_path / "scan.pdf")
+    partition_window.btn_save_report.click()
+    assert len(dialogs.warnings) == 1 and renders == []
+    assert "is a directory" in dialogs.warnings[0][1]
+    assert list((tmp_path / "scan.pdf").iterdir()) == []

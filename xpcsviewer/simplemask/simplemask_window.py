@@ -91,6 +91,7 @@ from xpcsviewer.simplemask.utils import PartitionValidationError
 from xpcsviewer.utils.atomic_publish import (
     FileIdentity,
     check_destination,
+    check_file_name,
     file_identity,
 )
 from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
@@ -658,8 +659,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         extend. The shared ``report_format`` rule then validates the final name.
         """
         try:
-            # before the suffix: "dir/." has the name "dir" and would become "dir/..pdf"
-            check_destination(file_path)
+            # the spelling as chosen: "dir/." has the name "dir" and would become
+            # "dir/..pdf"
+            check_file_name(file_path)
         except ValueError as exc:
             QMessageBox.warning(self, "Report Not Saved", str(exc))
             return None
@@ -667,6 +669,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         if name.lower() not in (".pdf", ".png") and Path(name).suffix == "":
             file_path += default_suffix
         try:
+            # the destination as it will be written: "scan" may be a directory
+            # while "scan.pdf" is free
+            check_destination(file_path)
             report_format(file_path)
         except ValueError as exc:
             QMessageBox.warning(self, "Report Not Saved", str(exc))
