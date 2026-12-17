@@ -978,3 +978,40 @@ def test_combine_through_a_link_that_leads_into_a_file_is_refused(
     assert spare.read_bytes() == b"precious"
     assert sorted(p.name for p in tmp_path.iterdir()) == before
     assert "combine-qmap: " in capsys.readouterr().err
+
+
+# ------------------------------------------------- review round 11
+
+
+def _walks_through_a_file(tmp_path, name):
+    """``alias/../name`` where the OS walks ``alias -> other/sub``, ``..`` to
+    ``other`` and ``other/name -> ../name/.`` into a regular file: ENOTDIR, while
+    ``realpath`` and ``abspath`` both collapse to the file ``name``."""
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
+    (tmp_path / "other" / "sub").mkdir(parents=True)
+    symlink_or_skip(tmp_path / "alias", "other/sub")
+    symlink_or_skip(tmp_path / "other" / name, f"../{name}/.")
+    victim = tmp_path / name
+    victim.write_bytes(b"precious")
+    return f"{tmp_path}/alias/../{name}", victim
+
+
+def test_report_through_a_walk_into_a_file_is_refused(tmp_path, saved_file, capsys):
+    spelled, victim = _walks_through_a_file(tmp_path, "r.pdf")
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert (
+        run_report(["qmap-report", str(saved_file), "-o", spelled, "--overwrite"]) == 1
+    )
+    assert victim.read_bytes() == b"precious"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+    assert "qmap-report: " in capsys.readouterr().err
+
+
+def test_combine_through_a_walk_into_a_file_is_refused(tmp_path, two_files, capsys):
+    spelled, victim = _walks_through_a_file(tmp_path, "c.h5")
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert run_combine(["combine-qmap", *two_files, "-o", spelled, "--overwrite"]) == 1
+    assert victim.read_bytes() == b"precious"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+    assert "combine-qmap: " in capsys.readouterr().err

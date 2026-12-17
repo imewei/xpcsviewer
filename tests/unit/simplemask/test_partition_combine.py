@@ -1702,3 +1702,56 @@ def test_geometry_difference_uses_the_same_relative_rule_at_the_boundary():
             "det_dist"
         )
     assert _geometry_difference({"det_dist": 1.0}, {"det_dist": 1.0 + 0.9e-9}) is None
+
+
+# ------------------------------------------------- review round 11
+
+
+def _narrow_grid(half: int, dtype):
+    """A valid 16 x 16 grid whose last occupied bin is index 255: the count product
+    overflows every 8-bit dtype. ``half`` 0 or 1 picks the strip of a 5 x 102 mask."""
+    labels = np.zeros((5, 102), np.uint8)
+    block = np.arange(1, 256, dtype=np.uint8).reshape(5, 51)
+    labels[:, 51 * half : 51 * (half + 1)] = block
+    rec = make_labeled_record(labels, n0=256, index_mapping=np.arange(1, 256))
+    axes = (np.arange(16, dtype=np.float64) + 16 * half, dim1_centres(16))
+    grid = (dtype(16), dtype(16))
+    return dataclasses.replace(
+        rec,
+        dynamic_num_pts=grid,
+        static_num_pts=grid,
+        dynamic_v_list=axes,
+        static_v_list=axes,
+        dynamic_index_mapping=np.arange(1, 256, dtype=dtype),
+        static_index_mapping=np.arange(1, 256, dtype=dtype),
+    )
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.int16, np.uint16, np.int32, np.uint64])
+def test_narrow_integer_counts_and_indices_validate_without_wrapping(dtype):
+    validate_partition(_narrow_grid(0, dtype))
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.int32])
+def test_narrow_dtype_records_combine_end_to_end(tmp_path, dtype):
+    a, b = _narrow_grid(0, dtype), _narrow_grid(1, dtype)
+    out = combine_partition_records([a, b], SRC)
+    validate_partition(out)
+    assert out.dynamic_num_pts == (32, 16)
+    got = out.dynamic_index_mapping
+    assert got.dtype == np.int64
+    assert np.array_equal(
+        got, np.concatenate([np.arange(1, 256), np.arange(1, 256) + 256])
+    )
+    path = tmp_path / "c.h5"
+    partition_file.write_partition_file(out, path)
+    assert np.array_equal(read_partition_file(path).dynamic_index_mapping, got)
+
+
+def test_truly_out_of_range_narrow_indices_are_still_refused():
+    rec = _narrow_grid(0, np.uint8)
+    for bad in (256, 300):
+        mapping = np.arange(1, 256, dtype=np.uint16)
+        mapping[-1] = bad  # 16 x 16 = 256 bins: valid indices are 0..255
+        with pytest.raises(PartitionValidationError, match="values must lie"):
+            validate_partition(dataclasses.replace(rec, dynamic_index_mapping=mapping))

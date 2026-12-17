@@ -1758,3 +1758,22 @@ def test_build_qmap_through_a_link_that_leads_into_a_file_is_refused(
     assert run([*argv, "--overwrite"]) == 1
     assert spare.read_bytes() == b"precious"
     assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+# ------------------------------------------------- review round 11
+
+
+@pytest.mark.parametrize("which", ["output", "report"])
+def test_build_qmap_through_a_walk_into_a_file_is_refused(tmp_path, raw, which):
+    name = {"output": "q.h5", "report": "r.pdf"}[which]
+    (tmp_path / "other" / "sub").mkdir(parents=True)
+    symlink_or_skip(tmp_path / "alias", "other/sub")
+    symlink_or_skip(tmp_path / "other" / name, f"../{name}/.")
+    (tmp_path / name).write_bytes(b"precious")
+    names = {"output": str(tmp_path / "q2.h5"), "report": str(tmp_path / "r2.pdf")}
+    names[which] = f"{tmp_path}/alias/../{name}"
+    before = sorted(p.name for p in tmp_path.iterdir())
+    argv = [str(raw), "-o", names["output"], "--report", names["report"], *BINS]
+    assert run([*argv, "--overwrite"]) == 1
+    assert (tmp_path / name).read_bytes() == b"precious"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before

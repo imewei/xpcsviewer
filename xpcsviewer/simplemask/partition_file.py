@@ -315,10 +315,10 @@ def _validate(
         if mapping.size != labels:
             raise _fail(f"{name}: length {mapping.size} must equal {labels} labels")
         if labels:
-            if mapping.min() < 0 or mapping.max() >= num_pts[0] * num_pts[1]:
-                raise _fail(
-                    f"{name}: values must lie in [0, {num_pts[0] * num_pts[1]})"
-                )
+            # Python ints: two uint8 counts of 16 would multiply to 0
+            bins = int(num_pts[0]) * int(num_pts[1])
+            if mapping.min() < 0 or mapping.max() >= bins:
+                raise _fail(f"{name}: values must lie in [0, {bins})")
             if not (mapping[1:] > mapping[:-1]).all():
                 raise _fail(f"{name}: values must be strictly increasing")
 

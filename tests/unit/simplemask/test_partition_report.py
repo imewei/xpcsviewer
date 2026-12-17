@@ -1654,3 +1654,33 @@ def test_check_destination_keeps_the_valid_spellings(tmp_path):
         "linkdir/new.pdf",
     ):
         check_destination(tmp_path / ok)
+
+
+# ------------------------------------------------- review round 11
+
+
+def test_report_through_a_walk_into_a_file_is_refused(record, tmp_path):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
+    (tmp_path / "other" / "sub").mkdir(parents=True)
+    symlink_or_skip(tmp_path / "alias", "other/sub")
+    symlink_or_skip(tmp_path / "other" / "r.pdf", "../r.pdf/.")
+    (tmp_path / "r.pdf").write_bytes(b"precious")
+    with pytest.raises(ValueError):
+        render_partition_report(record, f"{tmp_path}/alias/../r.pdf", replace=True)
+    assert (tmp_path / "r.pdf").read_bytes() == b"precious"
+
+
+def test_check_destination_refuses_what_realpath_reaches_but_the_os_does_not(
+    tmp_path,
+):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+    from xpcsviewer.utils.atomic_publish import check_destination
+
+    (tmp_path / "exists.pdf").write_bytes(b"x")
+    # a dangling link whose target realpath collapses onto an existing file
+    symlink_or_skip(tmp_path / "via.pdf", "missing/../exists.pdf")
+    with pytest.raises(ValueError):
+        check_destination(tmp_path / "via.pdf")
+    for ok in ("", "new.pdf", "exists.pdf"):
+        check_destination(tmp_path / ok if ok else ok)
