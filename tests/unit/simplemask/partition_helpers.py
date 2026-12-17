@@ -275,3 +275,30 @@ def deep_links(tmp_path: Any, name: str, variant: str) -> Any:
         symlink_or_skip(tmp_path / (name if i == 0 else f"h{i}"), f"h{i + 1}")
     symlink_or_skip(tmp_path / "h41", "new.pdf")
     return str(tmp_path / name)
+
+
+def final_chain(tmp_path: Any, name: str, hops: int, target: str) -> Any:
+    """``name`` -> ``h1`` -> ... -> ``target``: ``hops`` links in all. Skips unless
+    this platform allows 40 symlink traversals and refuses the 41st."""
+    import errno
+
+    import pytest
+
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
+    probe = tmp_path / "probe"
+    if not probe.exists():
+        probe.mkdir()
+        for i in range(41):
+            symlink_or_skip(probe / f"p{i}", f"p{i + 1}" if i < 40 else ".")
+    try:
+        os.stat(probe / "p0")
+    except OSError as exc:
+        if exc.errno != errno.ELOOP:
+            pytest.skip("symlink limit probe failed unexpectedly")
+    else:
+        pytest.skip("this platform's symlink limit is not 40")
+    names = [name] + [f"{name}.h{i}" for i in range(1, hops)]
+    for link, to in zip(names, [*names[1:], target], strict=True):
+        symlink_or_skip(tmp_path / link, to)
+    return tmp_path / name

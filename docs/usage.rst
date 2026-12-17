@@ -359,7 +359,10 @@ The output is required (``-o``), so a missing argument cannot turn an input into
 the output. An input, or a file an input is linked to, is never overwritten;
 ``--overwrite`` is refused when an input's source files cannot all be determined
 (virtual datasets or unresolved links). Fewer than two inputs exit with status 2;
-any other failure exits 1 with one line on stderr.
+any other failure exits 1 with one line on stderr. An output whose name differs
+from an input or another output of the same run only in letter case or Unicode
+form is refused on every file system, because a case-insensitive one (macOS,
+Windows) would treat the two names as one file.
 
 Q-map Reports
 -------------

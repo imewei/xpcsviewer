@@ -12,6 +12,7 @@ guard only remembers what *this* run wrote.
 from __future__ import annotations
 
 import os
+import unicodedata
 from collections.abc import Iterable
 
 
@@ -21,6 +22,13 @@ class ExportCollisionError(ValueError):
 
 def _real(path: str | os.PathLike[str]) -> str:
     return os.path.normcase(os.path.realpath(os.fspath(path)))
+
+
+def _folded(path: str | os.PathLike[str]) -> tuple[str, str]:
+    """(directory, file name) with the name in NFC and case-folded: two names that
+    are equal here are one entry on a case-insensitive or normalizing file system."""
+    directory, name = os.path.split(os.path.realpath(os.fspath(path)))
+    return os.path.normcase(directory), unicodedata.normalize("NFC", name).casefold()
 
 
 def _same_file(a: str, b: str) -> bool:
@@ -48,10 +56,12 @@ class ExportGuard:
         identities: Iterable[tuple[int, int]] = (),
     ) -> None:
         self._inputs = {_real(p): os.fspath(p) for p in input_paths}
+        self._folded_inputs = {_folded(p): os.fspath(p) for p in input_paths}
         # (st_dev, st_ino) of inputs that may since have been renamed or moved;
         # an inode of 0 (some Windows file systems) identifies nothing.
         self._identities = {(d, i) for d, i in identities if i}
         self._written: dict[str, str] = {}
+        self._folded_written: dict[tuple[str, str], str] = {}
 
     def claim(self, path: str | os.PathLike[str], source: str = "") -> str:
         """Register ``path`` as a destination of this run and return it.
@@ -84,5 +94,20 @@ class ExportGuard:
                     f"by {earlier or 'an earlier export'}"
                     + (f", now requested by {source}" if source else "")
                 )
+        # Letter case and Unicode form: on a case-insensitive volume (macOS, Windows)
+        # two absent names that differ only so are one file, which no inode compares
+        # can show before the first write. Refused on every file system alike.
+        folded = _folded(path)
+        for known, other in (
+            *self._folded_inputs.items(),
+            *self._folded_written.items(),
+        ):
+            if folded == known and key != _real(other):
+                raise ExportCollisionError(
+                    f"refusing to write {path}: its name differs from {other} only "
+                    "in letter case or Unicode form, so a case-insensitive file "
+                    "system would treat them as one file (refused everywhere)"
+                )
         self._written[key] = source
+        self._folded_written[folded] = path
         return path

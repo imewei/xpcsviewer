@@ -1867,3 +1867,47 @@ def test_build_qmap_beyond_the_symlink_limit_is_refused(tmp_path, raw, which, va
     assert (tmp_path / "real" / "keep").read_bytes() == b"precious"
     after = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
     assert after == before
+
+
+# ------------------------------------------------- review round 14
+
+
+def _tree(root):
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))
+
+
+@pytest.mark.parametrize(
+    "out, report",
+    [
+        ("New.pdf", "new.pdf"),
+        ("R.png", "r.PNG"),
+        ("caf\u00e9.pdf", "cafe\u0301.pdf"),  # NFC against NFD
+    ],
+)
+def test_build_qmap_outputs_that_differ_only_in_case_are_refused_before_any_write(
+    tmp_path, raw, capsys, out, report
+):
+    before = _tree(tmp_path)
+    argv = [str(raw), "-o", str(tmp_path / out), "--report", str(tmp_path / report)]
+    assert run([*argv, *BINS]) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "letter case" in err
+    assert _tree(tmp_path) == before
+
+
+def test_build_qmap_output_that_differs_from_the_raw_input_only_in_case_is_refused(
+    tmp_path, raw, capsys
+):
+    before = _tree(tmp_path)
+    assert run([str(raw), "-o", str(tmp_path / raw.name.upper()), *BINS]) == 1
+    assert "letter case" in capsys.readouterr().err
+    assert _tree(tmp_path) == before
+    assert raw.read_bytes()
+
+
+def test_build_qmap_outputs_in_different_directories_are_not_confused(tmp_path, raw):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    argv = [str(raw), "-o", str(tmp_path / "a" / "q.h5")]
+    argv += ["--report", str(tmp_path / "b" / "Q.pdf"), *BINS]
+    assert run(argv) == 0

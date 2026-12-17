@@ -37,6 +37,7 @@ from .partition_helpers import (
     LINK_VARIANTS,
     SWUNG,
     deep_links,
+    final_chain,
     kernel_meta,
     make_record,
     make_versionless,
@@ -1771,3 +1772,29 @@ def test_report_beyond_the_symlink_limit_is_refused_by_the_renderer(
     assert (tmp_path / "real" / "keep").read_bytes() == b"precious"
     after = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
     assert after == before
+
+
+# ------------------------------------------------- review round 14
+
+
+def test_a_chain_of_exactly_forty_links_is_valid_and_forty_one_is_not(record, tmp_path):
+    from xpcsviewer.utils.atomic_publish import check_destination
+
+    (tmp_path / "t.pdf").write_bytes(b"old")
+    forty = final_chain(tmp_path, "r40.pdf", 40, "t.pdf")
+    check_destination(forty)  # the kernel follows 40 links to the regular file
+    assert render_partition_report(record, forty, replace=True).exists()
+    assert (tmp_path / "t.pdf").read_bytes().startswith(b"%PDF")
+    assert forty.is_symlink()  # the link stays; its target was replaced
+
+    with pytest.raises(ValueError, match="hops|cannot be opened"):
+        check_destination(final_chain(tmp_path, "r41.pdf", 41, "t.pdf"))
+
+
+def test_a_chain_of_forty_links_to_an_absent_target_creates_it(record, tmp_path):
+    from xpcsviewer.utils.atomic_publish import check_destination
+
+    forty = final_chain(tmp_path, "r.pdf", 40, "new.pdf")
+    check_destination(forty)
+    render_partition_report(record, forty, replace=True)
+    assert (tmp_path / "new.pdf").read_bytes().startswith(b"%PDF")

@@ -14,6 +14,7 @@ from tests.unit.simplemask.partition_helpers import (
     LINK_VARIANTS,
     SWUNG,
     deep_links,
+    final_chain,
     kernel_meta,
     make_record,
     standing_link,
@@ -1138,3 +1139,43 @@ def test_combine_beyond_the_symlink_limit_is_refused(
     assert (tmp_path / "real" / "keep").read_bytes() == b"precious"
     assert _snapshot(tmp_path) == before and not (tmp_path / "new.pdf").exists()
     assert not (tmp_path / "real" / "new.pdf").exists()
+
+
+# ------------------------------------------------- review round 14
+
+
+def test_combine_output_that_differs_from_an_input_only_in_case_is_refused(
+    tmp_path, two_files, capsys
+):
+    before = _snapshot(tmp_path)
+    out = tmp_path / Path(two_files[0]).name.upper()
+    assert run_combine(["combine-qmap", *two_files, "-o", str(out), "--overwrite"]) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "letter case" in err
+    assert _snapshot(tmp_path) == before
+
+
+def test_report_that_differs_from_its_input_only_in_case_is_refused(
+    tmp_path, saved_file, capsys
+):
+    named = tmp_path / "data.pdf"  # an input partition whose name looks like a report
+    named.write_bytes(saved_file.read_bytes())
+    before = _snapshot(tmp_path)
+    argv = ["qmap-report", str(named), "-o", str(tmp_path / "DATA.pdf"), "--overwrite"]
+    assert run_report(argv) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "letter case" in err
+    assert _snapshot(tmp_path) == before
+
+
+def test_report_over_a_forty_link_chain_replaces_the_target_and_forty_one_is_refused(
+    tmp_path, saved_file, capsys
+):
+    (tmp_path / "t.pdf").write_bytes(b"old")
+    forty = final_chain(tmp_path, "r40.pdf", 40, "t.pdf")
+    argv = ["qmap-report", str(saved_file), "-o", str(forty), "--overwrite"]
+    assert run_report(argv) == 0
+    assert (tmp_path / "t.pdf").read_bytes().startswith(b"%PDF")
+    forty_one = final_chain(tmp_path, "r41.pdf", 41, "t.pdf")
+    argv = ["qmap-report", str(saved_file), "-o", str(forty_one), "--overwrite"]
+    assert run_report(argv) == 1

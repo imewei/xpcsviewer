@@ -124,10 +124,14 @@ def _check_link_chain(text: str) -> None:
     then create as a regular file the OS cannot open through the link.
     """
     current = text
-    for _ in range(_MAX_LINK_HOPS):
+    # _MAX_LINK_HOPS links are followed, then the endpoint is probed: a chain of
+    # exactly that many links to a regular file is valid (the kernel allows 40).
+    for hops in range(_MAX_LINK_HOPS + 1):
         st = _probe(current, follow=False)
         if st is None or not stat.S_ISLNK(st.st_mode):
             return
+        if hops == _MAX_LINK_HOPS:
+            break
         target = os.readlink(current)
         try:
             check_file_name(target)
