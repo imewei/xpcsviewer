@@ -1911,3 +1911,68 @@ def test_build_qmap_outputs_in_different_directories_are_not_confused(tmp_path, 
     argv = [str(raw), "-o", str(tmp_path / "a" / "q.h5")]
     argv += ["--report", str(tmp_path / "b" / "Q.pdf"), *BINS]
     assert run(argv) == 0
+
+
+# ------------------------------------------------- review round 15
+
+
+@pytest.mark.parametrize("spelling", ["symlink", "dotdot", "relative"])
+def test_build_qmap_two_spellings_of_one_directory_are_refused_before_any_write(
+    tmp_path, raw, capsys, monkeypatch, spelling
+):
+    (tmp_path / "Results").mkdir()
+    monkeypatch.chdir(tmp_path)
+    if spelling == "symlink":
+        symlink_or_skip(tmp_path / "results", "Results")
+        out, report = "Results/q.pdf", "results/q.pdf"
+    elif spelling == "dotdot":
+        out, report = "Results/q.pdf", "Results/../Results/q.pdf"
+    else:
+        out, report = "Results/q.pdf", str(tmp_path / "Results" / "q.pdf")
+    before = _tree(tmp_path)
+    argv = [str(raw), "-o", out, "--report", report, *BINS]
+    assert run(argv) == 1
+    assert capsys.readouterr().err.count("\n") == 1
+    assert _tree(tmp_path) == before
+
+
+def _log_args(tmp_path, raw9, *extra):
+    return [
+        raw9,
+        "-o",
+        str(tmp_path / "q.h5"),
+        "--mode",
+        "general",
+        "--axes",
+        "qx,qy",
+        "--style",
+        "logarithmic",
+        *_bins(2, 4, 1, 1),
+        *extra,
+    ]
+
+
+def test_report_failure_after_the_save_leaves_one_stderr_line(
+    tmp_path, raw9, capsys, monkeypatch
+):
+    def disk_full(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(build_qmap, "render_partition_report", disk_full, raising=False)
+    argv = _log_args(tmp_path, raw9, "--report", str(tmp_path / "r.pdf"))
+    assert run(argv) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1
+    assert "partition saved to" in err
+    assert (tmp_path / "q.h5").exists()  # published as before
+    assert not (tmp_path / "r.pdf").exists()
+
+
+def test_exclusion_notice_is_printed_once_after_a_report_succeeds(
+    tmp_path, raw9, capsys
+):
+    argv = _log_args(tmp_path, raw9, "--report", str(tmp_path / "r.pdf"))
+    assert run(argv) == 0
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1
+    assert "pixels with qx <= 0 excluded" in err

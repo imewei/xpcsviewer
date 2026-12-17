@@ -1179,3 +1179,23 @@ def test_report_over_a_forty_link_chain_replaces_the_target_and_forty_one_is_ref
     forty_one = final_chain(tmp_path, "r41.pdf", 41, "t.pdf")
     argv = ["qmap-report", str(saved_file), "-o", str(forty_one), "--overwrite"]
     assert run_report(argv) == 1
+
+
+# ------------------------------------------------- review round 15
+
+
+def test_combine_and_report_two_spellings_of_one_directory_are_refused(
+    tmp_path, two_files, saved_file, capsys, monkeypatch
+):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
+    (tmp_path / "Results").mkdir()
+    symlink_or_skip(tmp_path / "results", "Results")
+    monkeypatch.chdir(tmp_path)
+    # an input in one spelling of the directory, the output in another
+    inside = tmp_path / "Results" / "a.pdf"
+    inside.write_bytes(saved_file.read_bytes())
+    before = _snapshot(tmp_path)
+    argv = ["qmap-report", "Results/a.pdf", "-o", "results/a.pdf", "--overwrite"]
+    assert run_report(argv) == 1
+    assert _snapshot(tmp_path) == before

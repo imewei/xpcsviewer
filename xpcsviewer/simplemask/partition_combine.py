@@ -51,8 +51,11 @@ def _close(a: Any, b: Any) -> bool:
     """``abs(a - b) / max(abs(a), abs(b)) <= 1e-9``, symmetric, zero absolute part.
 
     Both operands become Python floats first: NumPy scalar promotion would give
-    ``max(abs(float16), abs(float64))`` a float16 tolerance of zero.
+    ``max(abs(float16), abs(float64))`` a float16 tolerance of zero. Extended
+    precision (``np.longdouble``) keeps its own range and digits: ``_all_close``.
     """
+    if isinstance(a, np.longdouble) or isinstance(b, np.longdouble):
+        return _all_close([a], [b])
     x, y = float(a), float(b)
     if x == y:
         return True
@@ -66,8 +69,12 @@ def _close(a: Any, b: Any) -> bool:
 
 def _all_close(a: Any, b: Any) -> bool:
     """Elementwise ``_close`` of two equally long 1-D arrays (the same rule: both
-    are widened to float64, which is exact for float16 and float32)."""
-    x, y = np.asarray(a, np.float64), np.asarray(b, np.float64)
+    are widened to float64, which is exact for float16 and float32, or to
+    ``np.longdouble`` when either is: narrowing 1e-400 and 2e-400 to 0.0 would
+    equate them)."""
+    arrays = (np.asarray(a), np.asarray(b))
+    wide = np.result_type(np.float64, *(x.dtype for x in arrays if x.dtype.kind == "f"))
+    x, y = (x.astype(wide) for x in arrays)
     # Underflow (subnormal centres) and overflow (1e308 vs -1e308) are expected here
     # whatever error state the caller set; a non-finite pair is close only if equal.
     with np.errstate(all="ignore"):

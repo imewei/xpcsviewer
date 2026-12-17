@@ -371,7 +371,7 @@ def _stat_offenders(sources: dict[str, str]) -> set[tuple[str, str, str]]:
     }
     for rel, functions in (
         ("simplemask/reader/io_utils.py", {"file_ids"}),
-        ("utils/export_guard.py", {"_same_file", "claim"}),
+        ("utils/export_guard.py", {"_same_file", "claim", "_folded"}),
         # input protection of the partition combiner/report: the open handle's
         # inode, and a path's inode compared before and after the read
         ("simplemask/partition_file.py", {"_handle_identity", "_path_identity"}),

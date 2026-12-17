@@ -1755,3 +1755,48 @@ def test_truly_out_of_range_narrow_indices_are_still_refused():
         mapping[-1] = bad  # 16 x 16 = 256 bins: valid indices are 0..255
         with pytest.raises(PartitionValidationError, match="values must lie"):
             validate_partition(dataclasses.replace(rec, dynamic_index_mapping=mapping))
+
+
+# ------------------------------------------------- review round 15
+
+
+def _with_centre(rec, centre):
+    return dataclasses.replace(
+        rec,
+        dynamic_v_list=(rec.dynamic_v_list[0], np.array([centre])),
+        static_v_list=(rec.static_v_list[0], np.array([centre])),
+    )
+
+
+@needs_extended
+@pytest.mark.parametrize(
+    ("centre_b", "same"),
+    [
+        (LD("2e-400"), False),  # both narrow to 0.0 in float64: a 50% difference
+        (LD("1e-400") * (LD(1) + LD("1e-12")), True),
+        (LD("1e-400"), True),
+    ],
+)
+def test_extended_range_dim1_centres_are_compared_in_extended_precision(centre_b, same):
+    a, b = pair()
+    a, b = _with_centre(a, LD("1e-400")), _with_centre(b, centre_b)
+    if same:
+        combine_partition_records([a, b], SRC)
+    else:
+        refused([a, b], "dim-1 bins differ")
+
+
+@needs_extended
+@pytest.mark.parametrize(
+    ("value_b", "same"),
+    [
+        (LD("2e-400"), False),
+        (LD("1e-400") * (LD(1) + LD("1e-12")), True),
+    ],
+)
+def test_extended_range_geometry_numbers_are_compared_in_extended_precision(
+    value_b, same
+):
+    # called directly: the readers validate named fields in float64 before this
+    result = _geometry_difference({"extra": LD("1e-400")}, {"extra": value_b})
+    assert (result is None) is same

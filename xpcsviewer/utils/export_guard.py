@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import unicodedata
 from collections.abc import Iterable
+from typing import Any
 
 
 class ExportCollisionError(ValueError):
@@ -24,11 +25,29 @@ def _real(path: str | os.PathLike[str]) -> str:
     return os.path.normcase(os.path.realpath(os.fspath(path)))
 
 
-def _folded(path: str | os.PathLike[str]) -> tuple[str, str]:
+def _folded(path: str | os.PathLike[str]) -> tuple[Any, str]:
     """(directory, file name) with the name in NFC and case-folded: two names that
-    are equal here are one entry on a case-insensitive or normalizing file system."""
+    are equal here are one entry on a case-insensitive or normalizing file system.
+
+    The directory is its (st_dev, st_ino), so two spellings of one directory (a
+    case-insensitive volume, a link, a bind) are one; an absent directory, or a
+    file system without inode numbers, falls back to its resolved text. Any other
+    error from ``stat`` (ELOOP, ENOTDIR, EACCES, ...) refuses.
+    """
     directory, name = os.path.split(os.path.realpath(os.fspath(path)))
-    return os.path.normcase(directory), unicodedata.normalize("NFC", name).casefold()
+    leaf = unicodedata.normalize("NFC", name).casefold()
+    try:
+        st = os.stat(directory or ".")
+    except FileNotFoundError:
+        return os.path.normcase(directory), leaf
+    except OSError as exc:
+        raise ExportCollisionError(
+            f"refusing to write {os.fspath(path)}: its directory cannot be "
+            f"opened as spelled ({exc.strerror})"
+        ) from None
+    if not st.st_ino:
+        return os.path.normcase(directory), leaf
+    return (st.st_dev, st.st_ino), leaf
 
 
 def _same_file(a: str, b: str) -> bool:
@@ -55,13 +74,14 @@ class ExportGuard:
         input_paths: Iterable[str | os.PathLike[str]] = (),
         identities: Iterable[tuple[int, int]] = (),
     ) -> None:
+        input_paths = list(input_paths)  # an iterator would be spent by the first index
         self._inputs = {_real(p): os.fspath(p) for p in input_paths}
         self._folded_inputs = {_folded(p): os.fspath(p) for p in input_paths}
         # (st_dev, st_ino) of inputs that may since have been renamed or moved;
         # an inode of 0 (some Windows file systems) identifies nothing.
         self._identities = {(d, i) for d, i in identities if i}
         self._written: dict[str, str] = {}
-        self._folded_written: dict[tuple[str, str], str] = {}
+        self._folded_written: dict[tuple[Any, str], str] = {}
 
     def claim(self, path: str | os.PathLike[str], source: str = "") -> str:
         """Register ``path`` as a destination of this run and return it.

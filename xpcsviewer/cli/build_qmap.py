@@ -294,9 +294,6 @@ def run_build_qmap(args: argparse.Namespace) -> int:
         if args.report is not None:  # right after the save: the file as published
             out_ids = file_ids([args.output])
         record = cast(dict, kernel.partition_options)
-        notes = excluded_notes(record["excluded_pixels"], first)
-        if notes:
-            print(f"build-qmap: {'. '.join(notes)}", file=sys.stderr)
         if args.report is not None:
             # The saved partition is an input of the renderer, so a report name that
             # now resolves to it is refused and the partition stays intact. A failure
@@ -321,6 +318,10 @@ def run_build_qmap(args: argparse.Namespace) -> int:
                     f"partition saved to {args.output}; report not written: "
                     f"{_reason(exc, clean)}"
                 )
+        # after the report, so a failure after the save is the only stderr line
+        notes = excluded_notes(record["excluded_pixels"], first)
+        if notes:
+            print(f"build-qmap: {'. '.join(notes)}", file=sys.stderr)
     except Exception as exc:
         # An unexpected error may have an empty or key-only message: name its type.
         return _fail(_reason(exc, clean))

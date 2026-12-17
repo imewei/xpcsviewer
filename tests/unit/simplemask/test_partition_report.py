@@ -1798,3 +1798,25 @@ def test_a_chain_of_forty_links_to_an_absent_target_creates_it(record, tmp_path)
     check_destination(forty)
     render_partition_report(record, forty, replace=True)
     assert (tmp_path / "new.pdf").read_bytes().startswith(b"%PDF")
+
+
+# ------------------------------------------------- review round 15
+
+
+@pytest.mark.skipif(
+    np.finfo(np.longdouble).nmant <= 52, reason="longdouble is no wider than float64"
+)
+@pytest.mark.parametrize(("theirs", "same"), [("2e-400", False), ("1e-400", True)])
+def test_registration_compares_extended_range_extra_geometry_unnarrowed(
+    record, theirs, same
+):
+    """1e-400 and 2e-400 both read 0.0 in float64: a 50% difference must stay one."""
+    extra = dataclasses.replace(
+        record, geometry=dict(record.geometry) | {"extra": np.longdouble("1e-400")}
+    )
+    meta = kernel_meta(record) | {"extra": np.longdouble(theirs)}
+    if same:
+        check_image_registration(extra, meta)
+    else:
+        with pytest.raises(PartitionValidationError, match="extra"):
+            check_image_registration(extra, meta)

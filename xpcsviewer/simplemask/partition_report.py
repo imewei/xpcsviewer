@@ -380,11 +380,11 @@ def _swing_number(meta: Mapping[str, Any], key: str) -> float:
     return _meta_number(meta, key)
 
 
-def _relatively_close(a: float, b: float, rtol: float) -> bool:
+def _relatively_close(a: Any, b: Any, rtol: float) -> bool:
     # inf <= rtol * inf would pass: both operands must be finite (False for NaN too)
     return (
-        math.isfinite(a)
-        and math.isfinite(b)
+        bool(np.isfinite(a))
+        and bool(np.isfinite(b))
         and abs(a - b) <= rtol * max(abs(a), abs(b))
     )
 
@@ -454,8 +454,10 @@ def check_image_registration(
             and not isinstance(v, bool)
             for v in (mine, theirs)
         )
+        # float64, or np.longdouble when either is: 1e-400 and 2e-400 must stay apart
+        wide = np.longdouble if np.longdouble in (type(mine), type(theirs)) else float
         same = (
-            _relatively_close(float(mine), float(theirs), _REL_TOL)
+            _relatively_close(wide(mine), wide(theirs), _REL_TOL)
             if numbers
             else bool(mine == theirs)
         )
