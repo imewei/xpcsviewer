@@ -40,6 +40,26 @@ def file_identity(path: str | os.PathLike[str] | int) -> FileIdentity | None:
     return (st.st_dev, st.st_ino, st.st_mtime_ns)
 
 
+def check_file_name(path: str | os.PathLike[str]) -> None:
+    """Refuse a destination spelled as a directory: a trailing separator, or a last
+    component of ``.`` or ``..``.
+
+    Such a spelling makes the OS resolve a symlink at that name, so an existing
+    (even dangling) link would pass an ``os.path.lexists`` check as absent and have
+    its target created without a replace flag.
+
+    Raises:
+        ValueError: ``path`` ends in a separator, ``.`` or ``..``.
+    """
+    text = os.fspath(path)
+    norm = text.replace(os.sep, "/")  # an altsep is already "/"
+    if norm.endswith("/") or norm.rsplit("/", 1)[-1] in (".", ".."):
+        raise ValueError(
+            f"{text!r} is spelled as a directory (trailing separator, '.' or '..'); "
+            "name the file itself"
+        )
+
+
 def publish_file(
     destination: str | os.PathLike[str],
     write: Callable[[str], None],

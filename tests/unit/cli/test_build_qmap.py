@@ -1669,3 +1669,25 @@ def test_build_qmap_empty_mask_name_is_refused_through_the_entry_point(tmp_path,
     assert done.returncode == 1, done.stderr
     assert "could not load a mask" in done.stderr
     assert not out.exists()
+
+
+# ------------------------------------------------- review round 3
+
+
+@pytest.mark.parametrize("spelling", ["/", "/."])
+@pytest.mark.parametrize("which", ["output", "report"])
+def test_build_qmap_destination_spelled_as_a_directory_is_refused(
+    tmp_path, raw, which, spelling
+):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
+    name = {"output": "q.h5", "report": "r.pdf"}[which]
+    link, target = tmp_path / name, tmp_path / f"{name}.target"
+    symlink_or_skip(link, target)
+    names = {"output": str(tmp_path / "q2.h5"), "report": str(tmp_path / "r2.pdf")}
+    names[which] = f"{link}{spelling}"
+    before = sorted(p.name for p in tmp_path.iterdir())
+    argv = [str(raw), "-o", names["output"], "--report", names["report"], *BINS]
+    assert run(argv) == 1
+    assert not target.exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == before

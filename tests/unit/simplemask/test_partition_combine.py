@@ -1373,3 +1373,62 @@ def test_genuinely_different_frame_ranges_still_drop_the_range():
     first = _with_range(_with_image(make_record(cols=slice(0, 4), n0=2)), ten)
     second = _with_range(_with_image(make_record(cols=slice(4, 8), n0=3)), other)
     assert "source_frames" not in combine_partition_records([first, second], SRC).attrs
+
+
+@pytest.mark.parametrize("spelling", ["/", "/."])
+def test_combine_destination_spelled_as_a_directory_is_refused(
+    tmp_path, save, spelling
+):
+    a = save(make_record(cols=slice(0, 4), n0=2), "a.h5")
+    b = save(make_record(cols=slice(4, 8), n0=3), "b.h5")
+    link, target = tmp_path / "c.h5", tmp_path / "c.target"
+    os.symlink(target, link)
+    with pytest.raises(ValueError, match="spelled as a directory"):
+        combine_partition_files([a, b], f"{link}{spelling}")
+    assert not target.exists()
+
+
+# ------------------------------------------------- review round 3
+
+
+def _with_pixels(rec, dtype, value, other=10):
+    image = np.full(rec.mask.shape, other, dtype)
+    image[0, 0] = value
+    return dataclasses.replace(rec, scattering=image)
+
+
+def test_integer_and_float_images_are_not_equal_after_lossy_promotion():
+    a = make_record(cols=slice(0, 4), n0=2)
+    b = make_record(cols=slice(4, 8), n0=3)
+    big = np.uint64(2**53 + 1)
+    first = _with_pixels(a, np.uint64, big)
+    second = _with_pixels(b, np.float64, float(2**53), other=10.0)
+    assert combine_partition_records([first, second], SRC).scattering is None
+    assert combine_partition_records([second, first], SRC).scattering is None
+
+
+@pytest.mark.parametrize(
+    ("dtype_a", "dtype_b", "value_a", "value_b", "kept"),
+    [
+        (np.uint64, np.float64, 4, 4.0, True),
+        (np.int64, np.float64, -3, -3.0, True),
+        (np.uint64, np.float64, 4, 4.5, False),
+        (np.float64, np.float64, np.nan, np.nan, True),
+        (np.float64, np.float32, 0.5, 0.5, True),
+        (np.float64, np.float64, 0.1, 0.1 + 1e-12, False),
+        (np.float64, np.float64, np.inf, np.inf, True),
+        (np.uint64, np.float64, 4, np.nan, False),
+        (np.uint64, np.float64, 2**64 - 1, 2.0**64, False),
+        (np.int32, np.int64, 7, 7, True),
+        (np.int64, np.uint64, 2**53 + 1, 2**53, False),
+        (np.int64, np.uint64, 9, 9, True),
+    ],
+)
+def test_mixed_dtype_image_equality_is_exact(dtype_a, dtype_b, value_a, value_b, kept):
+    a = make_record(cols=slice(0, 4), n0=2)
+    b = make_record(cols=slice(4, 8), n0=3)
+    other = 10
+    first = _with_pixels(a, dtype_a, value_a, other=other)
+    second = _with_pixels(b, dtype_b, value_b, other=other)
+    out = combine_partition_records([first, second], SRC)
+    assert (out.scattering is not None) is kept

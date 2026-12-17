@@ -1186,3 +1186,46 @@ def test_usetex_rcparam_does_not_reach_the_report(record, tmp_path, suffix):
         )
         assert matplotlib.rcParams["text.usetex"] is True  # the caller's is restored
     assert out.stat().st_size > 0
+
+
+# ------------------------------------------------- review round 3
+
+
+@pytest.mark.parametrize("spelling", ["/", "/.", "/.."])
+def test_report_destination_spelled_as_a_directory_is_refused(
+    record, tmp_path, spelling
+):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
+    link, target = tmp_path / "r.pdf", tmp_path / "r.target"
+    symlink_or_skip(link, target)
+    with pytest.raises(ValueError, match="spelled as a directory"):
+        report_format(f"{link}{spelling}")
+    with pytest.raises(ValueError, match="spelled as a directory"):
+        render_partition_report(record, f"{link}{spelling}")
+    assert not target.exists() and [p.name for p in tmp_path.iterdir()] == ["r.pdf"]
+
+
+def test_check_file_name_accepts_ordinary_names():
+    from xpcsviewer.utils.atomic_publish import check_file_name
+
+    for ok in ("r.pdf", "../r.pdf", "a/b.h5", "./x.png", "a..b"):
+        check_file_name(ok)
+    for bad in ("a/", ".", "..", "a/.", "a/..", "x.pdf/"):
+        with pytest.raises(ValueError):
+            check_file_name(bad)
+
+
+def test_dark_rcparams_do_not_hide_the_report_text(record, tmp_path):
+    import matplotlib
+    from PIL import Image
+
+    dark = {"savefig.facecolor": "black", "figure.facecolor": "black"}
+    with matplotlib.rc_context(dark):
+        png = render_partition_report(record, tmp_path / "r.png", title="TITLE")
+        pdf = render_partition_report(record, tmp_path / "r.pdf", title="TITLE")
+    assert pdf.read_bytes()[:4] == b"%PDF"
+    pixels = np.asarray(Image.open(png).convert("RGB")).astype(int)
+    assert (pixels[0, 0] == 255).all()  # the page corner is the report background
+    # black text on it: some pixels are dark, so the text is distinguishable
+    assert (pixels.sum(axis=2) < 150).any()

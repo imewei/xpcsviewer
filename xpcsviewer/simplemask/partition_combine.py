@@ -28,6 +28,7 @@ from xpcsviewer.simplemask.partition_file import (
     write_partition_file,
 )
 from xpcsviewer.simplemask.utils import PartitionValidationError, optimize_integer_array
+from xpcsviewer.utils.atomic_publish import check_file_name
 
 _RTOL = 1e-9
 # Compared exactly (the others, numbers, within _RTOL); a string is always exact.
@@ -229,9 +230,39 @@ def _kept_scattering(records: Sequence[PartitionFile]) -> np.ndarray | None:
     images = [r.scattering for r in records if r.scattering is not None]
     if len(images) != len(records):
         return None
-    if all(np.array_equal(images[0], image, equal_nan=True) for image in images[1:]):
+    if all(_images_equal(images[0], image) for image in images[1:]):
         return images[0]
     return None
+
+
+def _images_equal(a: np.ndarray, b: np.ndarray) -> bool:
+    """Exact pixel equality (NaNs in the same places are equal).
+
+    NumPy promotes integer against float, or int64 against uint64, to float64, which
+    makes ``2**53 + 1`` equal ``2.0**53``; those pairs are compared in integer
+    arithmetic instead.
+    """
+    if a.shape != b.shape:
+        return False
+    ka, kb = a.dtype.kind, b.dtype.kind
+    if {ka, kb} == {"i", "u"}:  # no common exact dtype for int64 and uint64
+        signed, unsigned = (a, b) if ka == "i" else (b, a)
+        return bool(
+            (signed >= 0).all() and np.array_equal(signed.astype(np.uint64), unsigned)
+        )
+    if ka == "f" and kb in "iu":
+        a, b, ka, kb = b, a, kb, ka
+    if ka in "iu" and kb == "f":  # a is the integer array, b the float one
+        lo, hi, wide = (
+            (0.0, 2.0**64, np.uint64) if ka == "u" else (-(2.0**63), 2.0**63, np.int64)
+        )
+        f = np.asarray(b, np.float64)
+        with np.errstate(invalid="ignore"):
+            exact = np.isfinite(f) & (f == np.trunc(f)) & (f >= lo) & (f < hi)
+        return bool(
+            exact.all() and np.array_equal(np.where(exact, f, 0).astype(wide), a)
+        )
+    return bool(np.array_equal(a, b, equal_nan=True))  # promotion is exact
 
 
 def _as_float32(image: np.ndarray, name: str) -> np.ndarray:
@@ -408,6 +439,7 @@ def combine_partition_files(
             incompatible input, or ``replace`` with an unlistable dependency.
         ExportCollisionError: ``output`` is one of the inputs or their targets.
     """
+    check_file_name(output)  # before the lexists test: "link/" resolves the link
     if not replace and os.path.lexists(output):  # a dangling link counts
         raise FileExistsError(f"{output} exists; pass replace=True to replace it")
     paths = [os.fspath(p) for p in inputs]  # a generator is spent by one pass

@@ -336,8 +336,16 @@ Combining Q-map Files
 
 Combine two or more partition files whose masks do not overlap (for example the
 regions of one detector built separately) into one file. The inputs must share
-the detector shape, geometry, binning of the second axis and layout version; any
-difference, or an overlap, is refused and nothing is written.
+the detector shape, the map names and units, the ``phi_offset`` and
+``symmetry_fold``, and every geometry field (text and swing angles exactly, other
+numbers within a relative tolerance of 1e-9). ``layout_version`` must match only
+where both inputs state one; an input without it (an upstream file) is accepted
+next to a versioned one. The second axis is judged on the stored data: the number
+of its bins and its stored bin-centre table (within the same tolerance). A Q-map
+file holds no bin edges, so equal centres cannot prove equal edges, and two
+regions binned over different extents that share centres are not detected. Any
+difference, an overlap of the valid pixels, or a pixel valid in one input and
+bad in another input's blemish, is refused and nothing is written.
 
 .. code-block:: bash
 

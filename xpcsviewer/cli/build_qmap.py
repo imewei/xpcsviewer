@@ -158,6 +158,14 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             RawDataReadError,
         )
         # first, so a bad name fails before anything is read or written
+        from xpcsviewer.utils.atomic_publish import check_file_name
+
+        try:
+            for destination in (args.output, args.report):
+                if destination is not None:
+                    check_file_name(destination)
+        except ValueError as exc:
+            return _fail(str(exc))
         if args.report is not None:
             from xpcsviewer.simplemask.partition_report import (
                 for_report,

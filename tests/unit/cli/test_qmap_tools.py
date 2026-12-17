@@ -778,3 +778,40 @@ def test_report_empty_dataset_is_refused_through_the_entry_point(tmp_path, saved
     assert done.returncode == 1, done.stderr
     assert done.stderr.startswith("qmap-report: "), done.stderr
     assert not rep.exists()
+
+
+# ------------------------------------------------- review round 3
+
+
+def _dangling(tmp_path, name):
+    """``name`` a symlink to a file that does not exist; returns (link, target)."""
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
+    target = tmp_path / f"{name}.target"
+    link = tmp_path / name
+    symlink_or_skip(link, target)
+    return link, target
+
+
+@pytest.mark.parametrize("spelling", ["/", "/."])
+def test_report_destination_spelled_as_a_directory_is_refused(
+    tmp_path, saved_file, capsys, spelling
+):
+    link, target = _dangling(tmp_path, "r.pdf")
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert run_report(["qmap-report", str(saved_file), "-o", f"{link}{spelling}"]) == 1
+    assert not target.exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+    assert "qmap-report: " in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("spelling", ["/", "/."])
+def test_combine_destination_spelled_as_a_directory_is_refused(
+    tmp_path, two_files, capsys, spelling
+):
+    link, target = _dangling(tmp_path, "c.h5")
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert run_combine(["combine-qmap", *two_files, "-o", f"{link}{spelling}"]) == 1
+    assert not target.exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+    assert "combine-qmap: " in capsys.readouterr().err

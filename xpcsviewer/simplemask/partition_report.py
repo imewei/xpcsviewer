@@ -38,7 +38,11 @@ from xpcsviewer.simplemask.partition_file import (
     validate_partition,
 )
 from xpcsviewer.simplemask.utils import PartitionValidationError
-from xpcsviewer.utils.atomic_publish import FileIdentity, publish_file
+from xpcsviewer.utils.atomic_publish import (
+    FileIdentity,
+    check_file_name,
+    publish_file,
+)
 
 ImageRegistration = Literal["file", "registered", "accepted-unregistered"]
 Orientation = Literal["landscape", "portrait"]
@@ -76,6 +80,7 @@ def report_format(path: str | os.PathLike[str]) -> Literal["pdf", "png"]:
         ValueError: the suffix is not ``.pdf`` or ``.png`` (a name such as
             ``.pdf`` has no suffix).
     """
+    check_file_name(path)  # before Path() hides a trailing separator
     suffix = Path(path).suffix.lower()
     if suffix == ".pdf":
         return "pdf"
@@ -544,7 +549,9 @@ def build_report_figure(
     )
     image = external if external is not None else record.scattering
     page_w, page_h = _PAGE_INCHES[orientation]
-    fig = Figure(figsize=(page_w, page_h), dpi=_DPI)
+    fig = Figure(
+        figsize=(page_w, page_h), dpi=_DPI, facecolor="white", edgecolor="white"
+    )
     FigureCanvasAgg(fig)
     fitter = _Fitter(fig)
     room = (page_w - 2 * _MARGIN) * _DPI * _WIDTH_SAFETY  # pixels per text line
@@ -740,7 +747,8 @@ def render_partition_report(
         )
 
         def write(tmp_path: str) -> None:
-            fig.savefig(tmp_path, format=fmt)
+            # black text on a light page whatever savefig.facecolor says
+            fig.savefig(tmp_path, format=fmt, facecolor="white", edgecolor="white")
 
         publish_file(
             output,

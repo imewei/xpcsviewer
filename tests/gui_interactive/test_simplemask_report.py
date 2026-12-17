@@ -643,3 +643,15 @@ def test_a_pdf_link_to_a_current_input_is_refused_after_a_load_in_the_dialog(
     w.btn_save_report.click()
     assert later.read_bytes() == before and renders == []
     assert "input file" in status(w)
+
+
+@pytest.mark.parametrize("spelling", ["/", "/."])
+def test_a_dangling_link_spelled_as_a_directory_is_refused_with_a_warning(
+    partition_window, tmp_path, monkeypatch, dialogs, renders, spelling
+):
+    link, target = tmp_path / "r.pdf", tmp_path / "r.target"
+    symlink_or_skip(link, target)
+    pick(monkeypatch, f"{link}{spelling}")
+    partition_window.btn_save_report.click()
+    assert len(dialogs.warnings) == 1 and renders == []
+    assert not target.exists()
