@@ -256,7 +256,9 @@ def _images_equal(a: np.ndarray, b: np.ndarray) -> bool:
         lo, hi, wide = (
             (0.0, 2.0**64, np.uint64) if ka == "u" else (-(2.0**63), 2.0**63, np.int64)
         )
-        f = np.asarray(b, np.float64)
+        # float64 at least, but extended precision keeps its own digits: the
+        # integrality, range and conversion below must not see a float64 copy
+        f = np.asarray(b, np.result_type(b.dtype, np.float64))
         with np.errstate(invalid="ignore"):
             exact = np.isfinite(f) & (f == np.trunc(f)) & (f >= lo) & (f < hi)
         return bool(

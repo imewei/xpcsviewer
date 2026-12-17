@@ -49,6 +49,31 @@ Orientation = Literal["landscape", "portrait"]
 
 _PAGE_INCHES = {"landscape": (11.0, 8.5), "portrait": (8.5, 11.0)}
 _DPI = 150
+_INK = "black"
+_PAPER = "white"
+# Every colour and the TeX switch the report relies on, set explicitly so that no
+# caller style (dark backgrounds, usetex) reaches the text, ticks, axes or page.
+_REPORT_RC: Any = {  # rc_context wants the stub's Literal keys
+    "text.usetex": False,
+    "text.color": _INK,
+    "axes.labelcolor": _INK,
+    "axes.titlecolor": _INK,
+    "axes.edgecolor": _INK,
+    "axes.facecolor": _PAPER,
+    "xtick.color": _INK,
+    "ytick.color": _INK,
+    "xtick.labelcolor": _INK,
+    "ytick.labelcolor": _INK,
+    "grid.color": "0.8",
+    "legend.facecolor": _PAPER,
+    "legend.edgecolor": _INK,
+    "legend.labelcolor": _INK,
+    "patch.edgecolor": _INK,
+    "figure.facecolor": _PAPER,
+    "figure.edgecolor": _PAPER,
+    "savefig.facecolor": _PAPER,
+    "savefig.edgecolor": _PAPER,
+}
 _MARGIN = 0.45  # inches, every side
 _TITLE_PT, _HEAD_PT, _FOOT_PT, _PANEL_PT, _TICK_PT = 11.0, 8.0, 6.5, 8.0, 6.0
 _LINE_SPACING = 1.4
@@ -455,6 +480,7 @@ def _message(ax: Any, fitter: _Fitter, text: str) -> None:
         ha="center",
         va="center",
         fontsize=size,
+        color=_INK,
         parse_math=False,
     )
 
@@ -535,6 +561,32 @@ def build_report_figure(
     orientation: Orientation,
     title: str | None,
 ) -> Figure:
+    """The one-page report as a matplotlib ``Figure`` (no ``pyplot``), drawn in the
+    report's own colours whatever style is active; see ``_build_report_figure``."""
+    with rc_context(_REPORT_RC):
+        return _build_report_figure(
+            record,
+            scattering=scattering,
+            image_registration=image_registration,
+            registration_note=registration_note,
+            image_note=image_note,
+            crop_half_size=crop_half_size,
+            orientation=orientation,
+            title=title,
+        )
+
+
+def _build_report_figure(
+    record: PartitionFile,
+    *,
+    scattering: np.ndarray | None,
+    image_registration: ImageRegistration | None,
+    registration_note: str | None = None,
+    image_note: str | None,
+    crop_half_size: int,
+    orientation: Orientation,
+    title: str | None,
+) -> Figure:
     """The one-page report as a matplotlib ``Figure`` (no ``pyplot``).
 
     The image shown is ``scattering`` when given, else the record's own, else none;
@@ -549,9 +601,7 @@ def build_report_figure(
     )
     image = external if external is not None else record.scattering
     page_w, page_h = _PAGE_INCHES[orientation]
-    fig = Figure(
-        figsize=(page_w, page_h), dpi=_DPI, facecolor="white", edgecolor="white"
-    )
+    fig = Figure(figsize=(page_w, page_h), dpi=_DPI, facecolor=_PAPER, edgecolor=_PAPER)
     FigureCanvasAgg(fig)
     fitter = _Fitter(fig)
     room = (page_w - 2 * _MARGIN) * _DPI * _WIDTH_SAFETY  # pixels per text line
@@ -594,6 +644,7 @@ def build_report_figure(
             fitter.fit(text, size, room, weight=weight),
             fontsize=size,
             fontweight=weight,
+            color=_INK,
             va="top",
             ha="left",
             parse_math=False,
@@ -606,6 +657,7 @@ def build_report_figure(
             (foot - i * line_inches(_FOOT_PT)) / page_h,
             fitter.fit(value, _FOOT_PT, room, prefix=prefix),
             fontsize=_FOOT_PT,
+            color=_INK,
             va="top",
             ha="left",
             parse_math=False,
@@ -625,7 +677,7 @@ def build_report_figure(
     axes = [fig.add_subplot(grid[i // cols, i % cols]) for i in range(6)]
 
     def set_up(ax: Any, panel_title: str) -> None:
-        ax.set_title(panel_title, fontsize=_PANEL_PT)
+        ax.set_title(panel_title, fontsize=_PANEL_PT, color=_INK)
         ax.tick_params(labelsize=_TICK_PT)
 
     def draw_image(ax: Any, data: Any, **kw: Any) -> Any:
@@ -732,9 +784,9 @@ def render_partition_report(
         raise ValueError("confirmed_identity requires replace=True")
     if not replace and os.path.lexists(output):  # a dangling link counts
         raise FileExistsError(f"{output} exists; pass replace=True to replace it")
-    # parse_math=False does not switch the TeX path off: a caller's usetex would
-    # send titles and paths through LaTeX, at measuring and at save time.
-    with rc_context({"text.usetex": False}):
+    # parse_math=False does not switch the TeX path off, and the caller's style
+    # may be dark: the report fixes both, while building and while saving.
+    with rc_context(_REPORT_RC):
         fig = build_report_figure(
             record,
             scattering=scattering,
@@ -748,7 +800,7 @@ def render_partition_report(
 
         def write(tmp_path: str) -> None:
             # black text on a light page whatever savefig.facecolor says
-            fig.savefig(tmp_path, format=fmt, facecolor="white", edgecolor="white")
+            fig.savefig(tmp_path, format=fmt, facecolor=_PAPER, edgecolor=_PAPER)
 
         publish_file(
             output,

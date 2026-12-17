@@ -1432,3 +1432,45 @@ def test_mixed_dtype_image_equality_is_exact(dtype_a, dtype_b, value_a, value_b,
     second = _with_pixels(b, dtype_b, value_b, other=other)
     out = combine_partition_records([first, second], SRC)
     assert (out.scattering is not None) is kept
+
+
+# ------------------------------------------------- review round 4
+
+LD = np.longdouble
+needs_extended = pytest.mark.skipif(
+    np.finfo(np.longdouble).nmant <= 52, reason="longdouble is no wider than float64"
+)
+
+
+@needs_extended
+@pytest.mark.parametrize(
+    ("dtype_a", "value_a", "value_b", "kept"),
+    [
+        (np.uint64, 2**53, LD(2**53), True),
+        (np.uint64, 2**53, LD(2**53) + LD(1), False),
+        (np.uint64, 2**53 + 1, LD(2**53) + LD(1), True),
+        (np.uint64, 2**64 - 1, LD(2**64) - LD(1), True),
+        (np.uint64, 2**64 - 1, LD(2**64), False),
+        (np.uint64, 2**64 - 1, LD(2**64) + LD(1), False),
+        (np.int64, -(2**53) - 1, -LD(2**53) - LD(1), True),
+        (np.int64, -(2**53) - 1, -LD(2**53), False),
+        (np.int64, -3, LD(-3), True),
+        (np.int64, -(2**63), -LD(2**63), True),
+        (np.int64, 2**63 - 1, LD(2**63), False),
+        (np.int64, 2**63 - 1, LD(2**63) - LD(1), True),
+        (np.uint64, 4, LD(4) + LD("0.5"), False),
+        (np.uint64, 4, LD("1e400"), False),
+        (np.uint64, 0, LD("-0.0"), True),
+        (np.int64, 4, LD("nan"), False),
+    ],
+)
+def test_integer_against_extended_precision_images_is_exact(
+    dtype_a, value_a, value_b, kept
+):
+    a = make_record(cols=slice(0, 4), n0=2)
+    b = make_record(cols=slice(4, 8), n0=3)
+    first = _with_pixels(a, dtype_a, value_a, other=10)
+    second = _with_pixels(b, np.longdouble, value_b, other=10)
+    for records in ([first, second], [second, first]):
+        out = combine_partition_records(records, SRC)
+        assert (out.scattering is not None) is kept

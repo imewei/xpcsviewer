@@ -1229,3 +1229,59 @@ def test_dark_rcparams_do_not_hide_the_report_text(record, tmp_path):
     assert (pixels[0, 0] == 255).all()  # the page corner is the report background
     # black text on it: some pixels are dark, so the text is distinguishable
     assert (pixels.sum(axis=2) < 150).any()
+
+
+# ------------------------------------------------- review round 4
+
+
+def _dark_styles():
+    import matplotlib
+    import matplotlib.style
+
+    return {
+        "dark_background": dict(matplotlib.style.library["dark_background"]),
+        "white_text_black_page": {
+            "text.color": "white",
+            "axes.labelcolor": "white",
+            "axes.titlecolor": "white",
+            "xtick.color": "white",
+            "ytick.color": "white",
+            "savefig.facecolor": "black",
+            "figure.facecolor": "black",
+        },
+    }
+
+
+@pytest.mark.parametrize("style", ["dark_background", "white_text_black_page"])
+def test_report_text_stays_dark_on_the_light_page_under_a_dark_style(
+    record, tmp_path, style
+):
+    import matplotlib
+    from matplotlib.colors import to_rgb
+    from PIL import Image
+
+    rc = _dark_styles()[style]
+    with matplotlib.rc_context(rc):
+        fig = build_report_figure(record, **(FIG | dict(title="TITLE")))
+        png = render_partition_report(record, tmp_path / "r.png", title="TITLE")
+        pdf = render_partition_report(record, tmp_path / "r.pdf", title="TITLE")
+    assert pdf.read_bytes()[:4] == b"%PDF"
+    # the colour of every text artist, whichever backend draws it
+    artists = [*fig.texts]
+    for ax in fig.axes:
+        artists += [ax.title, *ax.get_xticklabels(), *ax.get_yticklabels()]
+    for t in artists:
+        if t.get_text():
+            assert sum(to_rgb(t.get_color())) / 3 < 0.5, (t.get_text(), t.get_color())
+    # the header and footer lines of the PNG hold dark pixels on a light page
+    pixels = np.asarray(Image.open(png).convert("L")).astype(int)
+    assert pixels[0, 0] == 255
+    fig.canvas.draw()
+    height = pixels.shape[0]
+    for t in fig.texts:
+        if not t.get_text():
+            continue
+        e = t.get_window_extent(fig.canvas.get_renderer())
+        rows = slice(max(0, int(height - e.y1)), int(height - e.y0) + 1)
+        cols = slice(max(0, int(e.x0)), int(e.x1) + 1)
+        assert (pixels[rows, cols] < 100).any(), t.get_text()
