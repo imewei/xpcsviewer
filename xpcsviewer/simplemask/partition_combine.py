@@ -296,8 +296,18 @@ def _as_float32(image: np.ndarray, name: str) -> np.ndarray:
     return narrow
 
 
+def _as_float64(values: Any, name: str, what: str) -> np.ndarray:
+    """``values`` as the layout's float64; refused if the round trip changes a value
+    by more than ``_close`` allows (extended-range 1e-400 becoming 0.0, 1e400 inf)."""
+    wide = np.asarray(values)
+    narrow = wide.astype(np.float64)
+    if not _all_close(wide, narrow):
+        raise _fail(f"{name}: {what} does not fit float64")
+    return narrow
+
+
 def _offset_prefix(
-    records: Sequence[PartitionFile], prefix: str
+    records: Sequence[PartitionFile], prefix: str, names: Sequence[str]
 ) -> tuple[np.ndarray, tuple[int, int], tuple[np.ndarray, np.ndarray], np.ndarray]:
     """Combined map (narrowed), grid, ``v_list`` pair and index mapping of one
     prefix. Labels are offset by each input's label count ``K`` and grid indices
@@ -307,12 +317,16 @@ def _offset_prefix(
     label_offset = grid_offset = 0
     combined = np.zeros(records[0].mask.shape, np.int64)
     mappings, axis0 = [], []
-    for record in records:
+    for record, name in zip(records, names, strict=True):
         labels = np.asarray(getattr(record, f"{prefix}_roi_map")).astype(np.int64)
         combined += np.where(labels > 0, labels + label_offset, 0)
         grid = np.asarray(getattr(record, f"{prefix}_index_mapping")).astype(np.int64)
         mappings.append((grid // n1 + grid_offset) * n1 + grid % n1)
-        axis0.append(np.asarray(getattr(record, f"{prefix}_v_list")[0], np.float64))
+        axis0.append(
+            _as_float64(
+                getattr(record, f"{prefix}_v_list")[0], name, f"{prefix} dim-0 centres"
+            )
+        )
         label_offset += int(labels.max())
         grid_offset += int(getattr(record, f"{prefix}_num_pts")[0])
     return (
@@ -320,7 +334,11 @@ def _offset_prefix(
         (grid_offset, n1),
         (
             np.concatenate(axis0),
-            np.asarray(getattr(records[0], f"{prefix}_v_list")[1], np.float64),
+            _as_float64(
+                getattr(records[0], f"{prefix}_v_list")[1],
+                names[0],
+                f"{prefix} dim-1 centres",
+            ),
         ),
         np.concatenate(mappings),
     )
@@ -393,8 +411,8 @@ def combine_partition_records(
                 dict(zip(("begin", "end", "total"), agreed, strict=True))
             )
 
-    dynamic = _offset_prefix(records, "dynamic")
-    static = _offset_prefix(records, "static")
+    dynamic = _offset_prefix(records, "dynamic", names)
+    static = _offset_prefix(records, "static", names)
     source_files = {r.source_file for r in records}
     source_file = source_files.pop() if len(source_files) == 1 else ""
     return PartitionFile(

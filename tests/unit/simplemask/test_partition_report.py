@@ -1820,3 +1820,31 @@ def test_registration_compares_extended_range_extra_geometry_unnarrowed(
     else:
         with pytest.raises(PartitionValidationError, match="extra"):
             check_image_registration(extra, meta)
+
+
+# ------------------------------------------------- review round 16
+
+
+@pytest.mark.parametrize(
+    ("path", "shown"),
+    [
+        ("/tmp/run\\left.h5", "run\\left.h5"),  # POSIX: a backslash is a name character
+        ("C:\\data\\left.h5", "left.h5"),
+        ("\\\\server\\share\\left.h5", "left.h5"),
+        ("/tmp/r\u00fcn\\l\u00e9ft.h5", "r\u00fcn\\l\u00e9ft.h5"),
+        ("/tmp/dir/left.h5", "left.h5"),
+    ],
+)
+def test_footer_shows_the_basename_by_the_paths_own_rules(combined_record, path, shown):
+    entries = json.loads(combined_record.attrs["combined_from"])
+    entries[0]["path"] = path
+    record = dataclasses.replace(
+        combined_record,
+        attrs=dict(combined_record.attrs, combined_from=json.dumps(entries)),
+    )
+    texts = _texts(build_report_figure(record, **FIG))
+    # the whole basename, then the digest; nothing of the directory before it
+    assert any(
+        re.fullmatch(rf"combined from: {re.escape(shown)} \([0-9a-f]{{16}}\)", t)
+        for t in texts
+    )

@@ -1770,20 +1770,61 @@ def _with_centre(rec, centre):
 
 @needs_extended
 @pytest.mark.parametrize(
-    ("centre_b", "same"),
+    ("centre_a", "centre_b", "same"),
     [
-        (LD("2e-400"), False),  # both narrow to 0.0 in float64: a 50% difference
-        (LD("1e-400") * (LD(1) + LD("1e-12")), True),
-        (LD("1e-400"), True),
+        (LD("1e-400"), LD("2e-400"), False),  # both read 0.0 in float64: 50% apart
+        (LD("1e-300"), LD("1e-300") * (LD(1) + LD("1e-12")), True),
+        (LD("1e-300"), LD("1e-300"), True),
     ],
 )
-def test_extended_range_dim1_centres_are_compared_in_extended_precision(centre_b, same):
+def test_extended_range_dim1_centres_are_compared_in_extended_precision(
+    centre_a, centre_b, same
+):
     a, b = pair()
-    a, b = _with_centre(a, LD("1e-400")), _with_centre(b, centre_b)
-    if same:
-        combine_partition_records([a, b], SRC)
-    else:
+    a, b = _with_centre(a, centre_a), _with_centre(b, centre_b)
+    if not same:
         refused([a, b], "dim-1 bins differ")
+        return
+    combined = combine_partition_records([a, b], SRC)
+    for centres in (combined.dynamic_v_list[1], combined.static_v_list[1]):
+        assert centres.dtype == np.float64
+        assert centres == pytest.approx(1e-300, rel=1e-9, abs=0)
+
+
+@needs_extended
+def test_equal_centres_that_float64_cannot_hold_are_refused_not_zeroed():
+    a, b = pair()
+    a, b = _with_centre(a, LD("1e-400")), _with_centre(b, LD("1e-400"))
+    message = refused([a, b], "does not fit float64")
+    assert "\n" not in message
+    assert "dim-1 centres" in message and "a.h5" in message
+
+
+@needs_extended
+@pytest.mark.parametrize(
+    ("value", "kept"),
+    [
+        (LD("1e-310"), True),  # subnormal: the round trip stays within 1e-9
+        (LD("1e-320") * (LD(1) + LD("1e-3")), False),  # 1e-3 relative lost
+    ],
+)
+def test_subnormal_centres_are_kept_only_within_tolerance(value, kept):
+    a, b = pair()
+    a, b = _with_centre(a, value), _with_centre(b, value)
+    if not kept:
+        refused([a, b], "does not fit float64")
+        return
+    combined = combine_partition_records([a, b], SRC)
+    assert combined.dynamic_v_list[1][0] == pytest.approx(1e-310, rel=1e-9, abs=0)
+
+
+@needs_extended
+def test_dim0_centres_are_not_zeroed_either():
+    a, b = pair()
+    first = np.array(a.dynamic_v_list[0], dtype=np.longdouble)
+    first[0] = LD("1e-400")
+    a = dataclasses.replace(a, dynamic_v_list=(first, a.dynamic_v_list[1]))
+    assert "dim-0 centres" in refused([a, b], "does not fit float64")
 
 
 @needs_extended

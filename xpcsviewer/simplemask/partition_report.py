@@ -18,8 +18,9 @@ import dataclasses
 import json
 import math
 import os
+import re
 from collections.abc import Iterable, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
 import numpy as np
@@ -198,6 +199,14 @@ def for_report(record: PartitionFile) -> PartitionFile:
     return dataclasses.replace(
         record, attrs={**record.attrs, "layout_version": LAYOUT_VERSION}
     )
+
+
+def _basename(path: str) -> str:
+    """Last component by the rules of the path's own flavour: a drive letter or a
+    leading ``\\\\`` marks a Windows path, anything else is POSIX, where a
+    backslash is an ordinary name character."""
+    windows = re.match(r"[A-Za-z]:|\\\\", path)
+    return (PureWindowsPath(path) if windows else PurePosixPath(path)).name
 
 
 def _escape(text: str) -> str:
@@ -610,7 +619,7 @@ def _footer_lines(
         else:
             for path, digest in entries[:_MAX_LISTED_INPUTS]:
                 base = _shorten(
-                    _escape(os.path.basename(path.replace("\\", "/")) or path),
+                    _escape(_basename(path) or path),
                     _MAX_BASENAME - 1,
                 )
                 lines.append(("combined from: ", f"{base} ({digest[:16]})"))
