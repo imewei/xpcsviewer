@@ -1,0 +1,148 @@
+"""Synthetic partition records and file edits for the combine tests.
+
+``make_record`` and ``make_labeled_record`` build valid ``PartitionFile`` records
+without the kernel (so the occupied bins are exact) and refuse to return one the
+validator rejects, so an invalid fixture fails here and not inside the check
+under test.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from typing import Any
+
+import h5py
+import numpy as np
+
+from xpcsviewer.simplemask.partition_file import PartitionFile, validate_partition
+
+_GEOMETRY = {
+    "beam_center_x": 3.5,
+    "beam_center_y": 3.5,
+    "pixel_size_m": 75e-6,
+    "detector_distance_m": 5.0,
+    "energy_kev": 10.0,
+    "stype": "Transmission",
+    "swing_angle_horizontal": 0.0,
+    "swing_angle_vertical": 0.0,
+}
+_GEOMETRY_SOURCE = json.dumps(
+    dict.fromkeys(("bcx", "bcy", "det_dist", "pix_dim", "energy"), "file"),
+    sort_keys=True,
+)
+
+
+def dim1_centres(n1: int) -> np.ndarray:
+    """The dim-1 bin centres of an ``n1``-wide grid: one fixed array per width.
+
+    Two fixtures of equal width share them, so equal centres are a stated axis
+    and not an accident of the bin counts.
+    """
+    return 10.0 + 5.0 * np.arange(n1, dtype=np.float64)
+
+
+def _checked(record: PartitionFile) -> PartitionFile:
+    validate_partition(record)
+    assert record.blemish.all(), "fixtures start with no bad pixel"
+    return record
+
+
+def make_record(
+    cols: slice,
+    n0: int,
+    n1: int = 1,
+    *,
+    shape: tuple[int, int] = (8, 8),
+    **geometry_overrides: Any,
+) -> PartitionFile:
+    """A valid partition whose mask is the full-height strip ``cols``.
+
+    Dynamic grid ``(n0, n1)``, static grid ``(2 * n0, n1)``; every bin is
+    occupied (labels follow the raster order of the valid pixels), the static
+    bins nest in the dynamic ones, swing 0 and ``stype="Transmission"``.
+    """
+    mask = np.zeros(shape, np.uint8)
+    mask[:, cols] = 1
+    rank = np.cumsum(mask.ravel()) - 1  # raster rank of each valid pixel
+    n_valid = int(mask.sum())
+
+    def labels(count: int) -> np.ndarray:
+        found = np.where(mask.ravel() > 0, 1 + rank * count // n_valid, 0)
+        return found.reshape(shape).astype(np.uint8)
+
+    k_dyn, k_stat = n0 * n1, 2 * n0 * n1
+    assert n_valid >= k_stat, "the strip is too narrow for every bin to be occupied"
+    return _checked(
+        PartitionFile(
+            mask=mask,
+            blemish=np.ones(shape, np.uint8),
+            dynamic_roi_map=labels(k_dyn),
+            static_roi_map=labels(k_stat),
+            dynamic_num_pts=(n0, n1),
+            static_num_pts=(2 * n0, n1),
+            dynamic_v_list=(np.arange(n0, dtype=np.float64), dim1_centres(n1)),
+            static_v_list=(np.arange(2 * n0, dtype=np.float64) / 2, dim1_centres(n1)),
+            dynamic_index_mapping=np.arange(k_dyn),
+            static_index_mapping=np.arange(k_stat),
+            map_names=("q", "phi"),
+            map_units=("1/A", "deg"),
+            geometry=_GEOMETRY | geometry_overrides,
+            source_file="/data/scan.h5",
+            scattering=None,
+            attrs={
+                "partition_options": json.dumps({"mode": "q-phi"}),
+                "geometry_source": _GEOMETRY_SOURCE,
+            },
+            length_unit_source="file",
+        )
+    )
+
+
+def make_labeled_record(
+    labels: np.ndarray,
+    *,
+    n0: int | None = None,
+    index_mapping: Any = None,
+    **geometry_overrides: Any,
+) -> PartitionFile:
+    """``make_record`` with ``labels`` (0 excluded, ``1..K``) as both maps.
+
+    The dtype of ``labels`` is kept, ``mask = labels > 0``, the blemish is all
+    ones, the grid is ``(n0 or K, 1)``, and axis 0 of both ``v_list`` tables is
+    ``arange(n0 or K)`` as float64 (the reader wants floating tables).
+    """
+    labels = np.asarray(labels)
+    k = int(labels.max())
+    bins = n0 or k
+    base = make_record(
+        slice(0, labels.shape[1]), 1, shape=labels.shape, **geometry_overrides
+    )
+    mapping = np.arange(k) if index_mapping is None else np.asarray(index_mapping)
+    axis0 = np.arange(bins, dtype=np.float64)
+    return _checked(
+        dataclasses.replace(
+            base,
+            mask=(labels > 0).astype(np.uint8),
+            dynamic_roi_map=labels,
+            static_roi_map=labels,
+            dynamic_num_pts=(bins, 1),
+            static_num_pts=(bins, 1),
+            dynamic_v_list=(axis0, base.dynamic_v_list[1]),
+            static_v_list=(axis0, base.static_v_list[1]),
+            dynamic_index_mapping=mapping,
+            static_index_mapping=mapping,
+        )
+    )
+
+
+def make_versionless(path: Any) -> None:
+    """Edit a saved file into what upstream writes: metres, no unit attributes on
+    ``pixel_size`` and ``detector_distance``, no ``layout_version``,
+    ``content_sha256`` or ``xpcsviewer_artifact`` attribute."""
+    with h5py.File(path, "r+") as f:
+        q = f["/qmap"]
+        for name in ("pixel_size", "detector_distance"):
+            del q[name].attrs["unit"]
+        for attr in ("layout_version", "content_sha256", "xpcsviewer_artifact"):
+            del q.attrs[attr]

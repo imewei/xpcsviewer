@@ -22,6 +22,11 @@ from typing import Any, Literal
 import h5py
 import numpy as np
 
+from xpcsviewer.simplemask.reader.io_utils import (
+    file_ids,
+    hdf5_inputs,
+    with_real_paths,
+)
 from xpcsviewer.simplemask.utils import (
     PartitionValidationError,
     optimize_integer_array,
@@ -65,6 +70,27 @@ _GEOMETRY_SOURCES = frozenset(("file", "user", "fit"))
 # What a new file must carry besides the writer-owned constants.
 _REQUIRED_ATTRS = ("partition_options", "geometry_source")
 _REQUIRED_GEOMETRY = _GEOMETRY_ATTRS
+# Every dataset ``parse_partition_group`` reads (the reader's dependency inventory
+# lists the files behind each); a test pins this tuple to what the parser asks for.
+_PARTITION_DATASETS = (
+    "mask",
+    "blemish",
+    "dynamic_roi_map",
+    "static_roi_map",
+    "dynamic_num_pts",
+    "static_num_pts",
+    "dynamic_v_list_dim0",
+    "dynamic_v_list_dim1",
+    "static_v_list_dim0",
+    "static_v_list_dim1",
+    "dynamic_index_mapping",
+    "static_index_mapping",
+    "map_names",
+    "map_units",
+    *_SCALAR_UNITS,
+    "source_file",
+    "scattering",
+)
 # geometry key -> dataset
 _GEOMETRY_KEYS = frozenset(
     (
@@ -771,12 +797,73 @@ def parse_partition_group(
     return record
 
 
-def read_partition_file(
-    path: str | os.PathLike[str], *, length_unit: Literal["m", "mm"] | None = None
-) -> PartitionFile:
-    """Read and validate the ``/qmap`` group of the partition file at ``path``.
+def _handle_identity(f: h5py.File) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of the file behind the open handle ``f``.
 
-    Every failure names ``path``.
+    ``None`` where the driver exposes no POSIX descriptor (the caller then has
+    only the pathname to go on).
+    """
+    try:
+        st = os.fstat(f.id.get_vfd_handle())
+    except (OSError, TypeError, ValueError, AttributeError):
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _path_identity(path: str) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):  # gone, or a name that is not a path
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _inventory(
+    f: h5py.File, qmap: h5py.Group, name: str
+) -> tuple[tuple[str, ...], tuple[tuple[int, int], ...], bool]:
+    """Pathnames and ids of every file read for ``/qmap``, and completeness.
+
+    The outer pathname and the open handle's identity come first. The pathname
+    must still name the handle's file. Raises ``PartitionValidationError``.
+    """
+    spelled = name if os.path.isabs(name) else os.path.join(os.getcwd(), name)
+    opened = _handle_identity(f)
+    if opened is not None and _path_identity(spelled) != opened:
+        raise _fail("the file no longer exists under this name, or another file does")
+    files: list[str] = []
+    complete = True
+    for target in (
+        "/qmap",
+        *(f"/qmap/{n}" for n in _PARTITION_DATASETS if _link_exists(qmap, n)),
+    ):
+        try:
+            found, ok = hdf5_inputs(f, target)
+        except KeyError:  # a dangling link: name the dataset like the parser does
+            raise _fail(
+                f"{target.rpartition('/')[2]}: dataset is missing or its link is "
+                "dangling"
+            ) from None
+        files += found
+        complete = complete and ok
+    paths = with_real_paths(dict.fromkeys([name, *files]))
+    ids = file_ids(paths)
+    if opened is not None:
+        ids = tuple(dict.fromkeys([opened, *ids]))
+    return paths, ids, complete
+
+
+def _read_partition(
+    path: str | os.PathLike[str],
+    length_unit: Literal["m", "mm"] | None,
+    *,
+    inventory: bool,
+) -> tuple[PartitionFile, tuple[str, ...], tuple[tuple[int, int], ...], bool]:
+    """One open and one parse of ``path``; every failure names the file.
+
+    With ``inventory`` the files behind the partition are listed first and their
+    ``(st_dev, st_ino)`` compared, path by path, before and after the read: a
+    file renamed or replaced meanwhile refuses the input. Without it nothing is
+    listed and the last three results are empty (``True`` for complete).
     """
     name = os.fspath(path)
     try:
@@ -789,7 +876,21 @@ def read_partition_file(
                 )
                 missing.names_file = True
                 raise missing from None
-            return parse_partition_group(qmap, length_unit=length_unit)
+            if not inventory:
+                return (
+                    parse_partition_group(qmap, length_unit=length_unit),
+                    (),
+                    (),
+                    True,
+                )
+            paths, ids, complete = _inventory(f, qmap, name)
+            before = [_path_identity(p) for p in paths]
+            record = parse_partition_group(qmap, length_unit=length_unit)
+            if [_path_identity(p) for p in paths] != before:
+                raise _fail(
+                    "a file it reads from was renamed or replaced during the read"
+                )
+            return record, paths, ids, complete
     except PartitionValidationError as exc:
         if getattr(exc, "names_file", False):
             raise
@@ -799,3 +900,31 @@ def read_partition_file(
         if type(exc) is OSError:
             raise OSError(f"{name}: {exc}") from exc
         raise
+
+
+def read_partition_file(
+    path: str | os.PathLike[str], *, length_unit: Literal["m", "mm"] | None = None
+) -> PartitionFile:
+    """Read and validate the ``/qmap`` group of the partition file at ``path``.
+
+    Every failure names ``path``.
+    """
+    return _read_partition(path, length_unit, inventory=False)[0]
+
+
+def read_partition_with_inputs(
+    path: str | os.PathLike[str], *, length_unit: Literal["m", "mm"] | None = None
+) -> tuple[PartitionFile, tuple[str, ...], tuple[tuple[int, int], ...], bool]:
+    """``read_partition_file`` plus the files it was read from.
+
+    Returns ``(record, paths, file_ids, complete)``. ``paths`` starts with
+    ``path`` joined to the working directory (``..`` kept) and lists the real
+    path of each file, then every file HDF5 opened to reach ``/qmap`` and the
+    datasets the parser reads (external links, external storage, virtual
+    sources); ``file_ids`` are their ``(st_dev, st_ino)``, the open handle's
+    first. ``complete`` is False when a virtual dataset or an unresolved link
+    means the list may be short. A listed file renamed or replaced during the
+    read raises ``PartitionValidationError`` (the window between the listing
+    and the read stays open: a stated limit).
+    """
+    return _read_partition(path, length_unit, inventory=True)

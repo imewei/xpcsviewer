@@ -5,6 +5,7 @@ import h5py
 import numpy as np
 import pytest
 
+from xpcsviewer.simplemask.partition_file import write_partition_file
 from xpcsviewer.simplemask.reader.beamlines.aps_8idi import METADATA_KEYMAPS
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 
@@ -122,3 +123,13 @@ def kernel4_with_blemish(kernel4, tmp_path):  # blemish layer masks pixel (0, 0)
         str(tmp_path / "b.h5"), "/qmap/mask", source="b.h5:/qmap/mask"
     )
     return kernel4
+
+
+@pytest.fixture
+def save(tmp_path):
+    def _save(rec, name):  # writes tmp_path / name; returns the Path
+        path = tmp_path / name
+        write_partition_file(rec, path)
+        return path
+
+    return _save
