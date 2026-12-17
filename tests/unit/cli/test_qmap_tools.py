@@ -718,3 +718,38 @@ def test_interrupt_exits_130(command):
     )
     assert r.returncode == 130, r.stderr[-500:]
     assert f"{command}: interrupted" in r.stderr
+
+
+# ------------------------------------------------- review round 1
+
+
+def test_report_empty_output_name_is_refused_not_defaulted(
+    tmp_path, saved_file, capsys
+):
+    assert run_report(["qmap-report", str(saved_file), "-o", ""]) == 1
+    assert not saved_file.with_suffix(".pdf").exists()
+    assert "qmap-report: report file name must end in" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", [".", "..", "sub/"])
+def test_report_input_without_a_derivable_name_exits_one(
+    tmp_path, name, capsys, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sub").mkdir()
+    assert run_report(["qmap-report", name]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("qmap-report: "), err
+    assert len(err.strip().splitlines()) == 1, err
+    assert list(tmp_path.glob("*.pdf")) == []
+
+
+def test_report_dot_input_through_the_real_entry_point(tmp_path):
+    done = subprocess.run(
+        [sys.executable, "-m", "xpcsviewer.cli_main", "qmap-report", "."],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+    )
+    assert done.returncode == 1, done.stderr
+    assert done.stderr.startswith("qmap-report: ")

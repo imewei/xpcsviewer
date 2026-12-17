@@ -1102,3 +1102,55 @@ def test_a_non_real_scattering_image_is_refused(record, tmp_path, bad):
             record, tmp_path / "r.pdf", scattering=bad, image_registration="registered"
         )
     assert list(tmp_path.iterdir()) == []
+
+
+# ------------------------------------------------- review round 1
+
+
+def test_detector_images_ignore_the_image_origin_rcparam():
+    import matplotlib
+
+    rec = make_record(cols=slice(0, 8), n0=2, beam_center_x=3.5, beam_center_y=3.5)
+    img = np.ones((8, 8))
+    img[3, :] = 10.0  # row 3 bright, row 4 dim: asymmetric crop of rows 3 and 4
+    img[4, :] = 1.0
+    kw = FIG | dict(
+        scattering=img,
+        image_registration="registered",
+        image_note="n",
+        crop_half_size=1,
+    )
+    with matplotlib.rc_context({"image.origin": "lower"}):
+        fig = build_report_figure(rec, **kw)
+        fig.canvas.draw()
+    shown = [im for ax in fig.axes for im in ax.images]
+    assert len(shown) >= 5
+    assert {im.origin for im in shown} == {"upper"}
+    crop = _panel(fig, CROP_TITLE)
+    rgba = np.asarray(fig.canvas.buffer_rgba())[..., :3].astype(float)
+
+    def pixel(x, y):  # data coordinates -> rendered colour (y down on screen)
+        px, py = crop.transData.transform((x, y))
+        return rgba[int(round(fig.bbox.height - py)), int(round(px))]
+
+    # the first crop row (3, bright) is the upper one on screen
+    assert pixel(3.0, 3.0).sum() > pixel(3.0, 4.0).sum() + 100
+    # and the marker sits between the rows, where the geometry says
+    mx, my = crop.lines[0].get_xydata()[0]
+    assert (mx, my) == (3.5, 3.5)
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf")])
+@pytest.mark.parametrize("key", ["energy", "det_dist", "pix_dim"])
+def test_registration_refuses_nonfinite_numeric_fields(record, key, bad):
+    with pytest.raises(PartitionValidationError):
+        check_image_registration(record, kernel_meta(record) | {key: bad})
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf")])
+def test_registration_refuses_nonfinite_extra_geometry(record, bad):
+    extra = dataclasses.replace(
+        record, geometry=dict(record.geometry) | {"incident_angle": 0.2}
+    )
+    with pytest.raises(PartitionValidationError, match="incident_angle"):
+        check_image_registration(extra, kernel_meta(record) | {"incident_angle": bad})

@@ -1617,3 +1617,28 @@ def test_build_qmap_report_name_that_is_a_mask_backing_file_is_protected_by_path
     argv = [str(raw), "-o", str(out), "--mask", str(tmp_path / "m.h5")]
     assert run([*argv, "--report", str(backing), "--overwrite", *BINS]) == 1
     assert backing.read_bytes() == before and not out.exists()
+
+
+def test_build_qmap_empty_report_name_is_refused_through_the_entry_point(tmp_path, raw):
+    out = tmp_path / "q.h5"
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "xpcsviewer.cli_main",
+            "build-qmap",
+            str(raw),
+            "-o",
+            str(out),
+            "--report",
+            "",
+            *BINS,
+            *GEOMETRY,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 1, done.stderr
+    assert "report file name must end in .pdf or .png" in done.stderr
+    assert not out.exists()
+    assert not list(tmp_path.glob("*.pdf")) and not list(tmp_path.glob("*.png"))

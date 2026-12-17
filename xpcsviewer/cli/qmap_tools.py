@@ -174,7 +174,13 @@ def run_combine_qmap(args: argparse.Namespace) -> int:
 def run_qmap_report(args: argparse.Namespace) -> int:
     """Run ``qmap-report``: 0 on success, 1 on any failure."""
     command = "qmap-report"
-    out = args.output or str(Path(args.qmap).with_suffix(".pdf"))
+    if args.output is not None:  # an empty name must reach report_format
+        out = args.output
+    else:
+        try:
+            out = str(Path(args.qmap).with_suffix(".pdf"))
+        except ValueError:  # "." or "": no file name to derive one from
+            return _fail(command, f"{args.qmap!r}: no report name to derive; pass -o")
     try:
         from xpcsviewer.simplemask.partition_report import (
             check_image_registration,

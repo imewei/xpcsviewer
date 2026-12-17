@@ -609,3 +609,37 @@ def test_other_renderer_errors_are_reported_not_raised(
         partition_window
     )
     assert not dst.exists()
+
+
+# ------------------------------------------------------- review round 1
+
+
+def test_a_pdf_link_to_a_former_only_input_is_accepted_after_a_load_in_the_dialog(
+    loaded, tmp_path, monkeypatch, renders, dialogs
+):
+    dialogs.answer = YES  # discard the loaded mask: the load in the dialog proceeds
+    w = loaded.window
+    later = _write_raw_scan(tmp_path / "later.h5", np.full((8, 8), 30.0))
+    link = tmp_path / "former.pdf"
+    symlink_or_skip(link, loaded.raw)  # belonged only to the previous dataset
+    assert str(loaded.raw) in w._protected_paths()
+    pick(monkeypatch, link, before=lambda: install_raw(w, later))
+    w.btn_save_report.click()
+    assert str(loaded.raw) not in w._protected_paths()  # the premise
+    assert len(renders) == 1, status(w)
+    assert link.is_symlink() or link.read_bytes().startswith(PDF_MAGIC)
+
+
+def test_a_pdf_link_to_a_current_input_is_refused_after_a_load_in_the_dialog(
+    loaded, tmp_path, monkeypatch, renders, dialogs
+):
+    dialogs.answer = YES  # discard the loaded mask: the load in the dialog proceeds
+    w = loaded.window
+    later = Path(_write_raw_scan(tmp_path / "later.h5", np.full((8, 8), 30.0)))
+    link = tmp_path / "current.pdf"
+    symlink_or_skip(link, later)
+    before = later.read_bytes()
+    pick(monkeypatch, link, before=lambda: install_raw(w, later))
+    w.btn_save_report.click()
+    assert later.read_bytes() == before and renders == []
+    assert "input file" in status(w)

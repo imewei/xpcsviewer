@@ -157,7 +157,8 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             PartitionValidationError,
             RawDataReadError,
         )
-        if args.report:  # first, so a bad name fails before anything is read or written
+        # first, so a bad name fails before anything is read or written
+        if args.report is not None:
             from xpcsviewer.simplemask.partition_report import (
                 for_report,
                 report_format,
@@ -230,7 +231,7 @@ def run_build_qmap(args: argparse.Namespace) -> int:
                 "datasets or unresolved links); write to a new file instead of "
                 "using --overwrite"
             )
-        if args.report:
+        if args.report is not None:
             # Everything above only read. Both outputs are checked against every
             # input (the mask's and the sidecar's files too) and each other.
             inputs = list(
@@ -276,13 +277,13 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             )
         except PartitionValidationError as exc:
             return _fail(f"{args.output}: {exc}")
-        if args.report:  # right after the save: the file as published
+        if args.report is not None:  # right after the save: the file as published
             out_ids = file_ids([args.output])
         record = cast(dict, kernel.partition_options)
         notes = excluded_notes(record["excluded_pixels"], first)
         if notes:
             print(f"build-qmap: {'. '.join(notes)}", file=sys.stderr)
-        if args.report:
+        if args.report is not None:
             # The saved partition is an input of the renderer, so a report name that
             # now resolves to it is refused and the partition stays intact. A failure
             # from here on leaves the partition published.

@@ -615,6 +615,11 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             if report_path is None:
                 return None
             file_path = report_path
+            # Collected after the dialog, like the record: a load may have finished.
+            inputs = [
+                *self._protected_paths(),
+                *(self.kernel.mask_inputs if self.kernel else ()),
+            ]
         elif not file_path.lower().endswith(suffixes):
             file_path += suffixes[0]
 

@@ -283,7 +283,12 @@ def _meta_number(meta: Mapping[str, Any], key: str) -> float:
 
 
 def _relatively_close(a: float, b: float, rtol: float) -> bool:
-    return abs(a - b) <= rtol * max(abs(a), abs(b))  # False for NaN
+    # inf <= rtol * inf would pass: both operands must be finite (False for NaN too)
+    return (
+        math.isfinite(a)
+        and math.isfinite(b)
+        and abs(a - b) <= rtol * max(abs(a), abs(b))
+    )
 
 
 def check_image_registration(
@@ -616,7 +621,9 @@ def build_report_figure(
         ax.tick_params(labelsize=_TICK_PT)
 
     def draw_image(ax: Any, data: Any, **kw: Any) -> Any:
-        shown = ax.imshow(data, interpolation="nearest", aspect="equal", **kw)
+        shown = ax.imshow(
+            data, interpolation="nearest", aspect="equal", origin="upper", **kw
+        )
         ax.set_autoscale_on(False)  # the marker must not move the limits
         ax.plot([centre_x], [centre_y], "+", color="red", markersize=8)
         return shown
