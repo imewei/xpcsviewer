@@ -40,6 +40,7 @@ from xpcsviewer.simplemask.partition_file import (
 from xpcsviewer.simplemask.utils import PartitionValidationError
 from xpcsviewer.utils.atomic_publish import (
     FileIdentity,
+    check_destination,
     check_file_name,
     publish_file,
 )
@@ -780,6 +781,7 @@ def render_partition_report(
     """
     validate_partition(record)
     fmt = report_format(output)
+    check_destination(output)  # before the lexists test below
     if confirmed_identity is not None and not replace:
         raise ValueError("confirmed_identity requires replace=True")
     if not replace and os.path.lexists(output):  # a dangling link counts

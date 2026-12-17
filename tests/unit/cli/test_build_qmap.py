@@ -1691,3 +1691,35 @@ def test_build_qmap_destination_spelled_as_a_directory_is_refused(
     assert run(argv) == 1
     assert not target.exists()
     assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+# ------------------------------------------------- review round 6
+
+
+@pytest.mark.parametrize("which", ["output", "report"])
+def test_build_qmap_destination_through_a_missing_parent_is_refused(
+    tmp_path, raw, which
+):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
+    name = {"output": "q.h5", "report": "r.pdf"}[which]
+    link, target = tmp_path / name, tmp_path / f"{name}.target"
+    symlink_or_skip(link, target)
+    names = {"output": str(tmp_path / "q2.h5"), "report": str(tmp_path / "r2.pdf")}
+    names[which] = f"{tmp_path}/missing/../{name}"
+    before = sorted(p.name for p in tmp_path.iterdir())
+    argv = [str(raw), "-o", names["output"], "--report", names["report"], *BINS]
+    assert run(argv) == 1
+    assert not target.exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+def test_build_qmap_destinations_with_a_real_parent_still_export(
+    tmp_path, raw, monkeypatch
+):
+    (tmp_path / "sub").mkdir()
+    monkeypatch.chdir(tmp_path)
+    argv = [str(raw), "-o", "sub/../q.h5", "--report", "sub/../r.pdf", *BINS]
+    assert run(argv) == 0
+    assert (tmp_path / "q.h5").stat().st_size > 0
+    assert (tmp_path / "r.pdf").stat().st_size > 0

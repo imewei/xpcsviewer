@@ -60,6 +60,27 @@ def check_file_name(path: str | os.PathLike[str]) -> None:
         )
 
 
+def check_destination(path: str | os.PathLike[str]) -> None:
+    """``check_file_name`` plus: the parent must be a directory as the OS resolves
+    the spelling (``''`` is the working directory).
+
+    ``missing/../link`` fails in the OS (so ``os.path.lexists`` says absent) but
+    ``os.path.realpath`` collapses it lexically to ``link``, whose dangling target
+    would then be created. Symlinked parents and real ``..`` components pass.
+
+    Raises:
+        ValueError: ``path`` is spelled as a directory, or its parent is not one.
+    """
+    check_file_name(path)
+    text = os.fspath(path)
+    parent = os.path.dirname(text)
+    if not os.path.isdir(parent or "."):
+        raise ValueError(
+            f"{text!r}: its parent {parent!r} is not an existing directory as "
+            "spelled (a '..' after a missing name is not collapsed)"
+        )
+
+
 def publish_file(
     destination: str | os.PathLike[str],
     write: Callable[[str], None],

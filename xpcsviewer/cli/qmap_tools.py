@@ -188,9 +188,11 @@ def run_qmap_report(args: argparse.Namespace) -> int:
             report_format,
         )
         from xpcsviewer.simplemask.utils import PartitionValidationError
+        from xpcsviewer.utils.atomic_publish import check_destination
 
         try:
             report_format(out)  # before anything is read
+            check_destination(out)
         except ValueError as exc:
             return _fail(command, str(exc))
         if not args.overwrite and os.path.lexists(out):  # a dangling link counts

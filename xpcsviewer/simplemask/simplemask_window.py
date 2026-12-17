@@ -90,7 +90,7 @@ from xpcsviewer.simplemask.ui.simplemask_ui import (
 from xpcsviewer.simplemask.utils import PartitionValidationError
 from xpcsviewer.utils.atomic_publish import (
     FileIdentity,
-    check_file_name,
+    check_destination,
     file_identity,
 )
 from xpcsviewer.utils.export_guard import ExportCollisionError, ExportGuard
@@ -659,7 +659,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         """
         try:
             # before the suffix: "dir/." has the name "dir" and would become "dir/..pdf"
-            check_file_name(file_path)
+            check_destination(file_path)
         except ValueError as exc:
             QMessageBox.warning(self, "Report Not Saved", str(exc))
             return None

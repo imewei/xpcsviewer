@@ -815,3 +815,103 @@ def test_combine_destination_spelled_as_a_directory_is_refused(
     assert not target.exists()
     assert sorted(p.name for p in tmp_path.iterdir()) == before
     assert "combine-qmap: " in capsys.readouterr().err
+
+
+# ------------------------------------------------- review round 6
+
+
+def test_report_destination_through_a_missing_parent_is_refused(
+    tmp_path, saved_file, capsys
+):
+    link, target = _dangling(tmp_path, "r.pdf")
+    before = sorted(p.name for p in tmp_path.iterdir())
+    spelled = f"{tmp_path}/missing/../r.pdf"
+    assert run_report(["qmap-report", str(saved_file), "-o", spelled]) == 1
+    assert not target.exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+    assert "missing" in capsys.readouterr().err
+
+
+def test_combine_destination_through_a_missing_parent_is_refused(
+    tmp_path, two_files, capsys
+):
+    link, target = _dangling(tmp_path, "c.h5")
+    before = sorted(p.name for p in tmp_path.iterdir())
+    spelled = f"{tmp_path}/missing/../c.h5"
+    assert run_combine(["combine-qmap", *two_files, "-o", spelled]) == 1
+    assert not target.exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+    assert "missing" in capsys.readouterr().err
+
+
+def test_destinations_with_a_real_parent_still_export(
+    tmp_path, saved_file, two_files, monkeypatch
+):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "real").mkdir()
+    symlink_or_skip(tmp_path / "linkdir", tmp_path / "real")
+    monkeypatch.chdir(tmp_path)
+    for out in (
+        f"{tmp_path}/sub/../a.pdf",
+        f"{tmp_path}/linkdir/b.pdf",
+        "sub/../c.pdf",  # a relative path with a real ..
+        "d.pdf",  # parent is the working directory
+    ):
+        assert run_report(["qmap-report", str(saved_file), "-o", out]) == 0, out
+    assert run_combine(["combine-qmap", *two_files, "-o", "sub/../c.h5"]) == 0
+    for name in ("a.pdf", "c.pdf", "d.pdf", "c.h5"):
+        assert (tmp_path / name).stat().st_size > 0
+    assert (tmp_path / "real" / "b.pdf").stat().st_size > 0
+
+
+def _qmap_as(tmp_path, name, kind):
+    """A file whose ``/qmap`` is a dataset (kind "dataset") or a soft link to a
+    group ("soft") or absent ("missing")."""
+    path = tmp_path / name
+    with h5py.File(path, "w") as f:
+        if kind == "dataset":
+            f["qmap"] = np.zeros(3)
+        elif kind == "soft":
+            f["elsewhere"] = np.zeros(1)  # a soft link to a dataset
+            f["qmap"] = h5py.SoftLink("/elsewhere")
+        else:
+            f.create_group("other")
+    return path
+
+
+@pytest.mark.parametrize("kind", ["dataset", "soft", "missing"])
+def test_a_non_group_qmap_is_refused_naming_the_file(tmp_path, two_files, capsys, kind):
+    bad = _qmap_as(tmp_path, f"{kind}.h5", kind)
+    assert run_report(["qmap-report", str(bad), "-o", str(tmp_path / "r.pdf")]) == 1
+    err = capsys.readouterr().err
+    assert f"{kind}.h5" in err and "/qmap" in err and "AttributeError" not in err
+    assert run_combine(["combine-qmap", two_files[0], str(bad), "-o", "c.h5"]) == 1
+    err = capsys.readouterr().err
+    assert f"{kind}.h5" in err and "/qmap" in err and "AttributeError" not in err
+    assert not (tmp_path / "r.pdf").exists()
+
+
+@pytest.mark.parametrize("kind", ["dataset", "soft", "missing"])
+def test_read_with_inputs_refuses_a_non_group_qmap_naming_the_file(tmp_path, kind):
+    from xpcsviewer.simplemask.partition_file import read_partition_with_inputs
+    from xpcsviewer.simplemask.utils import PartitionValidationError
+
+    bad = _qmap_as(tmp_path, f"{kind}.h5", kind)
+    with pytest.raises(
+        PartitionValidationError, match=rf"{kind}\.h5.*/qmap|/qmap.*{kind}\.h5"
+    ):
+        read_partition_with_inputs(bad)
+
+
+def test_a_soft_link_to_a_group_qmap_still_reads(tmp_path, saved_file):
+    from xpcsviewer.simplemask.partition_file import read_partition_with_inputs
+
+    path = tmp_path / "soft_group.h5"
+    with h5py.File(path, "w") as f:
+        f.create_group("holder")
+        f["holder/qmap"] = h5py.ExternalLink(saved_file.name, "/qmap")
+        f["qmap"] = h5py.SoftLink("/holder/qmap")
+    record, paths, _, _ = read_partition_with_inputs(path)
+    assert record.mask.shape == (8, 8) and str(saved_file) in paths

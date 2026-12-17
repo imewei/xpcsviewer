@@ -870,10 +870,11 @@ def _read_partition(
         with h5py.File(path, "r") as f:
             try:
                 qmap = f["/qmap"]
+                problem = None if isinstance(qmap, h5py.Group) else "not a group"
             except KeyError:
-                missing = _fail(
-                    f"/qmap: group not found in {name} (or its link is dangling)"
-                )
+                problem = "group not found (or its link is dangling)"
+            if problem is not None:  # a dataset would fail later on .get()
+                missing = _fail(f"/qmap: {problem} in {name}")
                 missing.names_file = True
                 raise missing from None
             if not inventory:

@@ -28,7 +28,7 @@ from xpcsviewer.simplemask.partition_file import (
     write_partition_file,
 )
 from xpcsviewer.simplemask.utils import PartitionValidationError, optimize_integer_array
-from xpcsviewer.utils.atomic_publish import check_file_name
+from xpcsviewer.utils.atomic_publish import check_destination
 
 _RTOL = 1e-9
 # Compared exactly (the others, numbers, within _RTOL); a string is always exact.
@@ -445,7 +445,7 @@ def combine_partition_files(
             incompatible input, or ``replace`` with an unlistable dependency.
         ExportCollisionError: ``output`` is one of the inputs or their targets.
     """
-    check_file_name(output)  # before the lexists test: "link/" resolves the link
+    check_destination(output)  # before the lexists test: "link/" resolves the link
     if not replace and os.path.lexists(output):  # a dangling link counts
         raise FileExistsError(f"{output} exists; pass replace=True to replace it")
     paths = [os.fspath(p) for p in inputs]  # a generator is spent by one pass

@@ -1285,3 +1285,20 @@ def test_report_text_stays_dark_on_the_light_page_under_a_dark_style(
         rows = slice(max(0, int(height - e.y1)), int(height - e.y0) + 1)
         cols = slice(max(0, int(e.x0)), int(e.x1) + 1)
         assert (pixels[rows, cols] < 100).any(), t.get_text()
+
+
+# ------------------------------------------------- review round 6
+
+
+def test_check_destination_requires_the_parent_to_resolve_as_spelled(
+    tmp_path, monkeypatch
+):
+    from xpcsviewer.utils.atomic_publish import check_destination as check_file_name
+
+    (tmp_path / "sub").mkdir()
+    monkeypatch.chdir(tmp_path)
+    for ok in ("r.pdf", "sub/r.pdf", "sub/../r.pdf", f"{tmp_path}/sub/../r.pdf"):
+        check_file_name(ok)
+    for bad in ("missing/r.pdf", "missing/../r.pdf", f"{tmp_path}/missing/../r.pdf"):
+        with pytest.raises(ValueError, match="missing"):
+            check_file_name(bad)
