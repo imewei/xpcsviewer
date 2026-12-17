@@ -1178,3 +1178,150 @@ def test_layout_version_must_agree_where_both_state_one():
     assert "a.h5" in msg and "b.h5" in msg
     for records in ([versioned(a, 1), b], [a, versioned(b, 1)]):
         assert combine_partition_records(records, SRC).dynamic_num_pts == (5, 1)
+
+
+# ----------------------------------------------------------------------------
+# Review follow-ups: refusals that no earlier test guarded
+# ----------------------------------------------------------------------------
+
+
+def test_blemish_conflict_in_the_reverse_direction_is_refused(tmp_path, save):
+    a = make_labeled_record(labelled((0, 0, 1), (0, 1, 2)))
+    b = make_labeled_record(labelled((1, 0, 1), (1, 1, 2)))
+    bad = a.blemish.copy()
+    bad[1, 0] = 0  # a's blemish marks pixel (1, 0), which b's mask keeps, as bad
+    pa, pb = save(dataclasses.replace(a, blemish=bad), "a.h5"), save(b, "b.h5")
+    with pytest.raises(PartitionValidationError, match=r"1 pixels") as err:
+        combine_partition_files([pa, pb], tmp_path / "c.h5")
+    assert "1 pixels valid in b.h5 are bad in the blemish of a.h5" in str(err.value)
+    assert not (tmp_path / "c.h5").exists()
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_dangling_symlink_output_is_refused_without_replace(tmp_path, save):
+    a = save(make_record(cols=slice(0, 4), n0=2), "a.h5")
+    b = save(make_record(cols=slice(4, 8), n0=3), "b.h5")
+    target = tmp_path / "elsewhere.h5"  # does not exist: the link dangles
+    out = tmp_path / "c.h5"
+    out.symlink_to(target)
+    with pytest.raises(FileExistsError):
+        combine_partition_files([a, b], out)
+    assert not target.exists() and out.is_symlink()
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_input_count_is_checked_before_any_input_is_opened(tmp_path):
+    with pytest.raises(PartitionValidationError, match="at least two"):
+        combine_partition_files([tmp_path / "missing.h5"], tmp_path / "c.h5")
+
+
+def test_hard_link_aliases_swapped_during_the_read_are_refused(
+    tmp_path, save, monkeypatch
+):
+    """Listed ids are [A, A, B, B] before and [A, B, A, B] after; no dedup may hide it."""
+    src = save(make_record(cols=slice(0, 4), n0=2), "src.h5")
+    record = read_partition_file(src)
+    first, second = tmp_path / "first.h5", tmp_path / "second.h5"
+    with h5py.File(first, "w") as f:
+        f["mask"], f["blemish"] = record.mask, record.blemish
+    with h5py.File(second, "w") as f:
+        f["dynamic_roi_map"] = record.dynamic_roi_map
+        f["static_roi_map"] = record.static_roi_map
+    names = {}
+    for key, source in (("a1", first), ("a2", first), ("b1", second), ("b2", second)):
+        names[key] = tmp_path / f"{key}.h5"
+        os.link(source, names[key])
+    first.unlink()
+    second.unlink()
+    outer = save(make_record(cols=slice(0, 4), n0=2), "outer.h5")
+    with h5py.File(outer, "r+") as f:
+        for dataset, key in (
+            ("mask", "a1"),
+            ("blemish", "a2"),
+            ("dynamic_roi_map", "b1"),
+            ("static_roi_map", "b2"),
+        ):
+            del f["/qmap"][dataset]
+            f["/qmap"][dataset] = h5py.ExternalLink(names[key].name, f"/{dataset}")
+    other = save(make_record(cols=slice(4, 8), n0=3), "other.h5")
+    assert read_partition_with_inputs(outer)[3] is True
+    fired = []
+
+    def swap():  # a2 and b1 trade places: the inode order becomes A, B, A, B
+        if not fired:
+            fired.append(1)
+            spare = tmp_path / "spare"
+            os.rename(names["a2"], spare)
+            os.rename(names["b1"], names["a2"])
+            os.rename(spare, names["b1"])
+
+    _after_parse(monkeypatch, swap)
+    with pytest.raises(PartitionValidationError, match="outer.h5"):
+        combine_partition_files([outer, other], tmp_path / "c.h5")
+    assert fired and not (tmp_path / "c.h5").exists()
+
+
+def test_asymmetric_prefixes_first_input_has_unoccupied_grid_bins(tmp_path, save):
+    """Like the asymmetric round trip, but the first input has K < n0 in both
+    prefixes, so labels (offset by K) and grid indices (offset by n0) differ."""
+
+    def labels(cells):
+        m = np.zeros((8, 8), np.uint8)
+        for (r, c), v in cells.items():
+            m[r, c] = v
+        return m
+
+    def build(dyn_cells, stat_cells, dyn_grid, stat_grid, dyn_map, stat_map, d0, s0):
+        dyn, stat = labels(dyn_cells), labels(stat_cells)
+        return dataclasses.replace(
+            make_record(cols=slice(0, 4), n0=1),
+            mask=(dyn > 0).astype(np.uint8),
+            dynamic_roi_map=dyn,
+            static_roi_map=stat,
+            dynamic_num_pts=dyn_grid,
+            static_num_pts=stat_grid,
+            dynamic_v_list=(np.array(d0, np.float64), dim1_centres(dyn_grid[1])),
+            static_v_list=(np.array(s0, np.float64), dim1_centres(stat_grid[1])),
+            dynamic_index_mapping=np.array(dyn_map),
+            static_index_mapping=np.array(stat_map),
+        )
+
+    a = build(  # dynamic K=3 on a (4, 2) grid, static K=4 on a (5, 3) grid
+        {(0, 0): 1, (0, 1): 1, (0, 2): 2, (0, 3): 3},
+        {(0, 0): 1, (0, 1): 2, (0, 2): 3, (0, 3): 4},
+        (4, 2),
+        (5, 3),
+        [0, 2, 5],
+        [1, 4, 7, 11],
+        [0.5, 1.5, 2.5, 3.5],
+        [0.0, 1.0, 2.0, 3.0, 4.0],
+    )
+    b = build(  # dynamic K=3 on a (2, 2) grid, static K=5 on a (3, 3) grid
+        {(1, 0): 1, (1, 1): 2, (1, 2): 2, (1, 3): 3, (1, 4): 3},
+        {(1, 0): 1, (1, 1): 2, (1, 2): 3, (1, 3): 4, (1, 4): 5},
+        (2, 2),
+        (3, 3),
+        [0, 1, 3],
+        [0, 2, 3, 6, 8],
+        [10.0, 11.0],
+        [20.0, 21.0, 22.0],
+    )
+    combine_partition_files([save(a, "a.h5"), save(b, "b.h5")], tmp_path / "c.h5")
+    back = read_partition_file(tmp_path / "c.h5")
+    assert back.dynamic_num_pts == (6, 2) and back.static_num_pts == (8, 3)
+    # grid indices shift by n0 = 4 and 5, labels by K = 3 and 4
+    # dynamic b: g -> (g // 2 + 4) * 2 + g % 2; static b: g -> (g // 3 + 5) * 3 + g % 3
+    np.testing.assert_array_equal(back.dynamic_index_mapping, [0, 2, 5, 8, 9, 11])
+    np.testing.assert_array_equal(
+        back.static_index_mapping, [1, 4, 7, 11, 15, 17, 18, 21, 23]
+    )
+    np.testing.assert_array_equal(back.dynamic_roi_map[0, :4], [1, 1, 2, 3])
+    np.testing.assert_array_equal(back.dynamic_roi_map[1, :5], [4, 5, 5, 6, 6])
+    np.testing.assert_array_equal(back.static_roi_map[0, :4], [1, 2, 3, 4])
+    np.testing.assert_array_equal(back.static_roi_map[1, :5], [5, 6, 7, 8, 9])
+    np.testing.assert_array_equal(
+        back.dynamic_v_list[0], [0.5, 1.5, 2.5, 3.5, 10.0, 11.0]
+    )
+    np.testing.assert_array_equal(
+        back.static_v_list[0], [0.0, 1.0, 2.0, 3.0, 4.0, 20.0, 21.0, 22.0]
+    )
