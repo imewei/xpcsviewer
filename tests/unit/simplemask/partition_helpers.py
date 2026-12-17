@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 from typing import Any
 
 import h5py
@@ -219,3 +220,58 @@ def standing_link(tmp_path: Any, name: str, variant: str) -> Any:
     else:
         symlink_or_skip(link, variant)
     return link
+
+
+DEEP_VARIANTS = ["parent39_final2", "parent41", "final41"]
+
+
+def deep_links(tmp_path: Any, name: str, variant: str) -> Any:
+    """A destination the OS cannot open for want of symlink traversals (ELOOP, the
+    Linux limit is 40), while every probe of ``exists()`` just says "absent".
+
+    ``parent39_final2``: 39 directory links, then ``name -> next -> new`` in the real
+    directory; ``parent41``: 41 directory links to the real directory;
+    ``final41``: a chain of 41 file links to an absent ``new``. A regular file
+    ``keep`` is written in the real directory. Returns the destination spelling.
+    Skips when this platform's limit is not 40.
+    """
+    import errno
+
+    import pytest
+
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "keep").write_bytes(b"precious")
+
+    def dir_chain(count: int) -> str:
+        """``count`` links ``c0 -> c1 -> ... -> real``; returns ``c0``."""
+        names = [f"c{i}" for i in range(count)]
+        for i, link in enumerate(names):
+            symlink_or_skip(tmp_path / link, names[i + 1] if i + 1 < count else "real")
+        return names[0]
+
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    for i in range(41):
+        symlink_or_skip(probe / f"p{i}", f"p{i + 1}" if i < 40 else ".")
+    try:
+        os.stat(probe / "p0")
+    except OSError as exc:
+        if exc.errno != errno.ELOOP:
+            pytest.skip("symlink limit probe failed unexpectedly")
+    else:
+        pytest.skip("this platform's symlink limit is not 40")
+
+    if variant == "parent39_final2":
+        head = dir_chain(39)
+        symlink_or_skip(real / "next.pdf", "new.pdf")
+        symlink_or_skip(real / name, "next.pdf")
+        return str(tmp_path / head / name)
+    if variant == "parent41":
+        return str(tmp_path / dir_chain(41) / name)
+    for i in range(41):
+        symlink_or_skip(tmp_path / (name if i == 0 else f"h{i}"), f"h{i + 1}")
+    symlink_or_skip(tmp_path / "h41", "new.pdf")
+    return str(tmp_path / name)

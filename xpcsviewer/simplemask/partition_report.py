@@ -42,6 +42,7 @@ from xpcsviewer.utils.atomic_publish import (
     FileIdentity,
     check_destination,
     check_file_name,
+    destination_exists,
     publish_file,
 )
 
@@ -857,7 +858,7 @@ def render_partition_report(
     check_destination(output)  # before the lexists test below
     if confirmed_identity is not None and not replace:
         raise ValueError("confirmed_identity requires replace=True")
-    if not replace and os.path.lexists(output):  # a dangling link counts
+    if not replace and destination_exists(output):  # a dangling link counts
         raise FileExistsError(f"{output} exists; pass replace=True to replace it")
     # parse_math=False does not switch the TeX path off, and the caller's style
     # may be dark: the report fixes both, while building and while saving.

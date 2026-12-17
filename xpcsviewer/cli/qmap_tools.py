@@ -188,14 +188,17 @@ def run_qmap_report(args: argparse.Namespace) -> int:
             report_format,
         )
         from xpcsviewer.simplemask.utils import PartitionValidationError
-        from xpcsviewer.utils.atomic_publish import check_destination
+        from xpcsviewer.utils.atomic_publish import (
+            check_destination,
+            destination_exists,
+        )
 
         try:
             report_format(out)  # before anything is read
             check_destination(out)
         except ValueError as exc:
             return _fail(command, str(exc))
-        if not args.overwrite and os.path.lexists(out):  # a dangling link counts
+        if not args.overwrite and destination_exists(out):  # a dangling link counts
             return _fail(command, f"{out} exists; pass --overwrite to replace it")
         record, found, found_ids, complete = read_partition_with_inputs(
             args.qmap, length_unit=args.assume_length_unit

@@ -10,6 +10,7 @@ compared first, and ``None`` never means "confirmed".
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import stat
 import uuid
@@ -63,19 +64,69 @@ def check_file_name(path: str | os.PathLike[str]) -> None:
 _MAX_LINK_HOPS = 40
 
 
+def _refusal(text: str, exc: OSError) -> ValueError:
+    name = errno.errorcode.get(exc.errno or 0, str(exc.errno))
+    return ValueError(
+        f"{text!r} cannot be opened as spelled ({name}: {exc.strerror}); "
+        "choose another name"
+    )
+
+
+def _probe(path: str, *, follow: bool = True) -> os.stat_result | None:
+    """``os.stat`` / ``os.lstat`` of ``path``: ``None`` only for ENOENT (absent, may be
+    created). Every other error (ELOOP, ENOTDIR, ENAMETOOLONG, EACCES, ...) refuses:
+    ``os.path.exists`` and ``lexists`` would swallow the errno and call it absent."""
+    try:
+        return os.stat(path) if follow else os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise _refusal(path, exc) from None
+
+
+def destination_exists(path: str | os.PathLike[str]) -> bool:
+    """Whether a no-overwrite export must refuse ``path``: an entry is there (a
+    dangling link counts) or the OS cannot say. Only ENOENT means absent; unlike
+    ``os.path.lexists`` an ELOOP, ENOTDIR or EACCES does not read as "absent"."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _require_directory(text: str, parent: str, owner: str = "its parent") -> None:
+    """``parent`` (``''`` is the working directory) must be a directory as the OS
+    resolves it from the original spelling."""
+    try:
+        st = os.stat(parent or ".")
+    except (FileNotFoundError, NotADirectoryError):
+        st = None
+    except OSError as exc:
+        raise _refusal(text, exc) from None
+    if st is None or not stat.S_ISDIR(st.st_mode):
+        raise ValueError(
+            f"{text!r}: {owner} {parent!r} is not an existing directory as "
+            "spelled (a '..' after a missing name is not collapsed)"
+        )
+
+
 def _check_link_chain(text: str) -> None:
     """Every link of the final component's chain must name a file, not a directory,
     and sit in a directory that exists: each hop's target text obeys
-    ``check_file_name`` and its parent (resolved from the link's own directory) is a
-    directory. Only the last hop's file name may be absent. A loop, or more than
-    ``_MAX_LINK_HOPS`` hops, is refused.
+    ``check_file_name`` and its parent (resolved from the link's own directory, the
+    original spelling) is a directory. Only the last hop's file name may be absent.
+    A loop, or more than ``_MAX_LINK_HOPS`` hops, is refused.
 
     ``realpath`` collapses ``missing/.`` to ``missing``, which the publisher would
     then create as a regular file the OS cannot open through the link.
     """
     current = text
     for _ in range(_MAX_LINK_HOPS):
-        if not os.path.islink(current):
+        st = _probe(current, follow=False)
+        if st is None or not stat.S_ISLNK(st.st_mode):
             return
         target = os.readlink(current)
         try:
@@ -83,53 +134,49 @@ def _check_link_chain(text: str) -> None:
         except ValueError as exc:
             raise ValueError(f"{text!r}: the link {current!r} targets {exc}") from None
         hop = os.path.join(os.path.dirname(current), target)
-        parent = os.path.dirname(hop)
-        if not os.path.isdir(parent or "."):
-            raise ValueError(
-                f"{text!r}: the link {current!r} points into {parent!r}, which is not "
-                "an existing directory"
-            )
+        _require_directory(
+            text, os.path.dirname(hop), f"the link {current!r} points into"
+        )
         current = hop
     raise ValueError(f"{text!r}: a loop of links, or more than {_MAX_LINK_HOPS} hops")
 
 
 def check_destination(path: str | os.PathLike[str]) -> None:
-    """``check_file_name`` plus: the parent must be a directory as the OS resolves
-    the spelling (``''`` is the working directory).
+    """``check_file_name`` plus: the OS must open the spelling, and reach the file the
+    publisher operates on (``realpath``).
 
-    ``missing/../link`` fails in the OS (so ``os.path.lexists`` says absent) but
-    ``os.path.realpath`` collapses it lexically to ``link``, whose dangling target
-    would then be created. Symlinked parents and real ``..`` components pass. An
-    existing directory is refused too: no file can replace it. So is a destination
-    that the OS and ``realpath`` resolve to different files, or one the OS cannot
-    resolve whose ``realpath`` names an existing file (``link -> spare.pdf/.``,
-    ``alias/../r.pdf``). A dangling link and a new name pass.
+    Decided by errno, on the original spelling: only ENOENT means "absent, may be
+    created"; ELOOP (more than the OS's 40 link traversals), ENOTDIR, ENAMETOOLONG,
+    EACCES and every other error refuse. ``os.path.exists`` would call them absent.
+    The parent must be a directory (``''`` is the working directory); each hop of a
+    final symlink chain must obey the spelling rules and sit in an existing
+    directory (``_check_link_chain``). ``missing/../link`` or ``link -> spare.pdf/.``
+    fail in the OS but ``realpath`` collapses them lexically onto a file, so an
+    existing file the OS reaches must be the same file as ``realpath``, and an absent
+    one must not have an existing ``realpath``. Symlinked parents and real ``..``
+    components pass, as does a link to an existing regular file (replacing its
+    target), a dangling link and a new name.
 
     Raises:
-        ValueError: ``path`` is spelled as a directory or is one, or its parent is
-            not one.
+        ValueError: ``path`` is spelled as a directory or is one, its parent is not
+            one, or the OS cannot resolve the spelling.
     """
     check_file_name(path)
     text = os.fspath(path)
-    if os.path.isdir(text):  # os.replace cannot replace it, after the work is done
-        raise ValueError(f"{text!r} is a directory; name a file")
-    parent = os.path.dirname(text)
-    if not os.path.isdir(parent or "."):
-        raise ValueError(
-            f"{text!r}: its parent {parent!r} is not an existing directory as "
-            "spelled (a '..' after a missing name is not collapsed)"
-        )
+    _require_directory(text, os.path.dirname(text))
     _check_link_chain(text)
-    # One principle: as spelled, the OS must reach the file the publisher operates on
-    # (``realpath``). It collapses ``..`` after a name the OS cannot walk through
-    # (ENOTDIR, ELOOP, a missing name) lexically, onto a file the OS cannot open.
+    st = _probe(text)
     real = os.path.realpath(text)
-    if os.path.exists(text):
-        if not os.path.exists(real) or not os.path.samefile(text, real):
+    if st is not None:
+        if stat.S_ISDIR(st.st_mode):  # os.replace cannot replace it, after the work
+            raise ValueError(f"{text!r} is a directory; name a file")
+        real_st = _probe(real)
+        if real_st is None or not os.path.samestat(st, real_st):
             raise ValueError(
                 f"{text!r} does not lead to the file it is resolved to ({real!r})"
             )
-    elif text and os.path.lexists(real):  # "" is the working directory, not a file
+    elif text and _probe(real, follow=False) is not None:
+        # "" is the working directory, not a file
         raise ValueError(
             f"{text!r} cannot be opened as spelled, but resolves to {real!r}"
         )

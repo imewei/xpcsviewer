@@ -33,8 +33,10 @@ from xpcsviewer.utils.atomic_publish import file_identity
 from xpcsviewer.utils.export_guard import ExportCollisionError
 
 from .partition_helpers import (
+    DEEP_VARIANTS,
     LINK_VARIANTS,
     SWUNG,
+    deep_links,
     kernel_meta,
     make_record,
     make_versionless,
@@ -1753,3 +1755,19 @@ def test_parent_spellings_through_links(tmp_path):
         check_destination(tmp_path / "into_file" / "new.pdf")
     with pytest.raises(ValueError, match="not an existing directory"):
         check_destination(tmp_path / "file" / "new.pdf")
+
+
+# ------------------------------------------------- review round 13
+
+
+@pytest.mark.parametrize("variant", DEEP_VARIANTS)
+def test_report_beyond_the_symlink_limit_is_refused_by_the_renderer(
+    record, tmp_path, variant
+):
+    spelled = deep_links(tmp_path, "r.pdf", variant)
+    before = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+    with pytest.raises(ValueError):
+        render_partition_report(record, spelled, replace=True)
+    assert (tmp_path / "real" / "keep").read_bytes() == b"precious"
+    after = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+    assert after == before

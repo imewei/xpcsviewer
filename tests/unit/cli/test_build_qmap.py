@@ -17,7 +17,12 @@ from tests.unit.simplemask.conftest import (
     _write_raw_scan,
     symlink_or_skip,
 )
-from tests.unit.simplemask.partition_helpers import LINK_VARIANTS, standing_link
+from tests.unit.simplemask.partition_helpers import (
+    DEEP_VARIANTS,
+    LINK_VARIANTS,
+    deep_links,
+    standing_link,
+)
 from xpcsviewer.cli import build_qmap
 from xpcsviewer.cli.build_qmap import add_build_qmap_parser, run_build_qmap
 from xpcsviewer.simplemask.partition_file import partition_digest, read_partition_file
@@ -1844,3 +1849,21 @@ def test_build_qmap_failures_stay_on_one_line_for_names_with_line_breaks(
         argv = [str(raw), "-o", str(tmp_path / _EVIL), "--overwrite", *BINS]
     assert run(argv) != 0
     _one_line(capsys)
+
+
+# ------------------------------------------------- review round 13
+
+
+@pytest.mark.parametrize("variant", DEEP_VARIANTS)
+@pytest.mark.parametrize("which", ["output", "report"])
+def test_build_qmap_beyond_the_symlink_limit_is_refused(tmp_path, raw, which, variant):
+    name = {"output": "q.h5", "report": "r.pdf"}[which]
+    spelled = deep_links(tmp_path, name, variant)
+    names = {"output": str(tmp_path / "q2.h5"), "report": str(tmp_path / "r2.pdf")}
+    names[which] = spelled
+    before = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+    argv = [str(raw), "-o", names["output"], "--report", names["report"], *BINS]
+    assert run([*argv, "--overwrite"]) == 1
+    assert (tmp_path / "real" / "keep").read_bytes() == b"precious"
+    after = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+    assert after == before

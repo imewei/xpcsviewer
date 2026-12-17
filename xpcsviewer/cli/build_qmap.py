@@ -158,7 +158,10 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             RawDataReadError,
         )
         # first, so a bad name fails before anything is read or written
-        from xpcsviewer.utils.atomic_publish import check_destination
+        from xpcsviewer.utils.atomic_publish import (
+            check_destination,
+            destination_exists,
+        )
 
         try:
             for destination in (args.output, args.report):
@@ -258,7 +261,7 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             guard.claim(args.report, "the report")
             if not args.overwrite:  # a dangling link counts as existing
                 for name in (args.report, args.output):
-                    if os.path.lexists(name):
+                    if destination_exists(name):
                         return _fail(f"{name} exists; pass --overwrite to replace it")
         try:
             first, second = MODES[args.mode] or names

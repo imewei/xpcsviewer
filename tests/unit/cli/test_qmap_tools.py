@@ -10,8 +10,10 @@ import numpy as np
 import pytest
 
 from tests.unit.simplemask.partition_helpers import (
+    DEEP_VARIANTS,
     LINK_VARIANTS,
     SWUNG,
+    deep_links,
     kernel_meta,
     make_record,
     standing_link,
@@ -1104,3 +1106,35 @@ def test_report_and_combine_failures_stay_on_one_line_for_names_with_line_breaks
         runner = run_combine
     assert runner(argv) != 0
     _one_line(capsys)
+
+
+# ------------------------------------------------- review round 13
+
+
+def _snapshot(root):
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))
+
+
+@pytest.mark.parametrize("variant", DEEP_VARIANTS)
+def test_report_beyond_the_symlink_limit_is_refused(
+    tmp_path, saved_file, capsys, variant
+):
+    spelled = deep_links(tmp_path, "r.pdf", variant)
+    before = _snapshot(tmp_path)
+    argv = ["qmap-report", str(saved_file), "-o", spelled, "--overwrite"]
+    assert run_report(argv) == 1
+    assert (tmp_path / "real" / "keep").read_bytes() == b"precious"
+    assert _snapshot(tmp_path) == before and not (tmp_path / "new.pdf").exists()
+    assert not (tmp_path / "real" / "new.pdf").exists()
+
+
+@pytest.mark.parametrize("variant", DEEP_VARIANTS)
+def test_combine_beyond_the_symlink_limit_is_refused(
+    tmp_path, two_files, capsys, variant
+):
+    spelled = deep_links(tmp_path, "c.h5", variant)
+    before = _snapshot(tmp_path)
+    assert run_combine(["combine-qmap", *two_files, "-o", spelled, "--overwrite"]) == 1
+    assert (tmp_path / "real" / "keep").read_bytes() == b"precious"
+    assert _snapshot(tmp_path) == before and not (tmp_path / "new.pdf").exists()
+    assert not (tmp_path / "real" / "new.pdf").exists()
