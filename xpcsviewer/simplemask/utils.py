@@ -552,6 +552,8 @@ def printable(
         text = conv(value)
     except ValueError:  # Python's integer string conversion limit
         return f"<{name or type(value).__name__} too large to print>"
+    # an exact str: an f-string would call a subclass's own __format__ a second time
+    text = "".join([text])
     if limit is not None and len(text) > limit:
         return text[: limit - 3] + "..."
     return text

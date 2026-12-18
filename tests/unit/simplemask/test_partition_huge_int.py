@@ -50,6 +50,20 @@ class Spoken(int):
         return "two" if spec == "" else super().__format__(spec)
 
 
+class Changed(str):
+    """A text that an f-string would print as "changed" if it formatted it again."""
+
+    def __format__(self, spec: str) -> str:
+        return "changed"
+
+
+class Reformatted(int):
+    """An int whose own format result is a str subclass with its own ``__format__``."""
+
+    def __format__(self, spec: str) -> str:
+        return Changed("two")
+
+
 def validate(**kwargs):
     PartitionOptions(**kwargs).validate(QMAP)
 
@@ -219,6 +233,10 @@ EXACT = [
         lambda: partition(2**31, subdivisions=Spoken(2)),
         "2147483648 bins x two subdivisions do not fit the 32-bit labels",
     ),
+    (
+        lambda: partition(2**31, subdivisions=Reformatted(2)),
+        "2147483648 bins x two subdivisions do not fit the 32-bit labels",
+    ),
     (lambda: partition(0), "num_pts must be at least 1, got 0"),
     (
         lambda: partition(2, subdivisions=-3),
@@ -283,6 +301,12 @@ class TestPrintable:
 
     def test_huge_int_placeholder_with_name(self):
         assert printable(BIG, "sq_num") == "<sq_num too large to print>"
+
+    def test_result_is_an_exact_str(self):
+        text = printable(Reformatted(2), conv=plain)
+        assert type(text) is str
+        assert text == "two"
+        assert type(printable(Reformatted(2), conv=plain, limit=2)) is str
 
     def test_conv_plain_versus_repr_on_numpy_integer(self):
         value = np.int64(2)

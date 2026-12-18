@@ -455,7 +455,9 @@ def _cases(count: int, seed: int = 20261218) -> Iterator[dict[str, Any]]:
 
 
 def _run_case(case: dict[str, Any]) -> dict[str, Any] | None:
-    try:
+    """Run a case; only a logarithmic input with no eligible pixel may raise."""
+
+    def call() -> dict[str, Any]:
         return run(
             case["angles"],
             case["fold"],
@@ -465,8 +467,18 @@ def _run_case(case: dict[str, Any]) -> dict[str, Any] | None:
             case["style"],
             case["mask"],
         )
-    except PartitionValidationError:  # the logarithmic path with nothing positive
+
+    # eligibility from the test's own fold: unmasked and a folded value above 0
+    folded = fold_coord(np.array(case["angles"]), case["fold"], case["offset"])
+    eligible = np.array(case["mask"]) & (folded > 0)
+    if case["style"] == "logarithmic" and not eligible.any():
+        with pytest.raises(PartitionValidationError) as caught:
+            call()
+        assert str(caught.value) == (
+            "Invalid xmap values for logarithmic binning. All values are non-positive."
+        )
         return None
+    return call()  # any exception fails the test
 
 
 def test_property_every_occupied_bin_reports_a_member_centre() -> None:
