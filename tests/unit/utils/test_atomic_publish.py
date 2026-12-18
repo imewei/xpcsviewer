@@ -717,3 +717,81 @@ def test_no_clobber_to_a_new_name_and_replace_over_a_file_still_work(tmp_path):
     publish_file(str(old), put(b"y"), replace=True)
     assert new.read_bytes() == b"x" and old.read_bytes() == b"y"
     _only(tmp_path, "new", "old")
+
+
+# ------------------------------------------------- review round 24: spelling
+
+
+def _repoint(link, to):
+    link.unlink()
+    symlink_or_skip(link, to)
+
+
+def _spelling_that_does_not_open(tmp_path):
+    """``report -> spare`` (a regular file), plus a callback re-pointing the link to
+    ``spare/.``: stat of the link fails (ENOTDIR) but realpath still gives spare."""
+    link, spare = tmp_path / "report.pdf", tmp_path / "spare.pdf"
+    spare.write_bytes(b"theirs")
+    symlink_or_skip(link, spare)
+
+    def write(p):
+        Path(p).write_bytes(b"ours")
+        _repoint(link, "spare.pdf/.")
+
+    return link, spare, write
+
+
+@pytest.mark.parametrize("mode", ["confirmed", "blanket"])
+def test_a_spelling_that_stops_opening_is_not_published(tmp_path, mode):
+    link, spare, write = _spelling_that_does_not_open(tmp_path)
+    seen = file_identity(link) if mode == "confirmed" else None
+    with pytest.raises(FileExistsError, match="no longer resolves"):
+        publish_file(str(link), write, replace=True, confirmed_identity=seen)
+    assert spare.read_bytes() == b"theirs"
+    assert os.readlink(link) == "spare.pdf/."
+    _only(tmp_path, "report.pdf", "spare.pdf")
+
+
+def test_a_spelling_re_pointed_to_another_live_file_is_refused(tmp_path):
+    link, spare, other = tmp_path / "a", tmp_path / "spare", tmp_path / "other"
+    spare.write_bytes(b"theirs")
+    other.write_bytes(b"another")
+    symlink_or_skip(link, spare)
+    seen = file_identity(link)
+
+    def write(p):
+        Path(p).write_bytes(b"ours")
+        _repoint(link, other)
+
+    with pytest.raises(FileExistsError):
+        publish_file(str(link), write, replace=True, confirmed_identity=seen)
+    assert spare.read_bytes() == b"theirs" and other.read_bytes() == b"another"
+    _only(tmp_path, "a", "spare", "other")
+
+
+def test_a_live_link_chain_unchanged_during_staging_still_publishes(tmp_path):
+    real, middle, link = tmp_path / "real", tmp_path / "middle", tmp_path / "a"
+    real.write_bytes(b"old")
+    symlink_or_skip(middle, real)
+    symlink_or_skip(link, middle)
+    publish_file(
+        str(link), put(b"ours"), replace=True, confirmed_identity=file_identity(link)
+    )
+    assert real.read_bytes() == b"ours" and link.is_symlink() and middle.is_symlink()
+    _only(tmp_path, "a", "middle", "real")
+
+
+def test_relative_dotdot_and_linked_directory_spellings_still_publish(
+    tmp_path, monkeypatch
+):
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "f").write_bytes(b"old")
+    symlink_or_skip(tmp_path / "dirlink", real)
+    monkeypatch.chdir(tmp_path)
+    for spelling in ("real/f", "real/../real/f", "dirlink/f", "./dirlink/../real/f"):
+        publish_file(spelling, put(b"ours"), replace=True)
+        assert (real / "f").read_bytes() == b"ours"
+        (real / "f").write_bytes(b"old")
+    publish_file("dirlink/new", put(b"fresh"))
+    assert (real / "new").read_bytes() == b"fresh"

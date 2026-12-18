@@ -291,6 +291,18 @@ def publish_file(
         now = _probe(destination)
         if now is not None:
             _require_regular(destination, now)
+            # realpath is lexical about "file/.": the spelling the user chose must
+            # still open, and open the file just probed (only ENOENT is not an error
+            # here either: a vanished spelling is a change, not a new file).
+            try:
+                same = os.path.samestat(os.stat(given), now)
+            except OSError:
+                same = False
+            if not same:
+                raise FileExistsError(
+                    f"{given} no longer resolves to the file you confirmed: "
+                    "changed after you confirmed it"
+                )
         identity = None if now is None else _identity_of(now)
         if confirmed_identity is not None:
             if identity != confirmed_identity:
