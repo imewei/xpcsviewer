@@ -303,6 +303,20 @@ def publish_file(
                     f"{given} no longer resolves to the file you confirmed: "
                     "changed after you confirmed it"
                 )
+        else:
+            # a new file: the spelled parent must open and be the resolved parent
+            # (realpath is lexical about "missing/..", so the link may be unopenable)
+            try:
+                same = os.path.samestat(
+                    os.stat(os.path.dirname(given) or "."), os.stat(directory)
+                )
+            except OSError:
+                same = False
+            if not same:
+                raise FileExistsError(
+                    f"{given} no longer resolves to the directory you chose: "
+                    "changed after you confirmed it"
+                )
         identity = None if now is None else _identity_of(now)
         if confirmed_identity is not None:
             if identity != confirmed_identity:

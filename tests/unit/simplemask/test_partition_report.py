@@ -1996,3 +1996,34 @@ def test_a_report_spelling_that_stops_opening_is_not_published(
         render_partition_report(record, link, replace=True, confirmed_identity=identity)
     assert spare.read_bytes() == b"theirs"
     assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_a_report_parent_spelling_that_stops_opening_is_not_published(
+    record, tmp_path, monkeypatch
+):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+    from xpcsviewer.simplemask import partition_report
+
+    base, alias = tmp_path / "base", tmp_path / "alias"
+    base.mkdir()
+    symlink_or_skip(alias, base)
+    build = partition_report.build_report_figure
+
+    def build_with_a_hostile_save(*args, **kwargs):
+        fig = build(*args, **kwargs)
+        save = fig.savefig
+
+        def savefig(path, **kw):
+            save(path, **kw)
+            alias.unlink()
+            symlink_or_skip(alias, "missing/../base")
+
+        fig.savefig = savefig
+        return fig
+
+    monkeypatch.setattr(
+        partition_report, "build_report_figure", build_with_a_hostile_save
+    )
+    with pytest.raises(FileExistsError, match="no longer resolves"):
+        render_partition_report(record, alias / "r.pdf")
+    assert list(base.iterdir()) == []

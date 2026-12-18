@@ -795,3 +795,58 @@ def test_relative_dotdot_and_linked_directory_spellings_still_publish(
         (real / "f").write_bytes(b"old")
     publish_file("dirlink/new", put(b"fresh"))
     assert (real / "new").read_bytes() == b"fresh"
+
+
+# ------------------------------------------------- review round 25: parent spelling
+
+
+def _aliased_directory(tmp_path):
+    """``alias -> base``; the callback re-points it to ``missing/../base``: realpath
+    is lexical and still gives base, but the OS cannot open ``alias/report.pdf``."""
+    base, alias = tmp_path / "base", tmp_path / "alias"
+    base.mkdir()
+    symlink_or_skip(alias, base)
+
+    def write(p):
+        Path(p).write_bytes(b"ours")
+        _repoint(alias, "missing/../base")
+
+    return alias / "report.pdf", base, write
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_a_parent_spelling_that_stops_opening_does_not_publish(tmp_path, replace):
+    given, base, write = _aliased_directory(tmp_path)
+    with pytest.raises(FileExistsError, match="no longer resolves"):
+        publish_file(str(given), write, replace=replace)
+    assert list(base.iterdir()) == []  # nothing published, no staging file left
+    assert os.readlink(tmp_path / "alias") == "missing/../base"
+
+
+def test_a_parent_re_pointed_to_another_live_directory_is_refused(tmp_path):
+    base, other, alias = tmp_path / "base", tmp_path / "other", tmp_path / "alias"
+    base.mkdir()
+    other.mkdir()
+    symlink_or_skip(alias, base)
+
+    def write(p):
+        Path(p).write_bytes(b"ours")
+        _repoint(alias, other)
+
+    with pytest.raises(FileExistsError):
+        publish_file(str(alias / "report.pdf"), write)
+    assert list(base.iterdir()) == [] and list(other.iterdir()) == []
+
+
+def test_unchanged_parent_spellings_still_publish_a_new_name(tmp_path, monkeypatch):
+    base = tmp_path / "base"
+    (base / "sub").mkdir(parents=True)
+    symlink_or_skip(tmp_path / "alias", base)
+    publish_file(str(tmp_path / "alias" / "a"), put(b"1"))
+    monkeypatch.chdir(base)
+    publish_file("bare", put(b"2"))  # no directory part: the working directory
+    publish_file("sub/../dotdot", put(b"3"), replace=True)
+    publish_file("./sub/rel", put(b"4"))
+    got = {p.name: p.read_bytes() for p in base.rglob("*") if p.is_file()}
+    assert got == {"a": b"1", "bare": b"2", "dotdot": b"3", "rel": b"4"}
+    assert not list(base.rglob(".*.tmp"))
