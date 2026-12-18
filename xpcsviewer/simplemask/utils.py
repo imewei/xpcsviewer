@@ -15,7 +15,7 @@ import logging
 import math
 import operator
 from collections.abc import Callable, Sequence
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import numpy as np
 
@@ -215,18 +215,37 @@ def _repair_edge_labels(
     return partition
 
 
+class _Folded(NamedTuple):
+    """The angles of ``_fold_angles`` in its three frames."""
+
+    source: np.ndarray
+    turned: np.ndarray
+    folded: np.ndarray
+
+
+class _Grid(NamedTuple):
+    """The digitizer's rounded fine grid, as ``_centres_in_bins`` needs it."""
+
+    v_span_r: np.ndarray
+    v_max_r: float
+    n_fine: int
+    subdivisions: int
+
+
 def _fold_angles(
     values: np.ndarray,
     binned: np.ndarray,
     phi_offset: float | None,
     symmetry_fold: int,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> _Folded:
     """Angles in the coordinate that is binned, as ``(source, turned, folded)``.
 
     ``phi_offset`` is already taken modulo 360 by the caller, once. ``source`` is
-    the input-frame angle after the turn and the +180 -> -180 step, ``turned`` adds
-    the offset (unbinned pixels hold 0.0) and ``folded`` is what the digitizer sees;
-    ``folded is turned`` when the fold is 1.
+    the input-frame angle: after the turn (``_within_a_turn``, when an offset or a
+    fold applies) and, with an offset, after the +180 -> -180 step. ``turned`` adds
+    the offset to the binned angles; an unbinned pixel holds 0.0 without an offset
+    and the wrapped offset with one, and neither value is ever read. ``folded`` is
+    what the digitizer sees; ``folded is turned`` when the fold is 1.
     """
     if phi_offset is not None or symmetry_fold > 1:
         values = _within_a_turn(values)  # the offset and the fold work on one turn
@@ -252,7 +271,7 @@ def _fold_angles(
         # A tolerance, not np.round: rounding a large exact multiple of 360 changes it.
         part = np.mod((angle + 180.0) * symmetry_fold, 360.0)
         angle = np.where(360.0 - part < 1e-9, 0.0, part) / symmetry_fold
-    return source, turned, angle
+    return _Folded(source, turned, angle)
 
 
 def _classify_centres(
@@ -280,18 +299,17 @@ def _centres_in_bins(
     phi_offset: float | None,
     symmetry_fold: int,
     logarithmic: bool,
-    grid: tuple[np.ndarray, float, int, int],
+    grid: _Grid,
 ) -> np.ndarray:
     """True where an input-frame centre digitizes into its own bin.
 
     The centre takes the pixels' own path (offset, fold, log10 after masking
     non-positive values), then the digitizer's closed rounded range and its labels.
-    ``grid`` is ``(v_span_r, v_max_r, n_fine, subdivisions)``.
     """
     v_span_r, v_max_r, n_fine, subdivisions = grid
-    _, _, x = _fold_angles(
+    x = _fold_angles(
         centres, np.ones(len(centres), dtype=bool), phi_offset, symmetry_fold
-    )
+    ).folded
     ok = np.ones(len(x), dtype=bool)
     if logarithmic:
         ok = x > 0  # before log10, as for pixels
@@ -305,14 +323,13 @@ def _centres_in_bins(
 
 
 def _select_centres(
-    legacy: np.ndarray,
-    legacy_ok: np.ndarray,
     copy_means: Sequence[np.ndarray],
     copy_ok: Sequence[np.ndarray],
     bin_pixel_angles: Sequence[np.ndarray],
 ) -> np.ndarray:
-    """Pick one input-frame centre per bin: legacy, first member copy mean, or a pixel.
+    """Pick one input-frame centre per bin: first member copy mean, or a pixel.
 
+    One entry per bin whose legacy centre failed the membership test.
     ``copy_means[i]`` are bin ``i``'s unrounded copy-mean candidates in preference
     order and ``copy_ok[i]`` their membership flags. With no member candidate the
     result is the labelled pixel angle (``bin_pixel_angles[i]``, flat-index order)
@@ -321,8 +338,8 @@ def _select_centres(
     together); the computed binary64 distance defines "nearest" and "tie", which is
     safe since every labelled pixel is a member.
     """
-    out = np.array(legacy, dtype=np.float64)
-    for i in np.flatnonzero(~np.asarray(legacy_ok, dtype=bool)):
+    out = np.empty(len(copy_means), dtype=np.float64)
+    for i in range(len(copy_means)):
         passing = np.flatnonzero(copy_ok[i])
         if passing.size:
             out[i] = copy_means[i][passing[0]]
@@ -452,7 +469,7 @@ def _generate_partition_backend(
 
         # The sector pass and the digitizer fold from different phases (they agree
         # only for even folds), so a legacy centre can fall outside its own bin.
-        grid = (v_span_r, v_max_r, n_fine, subdivisions)
+        grid = _Grid(v_span_r, float(v_max_r), n_fine, subdivisions)
         legacy = v_list_np[bins - 1]
         member = _centres_in_bins(
             legacy, bins, phi_offset, symmetry_fold, logarithmic, grid
@@ -497,8 +514,6 @@ def _generate_partition_backend(
                 for b in bad
             ]
             v_list_np[bad - 1] = _select_centres(
-                legacy[~member],
-                member[~member],
                 [cand[a:b] for a, b, _, _ in runs],
                 [cand_ok[a:b] for a, b, _, _ in runs],
                 [sorted_src[c:d] for _, _, c, d in runs],
@@ -544,13 +559,19 @@ def printable(
 
     Python refuses to turn an integer of more than ``sys.get_int_max_str_digits()``
     digits into text, and the ``ValueError`` would replace the validation error being
-    built. Only that ``ValueError`` is caught: it yields ``<name too large to print>``
-    (the type name when no ``name`` is given). A ``limit`` shortens a longer text to
-    ``limit`` characters ending in ``...``.
+    built; the digit limit is the case this exists for. Any ``ValueError`` raised by
+    ``conv`` is caught and yields ``<name too large to print>`` (the type name when no
+    ``name`` is given); other exception types propagate. A ``limit`` shortens a longer
+    text to ``limit`` characters ending in ``...``.
+
+    Raises:
+        ValueError: ``limit`` is below 3 (the ``...`` alone needs 3 characters).
     """
+    if limit is not None and limit < 3:
+        raise ValueError("limit must be at least 3")
     try:
         text = conv(value)
-    except ValueError:  # Python's integer string conversion limit
+    except ValueError:  # the digit limit, or any ValueError raised by conv
         return f"<{name or type(value).__name__} too large to print>"
     # an exact str: an f-string would call a subclass's own __format__ a second time
     text = "".join([text])
@@ -596,15 +617,19 @@ def generate_partition(
             - partition: 2D array of bin labels (1-indexed, 0=masked)
             - v_list: Array of bin center values. With a symmetry fold above 1, a
               bin with no pixel in any fold holds 0.0 (the 2026-11-22 spec's
-              rule): use the occupied-bin mapping to tell it from a centre at 0.
-              At fold 1 the centre is the bin midpoint in the offset frame; above
-              1 an occupied bin reports, in the input frame and in this order: (1)
-              the mean of its preferred sector (sector zero, then the most
-              populated), when that centre digitizes into its own bin, even if the sector's pixels
-              come from more than one physical copy of the bin; (2) otherwise
-              the mean position of the pixels of the first physical copy (copy
-              0, then the larger pixel count, then the lower index) whose mean
-              digitizes into the bin; (3) otherwise the angle of the bin's pixel
+              rule). A bin is occupied if and only if some pixel of ``partition``
+              carries its label, so a 0.0 for a bin no pixel carries is not a
+              centre at 0. At fold 1 the centre is the bin midpoint in the
+              offset frame; above 1 an occupied bin reports, in the input frame
+              and in this order: (1) the mean of its preferred sector (sector
+              zero, then the most populated), when that centre digitizes into
+              its own bin, even if the sector's pixels come from more than one
+              physical copy of the bin ("sector" is the sector pass's fold
+              sector, whose phase follows the offset); (2) otherwise the mean
+              position of the pixels of the first physical copy (the
+              digitizer's fold copy, whose phase is at -180; copy 0, then the
+              larger pixel count, then the lower index) whose mean digitizes
+              into the bin; (3) otherwise the angle of the bin's pixel
               nearest the first copy's mean. The sector pass and the digitizer
               fold from different phases (they agree only for even folds), so
               regenerating a partition can change a centre at any fold above 1

@@ -293,6 +293,16 @@ class TestPrintable:
         assert len(text) == 80
         assert text.endswith("...")
 
+    @pytest.mark.parametrize("limit", [3, 4, 5, 10, 80])
+    def test_result_never_exceeds_the_limit(self, limit):
+        assert len(printable("x" * 200, limit=limit)) <= limit
+        assert len(printable("x" * limit, limit=limit)) <= limit
+
+    @pytest.mark.parametrize("limit", [0, 1, 2, -1])
+    def test_limit_below_three_is_refused(self, limit):
+        with pytest.raises(ValueError, match="limit must be at least 3"):
+            printable("x" * 200, limit=limit)
+
     def test_value_at_the_limit_is_kept(self):
         assert printable("x" * 78, limit=80) == repr("x" * 78)
 
@@ -306,7 +316,7 @@ class TestPrintable:
         text = printable(Reformatted(2), conv=plain)
         assert type(text) is str
         assert text == "two"
-        assert type(printable(Reformatted(2), conv=plain, limit=2)) is str
+        assert type(printable(Reformatted(2), conv=plain, limit=3)) is str
 
     def test_conv_plain_versus_repr_on_numpy_integer(self):
         value = np.int64(2)

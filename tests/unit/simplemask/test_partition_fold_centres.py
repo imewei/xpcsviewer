@@ -1,8 +1,13 @@
 """With a symmetry fold above 1 a reported bin centre lies inside its own bin.
 
 Membership is the digitizer's verdict on the folded coordinate (closed range, then
-the rounded edges), so the oracle here is written independently of the production
-helpers and built only from the original pixels.
+the rounded edges). The oracle is built only from the original pixels. One
+definition is shared with production on purpose: ``fold_coord`` repeats
+``_fold_angles`` line for line, because the folded coordinate IS the digitizer's
+float arithmetic, so the reference for the labels is that pipeline. The
+independence is in the bin edges (``np.linspace`` on the rounded range), the rounded
+grid classification (``np.digitize``, closed range) and the membership procedure
+(label of the folded centre against the bin id).
 """
 
 from __future__ import annotations
@@ -206,6 +211,42 @@ def test_two_pixel_fallback_measures_distance_in_the_input_frame() -> None:
     _assert_centres(result, [a, b], [True, True], K, 1.0 - T, 1, "linear")
 
 
+@pytest.mark.parametrize(
+    "order",
+    [(0, 3, 1, 2), (3, 0, 2, 1), (2, 3, 0, 1), (1, 2, 3, 0)],
+    ids=["unrelated-first", "unrelated-second", "unrelated-third", "unrelated-last"],
+)
+def test_fallback_pixels_reach_the_selector_in_flat_index_order(
+    order: tuple[int, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No exact tie can be built end to end (see the report: the fallback fires only
+    # when the centre folds to 0, and a pixel above it then lands in another bin), so
+    # the tie rule is pinned by the direct selector tests; this pins the wiring that
+    # rule depends on: bin 2's pixels arrive in flat-index order, whatever the values
+    # and whatever unrelated bin-1 pixel lies between them, and the nearest one wins.
+    u = 2.0**-52
+    flat = [-1.0 + 2.0**-30 + T, -1.0 - 3 * u, -1.0 - u, -1.0 - T]  # [0] is in bin 1
+    angles = [flat[i] for i in order]
+    seen: list[list[np.ndarray]] = []
+    real = utils._select_centres
+
+    def spy(copy_means, copy_ok, bin_pixel_angles):
+        seen.append([np.array(p) for p in bin_pixel_angles])
+        return real(copy_means, copy_ok, bin_pixel_angles)
+
+    monkeypatch.setattr(utils, "_select_centres", spy)
+    result = run(angles, K, 2, offset=1.0 - T)
+
+    np.testing.assert_array_equal(
+        result["partition"], [[1 if x == flat[0] else 2 for x in angles]]
+    )
+    assert len(seen) == 1  # only bin 2 fails membership; its centre -1.0 folds to 0
+    assert len(seen[0]) == 1
+    np.testing.assert_array_equal(seen[0][0], [x for x in angles if x != flat[0]])
+    assert result["v_list"][1] == -1.0 - u
+    _assert_centres(result, angles, [True] * 4, K, 1.0 - T, 1, "linear")
+
+
 def test_even_fold_float_case_keeps_both_centres_in_their_bins() -> None:
     angles = [0.0, -EPS45, -EPS45, L - 2.0**-43]
     result = run(angles, K, 2)
@@ -274,8 +315,6 @@ def test_offset_is_normalised_once_for_every_fold_call(
 
 def test_select_centres_takes_the_pixel_when_nothing_else_is_a_member() -> None:
     out = utils._select_centres(
-        np.array([7.0]),
-        np.array([False]),
         [np.array([10.0, 20.0])],
         [np.array([False, False])],
         [np.array([30.0, 11.0, 50.0])],
@@ -284,22 +323,8 @@ def test_select_centres_takes_the_pixel_when_nothing_else_is_a_member() -> None:
     np.testing.assert_array_equal(out, [11.0])  # nearest the first copy mean (10.0)
 
 
-def test_select_centres_keeps_a_valid_legacy_centre() -> None:
-    out = utils._select_centres(
-        np.array([7.0]),
-        np.array([True]),
-        [np.array([10.0])],
-        [np.array([True])],
-        [np.array([9.0])],
-    )
-
-    np.testing.assert_array_equal(out, [7.0])
-
-
 def test_select_centres_takes_the_first_member_copy_mean() -> None:
     out = utils._select_centres(
-        np.array([7.0]),
-        np.array([False]),
         [np.array([10.0, 20.0, 30.0])],
         [np.array([False, True, True])],
         [np.array([9.0])],
@@ -310,8 +335,6 @@ def test_select_centres_takes_the_first_member_copy_mean() -> None:
 
 def test_select_centres_first_pixel_is_not_always_the_nearest() -> None:
     out = utils._select_centres(
-        np.array([0.0]),
-        np.array([False]),
         [np.array([100.0])],
         [np.array([False])],
         [np.array([0.0, 40.0, 99.0, 60.0])],
@@ -322,8 +345,6 @@ def test_select_centres_first_pixel_is_not_always_the_nearest() -> None:
 
 def test_select_centres_ties_go_to_the_lowest_flat_index() -> None:
     out = utils._select_centres(
-        np.array([0.0]),
-        np.array([False]),
         [np.array([100.0])],
         [np.array([False])],
         [np.array([90.0, 110.0, 90.0])],
@@ -331,8 +352,6 @@ def test_select_centres_ties_go_to_the_lowest_flat_index() -> None:
 
     np.testing.assert_array_equal(out, [90.0])
     first = utils._select_centres(
-        np.array([0.0]),
-        np.array([False]),
         [np.array([100.0])],
         [np.array([False])],
         [np.array([110.0, 90.0])],
@@ -344,8 +363,6 @@ def test_select_centres_rounded_tie_pair_picks_the_first() -> None:
     # 2 + 2**-52 and 2 are the same binary64 distance: documented as a tie
     pair = np.array([1.0 + 2.0**-52, 1.0])
     out = utils._select_centres(
-        np.array([0.0]),
-        np.array([False]),
         [np.array([-1.0])],
         [np.array([False])],
         [pair],
@@ -357,8 +374,6 @@ def test_select_centres_rounded_tie_pair_picks_the_first() -> None:
 def test_select_centres_seam_pair_picks_the_strictly_nearer_across_the_seam() -> None:
     pair = np.array([179.0, 179.0 + EPS45])
     out = utils._select_centres(
-        np.array([0.0]),
-        np.array([False]),
         [np.array([-179.0])],
         [np.array([False])],
         [pair],
@@ -370,8 +385,6 @@ def test_select_centres_seam_pair_picks_the_strictly_nearer_across_the_seam() ->
 def test_select_centres_prefers_the_strictly_nearer_of_two_close_pixels() -> None:
     pair = np.array([-1.0 - T, -1.0 - T + 2.0**-52])  # one grid cell, same coordinate
     out = utils._select_centres(
-        np.array([0.0]),
-        np.array([False]),
         [np.array([-1.0])],
         [np.array([False])],
         [pair],
