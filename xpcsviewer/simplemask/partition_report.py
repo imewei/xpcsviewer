@@ -603,13 +603,15 @@ def _footer_lines(
         )
     elif record.frame_note:
         lines.append(("image: ", record.frame_note))
-    elif "combine_note" in attrs:  # a combination that left the image or range out
-        note = attrs["combine_note"]
-        lines.append(
-            ("image: ", note.decode() if isinstance(note, bytes) else str(note))
-        )
     else:
         lines.append(("image: ", "no frame range recorded"))
+    if "combine_note" in attrs:  # what the combination left out; apart from image:
+        note = _decode(attrs["combine_note"])
+        lines.append(
+            ("combined: ", note)
+            if isinstance(note, str)
+            else (unreadable, "combine_note")
+        )
 
     if image_registration == "accepted-unregistered":
         state = "image not registered to partition geometry"

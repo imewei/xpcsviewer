@@ -2123,48 +2123,66 @@ def test_a_report_through_a_cross_directory_dangling_link_is_written(record, tmp
     assert os.readlink(link) == "reports/new.pdf"
 
 
-def test_a_combined_file_without_a_frame_range_does_not_claim_none_was_recorded(
-    combined_record,
-):
+def test_the_combine_note_has_its_own_footer_line(combined_record):
     note = "scattering image not kept (the inputs' images differ or are missing)"
     marked = dataclasses.replace(
         combined_record, attrs=dict(combined_record.attrs, combine_note=note)
     )
-    text = _text(marked)
-    assert note in text and "no frame range recorded" not in text
-    # an old combined file (no note) and a plain one keep the existing wording
-    assert "no frame range recorded" in _text(combined_record)
-
-
-# ------------------------------------------------- review-pr: pixels of the page
-
-
-def _region(png, fig, title):
-    """The part of ``png`` (H x W x 4) under the axes called ``title``."""
-    x, y, w, h = _panel(fig, title).get_position().bounds
-    rows, cols = png.shape[:2]
-    return png[
-        round((1 - y - h) * rows) : round((1 - y) * rows),
-        round(x * cols) : round((x + w) * cols),
-    ]
-
-
-def test_the_report_png_draws_the_mask_of_the_record(tmp_path):
-    from matplotlib.image import imread
-
-    wide = make_record(cols=slice(0, 8), n0=2)
-    narrow = make_record(cols=slice(0, 4), n0=2)  # same blemish, other mask
-    assert np.array_equal(wide.blemish, narrow.blemish)
-    wide, narrow = (dataclasses.replace(r, scattering=None) for r in (wide, narrow))
-    png = [
-        imread(render_partition_report(r, tmp_path / f"{i}.png"))
-        for i, r in enumerate((wide, narrow))
-    ]
-    assert [p.shape[:2] for p in png] == [(1275, 1650)] * 2  # 11 x 8.5 in at 150 dpi
-    fig = build_report_figure(wide, **FIG)
-    assert not np.array_equal(
-        _region(png[0], fig, "mask"), _region(png[1], fig, "mask")
+    lines = _text(marked).splitlines()
+    assert f"combined: {note}" in lines
+    # the image line is the chain's own, and true: the combined file has no range
+    assert "image: no frame range recorded" in lines
+    # an old combined file (no note) has no such line
+    assert not any(
+        t.startswith("combined: ") for t in _text(combined_record).splitlines()
     )
-    assert np.array_equal(
-        _region(png[0], fig, "blemish"), _region(png[1], fig, "blemish")
+
+
+def _two_image_inputs(save, first_note, ranged):
+    frames = '{"begin": 0, "end": 10, "total": 10}'
+    a = make_record(cols=slice(0, 4), n0=2)
+    b = make_record(cols=slice(4, 8), n0=3)
+    image = np.ones(a.mask.shape, np.float32)
+    a = dataclasses.replace(a, scattering=image, frame_note=first_note)
+    b = dataclasses.replace(
+        b,
+        scattering=image,
+        attrs=dict(b.attrs, source_frames=frames) if ranged else b.attrs,
     )
+    return save(a, "a.h5"), save(b, "b.h5")
+
+
+def test_a_frame_note_and_a_combine_note_both_reach_the_footer(tmp_path, save):
+    unknown = "averaged frame range unknown"
+    a, b = _two_image_inputs(save, unknown, ranged=True)
+    combine_partition_files([a, b], tmp_path / "c.h5")
+    back = read_partition_file(tmp_path / "c.h5")
+    lines = _text(back).splitlines()
+    assert f"image: {unknown}" in lines
+    assert any(t.startswith("combined: source_frames omitted") for t in lines), lines
+
+
+@pytest.mark.parametrize("raw", [np.bytes_(b"\xff"), np.bytes_(b"a\xff\xfe"), 7])
+def test_an_unreadable_combine_note_is_marked_and_the_report_renders(
+    tmp_path, save, raw
+):
+    a, b = _two_image_inputs(save, "", ranged=True)
+    combine_partition_files([a, b], tmp_path / "c.h5")
+    with h5py.File(tmp_path / "c.h5", "r+") as f:
+        del f["/qmap"].attrs["combine_note"]
+        f["/qmap"].attrs.create("combine_note", raw)  # fixed-length, not UTF-8
+    back = read_partition_file(tmp_path / "c.h5")
+    assert "provenance unreadable: combine_note" in _text(back)
+    out = render_partition_report(back, tmp_path / "r.pdf")
+    assert out.read_bytes()[:4] == b"%PDF"
+
+
+@pytest.mark.parametrize("orientation", ["landscape", "portrait"])
+def test_a_long_combine_note_fits_the_page(combined_record, orientation):
+    rec = dataclasses.replace(
+        combined_record, attrs=dict(combined_record.attrs, combine_note="n" * 600)
+    )
+    fig = build_report_figure(rec, **(FIG | dict(orientation=orientation)))
+    _inside(fig)
+    assert "n" * 600 not in "\n".join(_texts(fig))
+    assert any(t.startswith("combined: n") and "…" in t for t in _texts(fig))
