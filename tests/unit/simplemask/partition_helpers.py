@@ -233,7 +233,8 @@ def deep_links(tmp_path: Any, name: str, variant: str) -> Any:
     directory; ``parent41``: 41 directory links to the real directory;
     ``final41``: a chain of 41 file links to an absent ``new``. A regular file
     ``keep`` is written in the real directory. Returns the destination spelling.
-    Skips when this platform's limit is not 40.
+    Skips when this platform follows more than 40 links. Where the limit is lower
+    (macOS 32) every variant is still refused, just by fewer links.
     """
     import errno
 
@@ -277,31 +278,72 @@ def deep_links(tmp_path: Any, name: str, variant: str) -> Any:
     return str(tmp_path / name)
 
 
-def final_chain(tmp_path: Any, name: str, hops: int, target: str) -> Any:
-    """``name`` -> ``h1`` -> ... -> ``target``: ``hops`` links in all. Skips unless
-    this platform allows 40 symlink traversals and refuses the 41st."""
-    import errno
+def symlink_limit(tmp_path: Any) -> int:
+    """The most symlinks this platform follows in one path resolution, measured: a
+    chain of that many links to a directory opens, one more fails with ELOOP.
+
+    The limit is the OS's, not ours (Linux 40, macOS 32), so a test of "exactly the
+    limit is valid, one more is refused" must use the measured number. Skips where
+    it cannot be measured (no symlinks, or a link to ``.`` is not openable) and where
+    it exceeds 40, because there ``_MAX_LINK_HOPS`` and not the OS decides.
+    """
+    import shutil
 
     import pytest
 
     from tests.unit.simplemask.conftest import symlink_or_skip
 
-    probe = tmp_path / "probe"
-    if not probe.exists():
-        probe.mkdir()
-        for i in range(41):
-            symlink_or_skip(probe / f"p{i}", f"p{i + 1}" if i < 40 else ".")
+    top = 100
+    probe = tmp_path / "limit_probe"
+    probe.mkdir()
     try:
-        os.stat(probe / "p0")
-    except OSError as exc:
-        if exc.errno != errno.ELOOP:
-            pytest.skip("symlink limit probe failed unexpectedly")
-    else:
-        pytest.skip("this platform's symlink limit is not 40")
+        for i in range(top):
+            symlink_or_skip(probe / f"p{i}", f"p{i + 1}" if i < top - 1 else ".")
+        for start in range(top):  # p<start> is a chain of top - start links
+            try:
+                os.stat(probe / f"p{start}")
+            except OSError:
+                continue
+            limit = top - start
+            break
+        else:
+            pytest.skip("cannot measure this platform's symlink limit")
+    finally:
+        shutil.rmtree(probe)
+    if limit > 40:
+        pytest.skip(f"the OS follows {limit} links; the 40-hop cap decides here")
+    return limit
+
+
+def final_chain(tmp_path: Any, name: str, hops: int, target: str) -> Any:
+    """``name`` -> ``h1`` -> ... -> ``target``: ``hops`` links in all (see
+    ``symlink_limit`` for how many the OS follows)."""
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
     names = [name] + [f"{name}.h{i}" for i in range(1, hops)]
     for link, to in zip(names, [*names[1:], target], strict=True):
         symlink_or_skip(tmp_path / link, to)
     return tmp_path / name
+
+
+def case_clash_message(directory: Any) -> str:
+    """What ``ExportGuard`` says about an output that differs from an input only in
+    letter case, on the file system holding ``directory``.
+
+    A case-insensitive volume (macOS and Windows defaults) makes the two names one
+    existing file, so the guard reports it as the input file; a case-sensitive one
+    has two distinct names and gets the letter-case refusal. Either way the write
+    is refused, which the caller asserts separately.
+    """
+    import tempfile
+
+    fd, probe = tempfile.mkstemp(prefix="CaseProbe", dir=directory)
+    os.close(fd)
+    try:
+        twin = os.path.join(directory, os.path.basename(probe).swapcase())
+        return "it is the input file" if os.path.exists(twin) else "letter case"
+    finally:
+        os.unlink(probe)
 
 
 def with_image(rec: PartitionFile, note: str = "") -> PartitionFile:

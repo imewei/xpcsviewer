@@ -45,6 +45,7 @@ from .partition_helpers import (
     make_versionless,
     standing_link,
     swung_record,
+    symlink_limit,
 )
 
 
@@ -1306,7 +1307,13 @@ def test_check_destination_requires_the_parent_to_resolve_as_spelled(
     monkeypatch.chdir(tmp_path)
     for ok in ("r.pdf", "sub/r.pdf", "sub/../r.pdf", f"{tmp_path}/sub/../r.pdf"):
         check_file_name(ok)
-    for bad in ("missing/r.pdf", "missing/../r.pdf", f"{tmp_path}/missing/../r.pdf"):
+    bad_spellings = ["missing/r.pdf"]
+    if sys.platform != "win32":
+        # Win32 collapses "missing/.." lexically before the file system sees it, so
+        # "missing/../r.pdf" is simply "r.pdf" there; POSIX walks into "missing"
+        # first and fails, while the publisher's realpath collapses it
+        bad_spellings += ["missing/../r.pdf", f"{tmp_path}/missing/../r.pdf"]
+    for bad in bad_spellings:
         with pytest.raises(ValueError, match="missing"):
             check_file_name(bad)
 
@@ -1666,6 +1673,11 @@ def test_check_destination_keeps_the_valid_spellings(tmp_path):
 # ------------------------------------------------- review round 11
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Win32 collapses 'alias/../r.pdf' lexically to 'r.pdf' before the file "
+    "system sees it, so no walk through the link or into the file happens",
+)
 def test_report_through_a_walk_into_a_file_is_refused(record, tmp_path):
     from tests.unit.simplemask.conftest import symlink_or_skip
 
@@ -1722,7 +1734,9 @@ def test_link_chains_keep_their_valid_forms_and_refuse_loops(tmp_path):
     symlink_or_skip(tmp_path / "abs_file", tmp_path / "file.pdf")  # absolute
     symlink_or_skip(tmp_path / "to_new", "new.pdf")  # a new name, parent exists
     symlink_or_skip(tmp_path / "abs_new", tmp_path / "sub" / "new.pdf")
-    symlink_or_skip(tmp_path / "sub" / "up", "../file.pdf")  # relative to its own dir
+    # relative to its own dir; native separators, since Windows cannot resolve a link
+    # target spelled with "/" (stat fails with EINVAL)
+    symlink_or_skip(tmp_path / "sub" / "up", os.path.join("..", "file.pdf"))
     symlink_or_skip(tmp_path / "two_hops", "to_new")
     symlink_or_skip(tmp_path / "linkdir", tmp_path / "sub")
     symlink_or_skip(tmp_path / "linkdir" / "inner", "new.pdf")
@@ -1756,8 +1770,9 @@ def test_parent_spellings_through_links(tmp_path):
     (tmp_path / "real").mkdir()
     (tmp_path / "file").write_bytes(b"x")
     symlink_or_skip(tmp_path / "into_file", "file")  # a parent that is a file
-    symlink_or_skip(tmp_path / "dot_dir", "real/.")  # a directory spelled with /.
-    check_destination(tmp_path / "dot_dir" / "new.pdf")
+    if sys.platform != "win32":  # a "." component in a link target is not a path there
+        symlink_or_skip(tmp_path / "dot_dir", "real/.")  # a directory spelled with /.
+        check_destination(tmp_path / "dot_dir" / "new.pdf")
     with pytest.raises(ValueError, match="not an existing directory"):
         check_destination(tmp_path / "into_file" / "new.pdf")
     with pytest.raises(ValueError, match="not an existing directory"):
@@ -1786,21 +1801,25 @@ def test_report_beyond_the_symlink_limit_is_refused_by_the_renderer(
 def test_a_chain_of_exactly_forty_links_is_valid_and_forty_one_is_not(record, tmp_path):
     from xpcsviewer.utils.atomic_publish import check_destination
 
+    # the OS's own limit (Linux 40, macOS 32): _MAX_LINK_HOPS (40) is only an upper
+    # cap on our lstat walk, and the stat probe in check_destination refuses what
+    # the kernel cannot follow ("cannot be opened"), so the boundary is the OS's
+    limit = symlink_limit(tmp_path)
     (tmp_path / "t.pdf").write_bytes(b"old")
-    forty = final_chain(tmp_path, "r40.pdf", 40, "t.pdf")
-    check_destination(forty)  # the kernel follows 40 links to the regular file
+    forty = final_chain(tmp_path, "r40.pdf", limit, "t.pdf")
+    check_destination(forty)  # the kernel follows `limit` links to the regular file
     assert render_partition_report(record, forty, replace=True).exists()
     assert (tmp_path / "t.pdf").read_bytes().startswith(b"%PDF")
     assert forty.is_symlink()  # the link stays; its target was replaced
 
     with pytest.raises(ValueError, match="hops|cannot be opened"):
-        check_destination(final_chain(tmp_path, "r41.pdf", 41, "t.pdf"))
+        check_destination(final_chain(tmp_path, "r41.pdf", limit + 1, "t.pdf"))
 
 
 def test_a_chain_of_forty_links_to_an_absent_target_creates_it(record, tmp_path):
     from xpcsviewer.utils.atomic_publish import check_destination
 
-    forty = final_chain(tmp_path, "r.pdf", 40, "new.pdf")
+    forty = final_chain(tmp_path, "r.pdf", symlink_limit(tmp_path), "new.pdf")
     check_destination(forty)
     render_partition_report(record, forty, replace=True)
     assert (tmp_path / "new.pdf").read_bytes().startswith(b"%PDF")
@@ -1891,6 +1910,11 @@ def test_registration_refuses_a_subnormal_energy_ulp_difference(record):
     check_image_registration(mine, kernel_meta(record) | {"energy": a})
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Python 3.12 st_ctime is the creation time on Windows, so a same-size "
+    "rewrite with the mtime put back leaves every FileIdentity field unchanged",
+)
 def test_a_report_rewritten_in_place_with_its_mtime_restored_is_not_replaced(
     record, tmp_path
 ):
@@ -2138,23 +2162,21 @@ def test_the_combine_note_has_its_own_footer_line(combined_record):
     )
 
 
-def _two_image_inputs(save, first_note, ranged):
+def _two_image_inputs(save, first_note):
     frames = '{"begin": 0, "end": 10, "total": 10}'
     a = make_record(cols=slice(0, 4), n0=2)
     b = make_record(cols=slice(4, 8), n0=3)
     image = np.ones(a.mask.shape, np.float32)
     a = dataclasses.replace(a, scattering=image, frame_note=first_note)
     b = dataclasses.replace(
-        b,
-        scattering=image,
-        attrs=dict(b.attrs, source_frames=frames) if ranged else b.attrs,
+        b, scattering=image, attrs=dict(b.attrs, source_frames=frames)
     )
     return save(a, "a.h5"), save(b, "b.h5")
 
 
 def test_a_frame_note_and_a_combine_note_both_reach_the_footer(tmp_path, save):
     unknown = "averaged frame range unknown"
-    a, b = _two_image_inputs(save, unknown, ranged=True)
+    a, b = _two_image_inputs(save, unknown)
     combine_partition_files([a, b], tmp_path / "c.h5")
     back = read_partition_file(tmp_path / "c.h5")
     lines = _text(back).splitlines()
@@ -2166,11 +2188,11 @@ def test_a_frame_note_and_a_combine_note_both_reach_the_footer(tmp_path, save):
 def test_an_unreadable_combine_note_is_marked_and_the_report_renders(
     tmp_path, save, raw
 ):
-    a, b = _two_image_inputs(save, "", ranged=True)
+    a, b = _two_image_inputs(save, "")
     combine_partition_files([a, b], tmp_path / "c.h5")
     with h5py.File(tmp_path / "c.h5", "r+") as f:
         del f["/qmap"].attrs["combine_note"]
-        f["/qmap"].attrs.create("combine_note", raw)  # fixed-length, not UTF-8
+        f["/qmap"].attrs.create("combine_note", raw)  # not text: non-UTF-8 bytes or 7
     back = read_partition_file(tmp_path / "c.h5")
     assert "provenance unreadable: combine_note" in _text(back)
     out = render_partition_report(back, tmp_path / "r.pdf")
@@ -2189,7 +2211,7 @@ def test_a_long_combine_note_fits_the_page(combined_record, orientation):
 
 
 def test_a_combine_note_that_reads_back_with_a_lone_surrogate_is_marked(tmp_path, save):
-    a, b = _two_image_inputs(save, "", ranged=True)
+    a, b = _two_image_inputs(save, "")
     combine_partition_files([a, b], tmp_path / "c.h5")
     with h5py.File(tmp_path / "c.h5", "r+") as f:
         del f["/qmap"].attrs["combine_note"]

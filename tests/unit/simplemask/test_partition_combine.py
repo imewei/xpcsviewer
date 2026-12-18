@@ -2,6 +2,7 @@ import dataclasses
 import itertools
 import json
 import os
+import sys
 from pathlib import Path
 
 import h5py
@@ -574,6 +575,14 @@ def _after_parse(monkeypatch, action):
     monkeypatch.setattr(partition_file, "parse_partition_group", parse)
 
 
+_RENAME_OPEN = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows refuses to rename or replace a file that is open (WinError 32), "
+    "so an input cannot be swapped under the reader there",
+)
+
+
+@_RENAME_OPEN
 def test_input_renamed_onto_output_right_after_open_is_refused(
     tmp_path, save, monkeypatch
 ):
@@ -596,6 +605,7 @@ def test_input_renamed_onto_output_right_after_open_is_refused(
     assert fired
 
 
+@_RENAME_OPEN
 def test_input_renamed_onto_output_after_the_read_is_refused(
     tmp_path, save, monkeypatch
 ):
@@ -609,6 +619,7 @@ def test_input_renamed_onto_output_after_the_read_is_refused(
     assert not list(tmp_path.glob(".*.tmp"))
 
 
+@_RENAME_OPEN
 def test_backing_file_renamed_onto_output_after_the_read_is_refused(
     tmp_path, save, monkeypatch
 ):
@@ -623,6 +634,7 @@ def test_backing_file_renamed_onto_output_after_the_read_is_refused(
         combine_partition_files([linked, b], out, replace=True)
 
 
+@_RENAME_OPEN
 def test_names_swapped_between_inventory_and_check_are_refused(
     tmp_path, save, monkeypatch
 ):
@@ -683,6 +695,11 @@ def test_incomplete_input_list_forbids_replace(tmp_path, save):
     combine_partition_files([a, b], tmp_path / "fresh.h5")  # no replace: fine
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Win32 collapses 'alias/..' lexically before the file system sees it, so "
+    "the spelling opens a.h5, not other/a.h5 as POSIX does through the link",
+)
 def test_each_spelling_is_read_as_given(tmp_path, save):
     (tmp_path / "other" / "sub").mkdir(parents=True)
     (tmp_path / "alias").symlink_to(tmp_path / "other" / "sub")

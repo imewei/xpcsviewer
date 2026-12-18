@@ -324,7 +324,8 @@ def run_build_qmap(args: argparse.Namespace) -> int:
                     f"partition saved to {args.output}; report not written: "
                     f"{_reason(exc, clean)}" + "".join(f". {n}" for n in notes)
                 )
-        # after the report, so a failure after the save is the only stderr line
+        # last: a report failure above already returned with these notes folded into
+        # its one stderr line, so they are printed only when everything succeeded
         if notes:
             print(f"build-qmap: {'. '.join(notes)}", file=sys.stderr)
     except Exception as exc:

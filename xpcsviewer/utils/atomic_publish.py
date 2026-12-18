@@ -28,6 +28,9 @@ class FileIdentity(NamedTuple):
     the file or its metadata after a confirmation (a rewrite with the mtime put back,
     chmod, touch, a new hard link) changes the token: the confirmed-overwrite check
     fails closed. Not a hash. Equal to the plain 5-tuple of the same values.
+
+    Limit: on Windows, Python 3.12's ``st_ctime`` is the creation time, not a change
+    time, so a same-size rewrite with the mtime put back is not detected there.
     """
 
     dev: int

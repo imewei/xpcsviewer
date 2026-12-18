@@ -20,6 +20,7 @@ from tests.unit.simplemask.conftest import (
 from tests.unit.simplemask.partition_helpers import (
     DEEP_VARIANTS,
     LINK_VARIANTS,
+    case_clash_message,
     deep_links,
     one_line,
     standing_link,
@@ -1894,9 +1895,10 @@ def test_build_qmap_outputs_that_differ_only_in_case_are_refused_before_any_writ
 def test_build_qmap_output_that_differs_from_the_raw_input_only_in_case_is_refused(
     tmp_path, raw, capsys
 ):
+    expected = case_clash_message(tmp_path)  # "letter case", or the input itself
     before = _tree(tmp_path)
     assert run([str(raw), "-o", str(tmp_path / raw.name.upper()), *BINS]) == 1
-    assert "letter case" in capsys.readouterr().err
+    assert expected in capsys.readouterr().err
     assert _tree(tmp_path) == before
     assert raw.read_bytes()
 
