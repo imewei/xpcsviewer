@@ -1234,3 +1234,30 @@ def test_combine_refuses_ellipse_inputs_in_any_axis_order(tmp_path, capsys, name
     out = tmp_path / "c.h5"
     assert run_combine(["combine-qmap", *paths, "-o", str(out)]) == 1
     assert "ellipse" in capsys.readouterr().err and not out.exists()
+
+
+@pytest.mark.parametrize("exists", [False, True], ids=["dangling", "to-a-file"])
+def test_combine_cli_does_not_follow_a_link_made_during_the_combine(
+    tmp_path, two_files, capsys, monkeypatch, exists
+):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+    from xpcsviewer.simplemask import partition_combine
+
+    out, target = tmp_path / "c.h5", tmp_path / "elsewhere.h5"
+    if exists:
+        target.write_bytes(b"theirs")
+    combine = partition_combine.combine_partition_records
+
+    def combine_then_link(*args, **kwargs):
+        result = combine(*args, **kwargs)
+        symlink_or_skip(out, target)  # after the absence check, before publication
+        return result
+
+    monkeypatch.setattr(
+        partition_combine, "combine_partition_records", combine_then_link
+    )
+    assert run_combine(["combine-qmap", *two_files, "-o", str(out)]) == 1
+    assert "exists" in capsys.readouterr().err
+    assert out.is_symlink() and target.exists() == exists
+    assert not exists or target.read_bytes() == b"theirs"
+    assert not list(tmp_path.glob(".*.tmp"))

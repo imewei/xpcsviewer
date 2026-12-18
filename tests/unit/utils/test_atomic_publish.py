@@ -630,3 +630,90 @@ def test_a_metadata_change_after_confirmation_fails_closed(tmp_path):
     with pytest.raises(FileExistsError, match="changed after you confirmed"):
         publish_file(str(dst), put(b"ours"), replace=True, confirmed_identity=seen)
     assert dst.read_bytes() == b"old"
+
+
+# ------------------------------------------------- review round 23: links
+
+
+def _only(tmp_path, *names):
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(names)
+
+
+def test_a_dangling_link_present_at_entry_is_not_followed(tmp_path):
+    """The caller's absence check ran earlier; the link appeared after it."""
+    link, target = tmp_path / "a", tmp_path / "missing"
+    symlink_or_skip(link, target)
+    with pytest.raises(FileExistsError, match="already exists"):
+        publish_file(str(link), put(b"ours"))
+    assert os.readlink(link) == str(target) and not target.exists()
+    _only(tmp_path, "a")
+
+
+def test_a_link_to_a_file_present_at_entry_leaves_the_target_alone(tmp_path):
+    link, target = tmp_path / "a", tmp_path / "real"
+    target.write_bytes(b"theirs")
+    symlink_or_skip(link, target)
+    with pytest.raises(FileExistsError, match="already exists"):
+        publish_file(str(link), put(b"ours"))
+    assert target.read_bytes() == b"theirs" and link.is_symlink()
+    _only(tmp_path, "a", "real")
+
+
+@pytest.mark.parametrize("exists", [False, True], ids=["dangling", "to-a-file"])
+def test_a_link_created_while_writing_is_refused(tmp_path, exists):
+    link, target = tmp_path / "a", tmp_path / "real"
+    if exists:
+        target.write_bytes(b"theirs")
+
+    def write(p):
+        Path(p).write_bytes(b"ours")
+        symlink_or_skip(link, target)
+
+    with pytest.raises(FileExistsError):
+        publish_file(str(link), write)
+    assert link.is_symlink() and os.readlink(link) == str(target)
+    assert target.exists() == exists
+    assert not exists or target.read_bytes() == b"theirs"
+    _only(tmp_path, *(["a", "real"] if exists else ["a"]))
+
+
+def test_a_blanket_overwrite_refuses_a_link_that_appears_while_writing(tmp_path):
+    """replace=True without an identity: the name is re-resolved after the write, so
+    a link that appeared meanwhile is refused, not followed (live or dangling)."""
+    for exists in (False, True):
+        link, target = tmp_path / f"l{exists}", tmp_path / f"t{exists}"
+        if exists:
+            target.write_bytes(b"theirs")
+
+        def write(p, link=link, target=target):
+            Path(p).write_bytes(b"ours")
+            symlink_or_skip(link, target)
+
+        with pytest.raises(FileExistsError, match="retargeted"):
+            publish_file(str(link), write, replace=True)
+        assert target.exists() == exists
+        assert not exists or target.read_bytes() == b"theirs"
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_a_blanket_overwrite_through_a_link_present_at_entry_replaces_the_target(
+    tmp_path,
+):
+    """Documented behaviour, unchanged: replace=True follows a link that is already
+    there and replaces what it points to (the link stays)."""
+    link, target = tmp_path / "a", tmp_path / "real"
+    target.write_bytes(b"old")
+    symlink_or_skip(link, target)
+    publish_file(str(link), put(b"ours"), replace=True)
+    assert target.read_bytes() == b"ours" and link.is_symlink()
+    _only(tmp_path, "a", "real")
+
+
+def test_no_clobber_to_a_new_name_and_replace_over_a_file_still_work(tmp_path):
+    new = tmp_path / "new"
+    publish_file(str(new), put(b"x"))
+    old = tmp_path / "old"
+    old.write_bytes(b"old")
+    publish_file(str(old), put(b"y"), replace=True)
+    assert new.read_bytes() == b"x" and old.read_bytes() == b"y"
+    _only(tmp_path, "new", "old")

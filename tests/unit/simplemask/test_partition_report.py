@@ -1936,3 +1936,30 @@ def test_crop_window_rounds_to_the_nearest_pixel_at_every_magnitude():
         below = float(np.nextafter(k + 0.5, 0.0))
         assert _crop_window(below, 1, 2**31) == (max(0, k - 1), k + 1)  # pixel k
         assert _crop_window(k + 0.5, 1, 2**31) == (k, k + 2)  # pixel k + 1
+
+
+@pytest.mark.parametrize("exists", [False, True], ids=["dangling", "to-a-file"])
+def test_a_link_made_while_the_figure_is_built_is_not_followed(
+    record, tmp_path, monkeypatch, exists
+):
+    """The absence check passed; the figure takes long; a link appears at the name."""
+    from tests.unit.simplemask.conftest import symlink_or_skip
+    from xpcsviewer.simplemask import partition_report
+
+    dest, target = tmp_path / "r.pdf", tmp_path / "missing.pdf"
+    if exists:
+        target.write_bytes(b"theirs")
+    build = partition_report.build_report_figure
+
+    def build_then_link(*args, **kwargs):
+        fig = build(*args, **kwargs)
+        symlink_or_skip(dest, target)
+        return fig
+
+    monkeypatch.setattr(partition_report, "build_report_figure", build_then_link)
+    with pytest.raises(FileExistsError):
+        render_partition_report(record, dest)
+    assert dest.is_symlink() and os.readlink(dest) == str(target)
+    assert target.exists() == exists
+    assert not exists or target.read_bytes() == b"theirs"
+    assert not list(tmp_path.glob(".*.tmp"))

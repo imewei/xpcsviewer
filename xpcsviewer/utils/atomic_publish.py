@@ -229,7 +229,8 @@ def publish_file(
     Raises ``ValueError`` for ``confirmed_identity`` without ``replace``,
     ``ExportCollisionError`` if the destination aliases an input (before or
     after the write), and ``FileExistsError`` if the destination changed
-    after the caller confirmed it or, without ``replace``, already exists.
+    after the caller confirmed it or, without ``replace``, the spelled name is
+    already there (a dangling link counts; it is never followed).
     "Changed" is any difference in the whole ``FileIdentity`` (inode, mtime, size,
     ctime), so a chmod, touch or new hard link after the confirmation also
     refuses (fail-closed); ``input_identities`` stay (dev, ino) pairs.
@@ -246,6 +247,13 @@ def publish_file(
     existing = _probe(destination)
     if existing is not None:
         _require_regular(destination, existing)
+    # The spelled name, not its resolution: a link (dangling or not) that appeared
+    # after the caller's absence check would otherwise be followed, and the target
+    # created or hard-linked. The window from here to os.link is the stated limit.
+    if not replace and destination_exists(given):
+        raise FileExistsError(
+            f"{given} already exists (a link counts); pass replace=True to overwrite"
+        )
     directory, name = os.path.split(destination)
     # Reserve the staging name exclusively: only a file we created is ever unlinked.
     for _ in range(_STAGING_ATTEMPTS):
