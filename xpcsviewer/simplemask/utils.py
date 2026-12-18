@@ -367,17 +367,43 @@ def _bin_count(num_pts: int) -> int:
     """``num_pts`` as a Python int of at least 1 (a NumPy uint8 count would wrap)."""
     num_pts = operator.index(num_pts)
     if num_pts < 1:
-        raise PartitionValidationError(f"num_pts must be at least 1, got {num_pts}")
+        shown = printable(num_pts, "num_pts", conv=plain)
+        raise PartitionValidationError(f"num_pts must be at least 1, got {shown}")
     return num_pts
+
+
+def plain(value: object) -> str:
+    """What an f-string prints for ``value`` (``{value}``), as opposed to ``repr``."""
+    return format(value, "")
+
+
+def printable(
+    value: object,
+    name: str | None = None,
+    limit: int | None = None,
+    *,
+    conv: Callable[[object], str] = repr,
+) -> str:
+    """``conv(value)`` for an error message, safe for integers beyond the digit limit.
+
+    Python refuses to turn an integer of more than ``sys.get_int_max_str_digits()``
+    digits into text, and the ``ValueError`` would replace the validation error being
+    built. Only that ``ValueError`` is caught: it yields ``<name too large to print>``
+    (the type name when no ``name`` is given). A ``limit`` shortens a longer text to
+    ``limit`` characters ending in ``...``.
+    """
+    try:
+        text = conv(value)
+    except ValueError:  # Python's integer string conversion limit
+        return f"<{name or type(value).__name__} too large to print>"
+    if limit is not None and len(text) > limit:
+        return text[: limit - 3] + "..."
+    return text
 
 
 def _brief(value: object) -> str:
     """``repr`` of ``value``, safe for integers beyond the digit limit, and short."""
-    try:
-        text = repr(value)
-    except ValueError:  # Python's integer string conversion limit
-        return f"<{type(value).__name__} too large to print>"
-    return text if len(text) <= 80 else text[:77] + "..."
+    return printable(value, limit=80)
 
 
 def generate_partition(
@@ -465,12 +491,15 @@ def generate_partition(
         or subdivisions < 1
     ):
         raise PartitionValidationError(
-            f"subdivisions must be a positive integer, got {subdivisions!r}"
+            "subdivisions must be a positive integer, got "
+            f"{printable(subdivisions, 'subdivisions')}"
         )
     num_pts = _bin_count(num_pts)
     if num_pts * int(subdivisions) >= 2**32:  # the fine labels are 32-bit
         raise PartitionValidationError(
-            f"{num_pts} bins x {subdivisions} subdivisions do not fit the 32-bit labels"
+            f"{printable(num_pts, 'num_pts', conv=plain)} bins x "
+            f"{printable(subdivisions, 'subdivisions', conv=plain)} subdivisions "
+            "do not fit the 32-bit labels"
         )
     return _generate_partition_backend(
         map_name,
@@ -535,7 +564,8 @@ def generate_group_partitions(
     # 0 marks pixels in no group; a repeated id would overwrite its own labels
     if len(set(group_ids)) != len(group_ids) or any(i <= 0 for i in group_ids):
         raise PartitionValidationError(
-            f"group ids must be positive and distinct, got {group_ids!r}"
+            "group ids must be positive and distinct, got "
+            f"{printable(group_ids, 'group ids')}"
         )
     num_pts = _bin_count(num_pts)
     xmap = np.asarray(xmap)
@@ -545,14 +575,16 @@ def generate_group_partitions(
         )
     if len(group_ids) * num_pts >= 2**32:
         raise PartitionValidationError(
-            f"{len(group_ids)} groups x {num_pts} bins do not fit the 32-bit labels"
+            f"{len(group_ids)} groups x {printable(num_pts, 'num_pts', conv=plain)} "
+            "bins do not fit the 32-bit labels"
         )
     partition = np.zeros(valid.shape, dtype=np.uint32)
     v_lists = []
     for i, group_id in enumerate(group_ids):
         region = valid & (group_labels == group_id)
         if not region.any():
-            raise PartitionValidationError(f"group {group_id} has no pixel in the mask")
+            shown = printable(group_id, "group id", conv=plain)
+            raise PartitionValidationError(f"group {shown} has no pixel in the mask")
         # bin the group's bounding box only: the same pixels in the same order
         box = tuple(slice(ix.min(), ix.max() + 1) for ix in np.nonzero(region))
         pack = generate_partition(
@@ -609,16 +641,21 @@ def combine_partitions(
         n1, n2 = (_count_index(pack1["num_pts"]), _count_index(pack2["num_pts"]))
     except TypeError:
         raise PartitionValidationError(
-            f"bin counts must be integers, got {pack1['num_pts']!r} "
-            f"and {pack2['num_pts']!r}"
+            "bin counts must be integers, got "
+            f"{printable(pack1['num_pts'], 'pack1 num_pts')} "
+            f"and {printable(pack2['num_pts'], 'pack2 num_pts')}"
         ) from None
     if n1 < 1 or n2 < 1:
         raise PartitionValidationError(
-            f"bin counts must be at least 1, got {n1} and {n2}"
+            "bin counts must be at least 1, got "
+            f"{printable(n1, 'pack1 num_pts', conv=plain)} "
+            f"and {printable(n2, 'pack2 num_pts', conv=plain)}"
         )
     if n1 * n2 > np.iinfo(np.int64).max:  # the flattened index would wrap
         raise PartitionValidationError(
-            f"{n1} x {n2} bins do not fit the int64 combined index"
+            f"{printable(n1, 'pack1 num_pts', conv=plain)} x "
+            f"{printable(n2, 'pack2 num_pts', conv=plain)} "
+            "bins do not fit the int64 combined index"
         )
     raw1, raw2 = np.asarray(pack1["partition"]), np.asarray(pack2["partition"])
     if raw1.shape != raw2.shape:
