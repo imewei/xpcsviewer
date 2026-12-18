@@ -2027,3 +2027,34 @@ def test_a_report_parent_spelling_that_stops_opening_is_not_published(
     with pytest.raises(FileExistsError, match="no longer resolves"):
         render_partition_report(record, alias / "r.pdf")
     assert list(base.iterdir()) == []
+
+
+def test_a_report_leaf_link_re_pointed_to_a_non_file_spelling_is_not_published(
+    record, tmp_path, monkeypatch
+):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+    from xpcsviewer.simplemask import partition_report
+
+    link = tmp_path / "r.pdf"
+    symlink_or_skip(link, "missing")
+    build = partition_report.build_report_figure
+
+    def build_with_a_hostile_save(*args, **kwargs):
+        fig = build(*args, **kwargs)
+        save = fig.savefig
+
+        def savefig(path, **kw):
+            save(path, **kw)
+            link.unlink()
+            symlink_or_skip(link, "missing/.")
+
+        fig.savefig = savefig
+        return fig
+
+    monkeypatch.setattr(
+        partition_report, "build_report_figure", build_with_a_hostile_save
+    )
+    with pytest.raises(FileExistsError, match="no longer resolves"):
+        render_partition_report(record, link, replace=True)
+    assert not (tmp_path / "missing").exists()
+    assert not list(tmp_path.glob(".*.tmp"))

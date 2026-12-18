@@ -186,6 +186,9 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             begin_idx=args.begin_idx,
             num_frames=args.num_frames or 0,
         )
+        # read at the preflight and again at the save: a one-shot iterable is spent
+        input_paths = tuple(load["input_paths"])
+        input_ids = tuple(load["input_ids"])
         if args.overwrite and not load["inputs_complete"]:
             return _fail(
                 f"{args.raw}: its source files cannot all be determined (virtual "
@@ -248,14 +251,14 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             inputs = list(
                 dict.fromkeys(
                     [
-                        *load["input_paths"],
+                        *input_paths,
                         *([args.mask] if args.mask is not None else []),
                         *kernel.source_inputs(),
                         *kernel.mask_inputs,
                     ]
                 )
             )
-            ids = [*load["input_ids"], *kernel.input_identities()]
+            ids = [*input_ids, *kernel.input_identities()]
             guard = ExportGuard(inputs, ids)
             guard.claim(args.output, "the partition")
             guard.claim(args.report, "the report")
@@ -283,11 +286,11 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             kernel.save_partition(
                 args.output,
                 input_paths=[
-                    *load["input_paths"],
+                    *input_paths,
                     *([args.mask] if args.mask is not None else []),
                 ],
                 replace=args.overwrite,
-                input_identities=load["input_ids"],  # a renamed input stays one
+                input_identities=input_ids,  # a renamed input stays one
             )
         except PartitionValidationError as exc:
             return _fail(f"{args.output}: {exc}")

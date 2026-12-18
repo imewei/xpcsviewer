@@ -317,6 +317,15 @@ def publish_file(
                     f"{given} no longer resolves to the directory you chose: "
                     "changed after you confirmed it"
                 )
+            # a link chain at the leaf must still be one the OS opens (realpath
+            # collapses "missing/." onto "missing", which os.link would then create)
+            try:
+                _check_link_chain(given)
+            except ValueError:
+                raise FileExistsError(
+                    f"{given} no longer resolves to a file you can open: "
+                    "changed after you confirmed it"
+                ) from None
         identity = None if now is None else _identity_of(now)
         if confirmed_identity is not None:
             if identity != confirmed_identity:

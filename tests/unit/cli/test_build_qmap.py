@@ -1993,3 +1993,44 @@ def test_build_qmap_empty_output_name_is_refused_before_any_input_is_read(
     assert err.count("\n") == 1 and "empty file name" in err
     read.assert_not_called()
     assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+def test_one_shot_loader_iterables_protect_both_the_preflight_and_the_save(
+    tmp_path, raw, monkeypatch
+):
+    """``input_paths`` / ``input_ids`` that can be read once reach both sites."""
+    from xpcsviewer.simplemask import raw_file_worker
+
+    load = raw_file_worker.load_raw_average
+
+    def one_shot(*args, **kwargs):
+        result = load(*args, **kwargs)
+        result["input_paths"] = (p for p in result["input_paths"])
+        result["input_ids"] = (i for i in result["input_ids"])
+        return result
+
+    seen = {}
+    save = SimpleMaskKernel.save_partition
+
+    def spy(self, *args, **kwargs):
+        seen["paths"] = list(kwargs["input_paths"])
+        seen["ids"] = list(kwargs["input_identities"])
+        return save(self, *args, **kwargs)
+
+    monkeypatch.setattr(raw_file_worker, "load_raw_average", one_shot)
+    monkeypatch.setattr(SimpleMaskKernel, "save_partition", spy)
+    assert (
+        run(
+            [
+                str(raw),
+                "-o",
+                str(tmp_path / "q.h5"),
+                "--report",
+                str(tmp_path / "r.pdf"),
+                *BINS,
+            ]
+        )
+        == 0
+    )
+    assert str(raw) in seen["paths"]  # the partition publication protects the raw file
+    assert set(file_ids([str(raw)])) <= set(seen["ids"])

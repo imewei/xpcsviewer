@@ -850,3 +850,75 @@ def test_unchanged_parent_spellings_still_publish_a_new_name(tmp_path, monkeypat
     got = {p.name: p.read_bytes() for p in base.rglob("*") if p.is_file()}
     assert got == {"a": b"1", "bare": b"2", "dotdot": b"3", "rel": b"4"}
     assert not list(base.rglob(".*.tmp"))
+
+
+# ------------------------------------------------- review round 26: leaf chain
+
+
+def _dangling(tmp_path):
+    """``r.pdf -> missing`` (dangling) and a callback that re-points it to
+    ``missing/.``: realpath collapses both onto ``missing``, the OS opens neither
+    the second spelling nor, after publication, a regular file called ``missing``."""
+    link = tmp_path / "r.pdf"
+    symlink_or_skip(link, "missing")
+
+    def write(p):
+        Path(p).write_bytes(b"ours")
+        _repoint(link, "missing/.")
+
+    return link, write
+
+
+def test_a_dangling_leaf_re_pointed_to_a_non_file_spelling_is_not_published(tmp_path):
+    link, write = _dangling(tmp_path)
+    with pytest.raises(FileExistsError, match="no longer resolves"):
+        publish_file(str(link), write, replace=True)
+    assert not (tmp_path / "missing").exists()
+    assert os.readlink(link) == "missing/."
+    _only(tmp_path, "r.pdf")
+
+
+def test_no_overwrite_refuses_the_same_re_pointing(tmp_path):
+    """Refused already: the entry check (a link at the name) or the retarget check."""
+    link, write = _dangling(tmp_path)
+    with pytest.raises(FileExistsError):
+        publish_file(str(link), write)
+    assert not (tmp_path / "missing").exists()
+    _only(tmp_path, "r.pdf")
+
+
+def test_an_intact_dangling_link_is_still_followed_in_overwrite_mode(tmp_path):
+    link = tmp_path / "r.pdf"
+    symlink_or_skip(link, "missing")
+    publish_file(str(link), put(b"ours"), replace=True)
+    assert (tmp_path / "missing").read_bytes() == b"ours" and link.is_symlink()
+    _only(tmp_path, "r.pdf", "missing")
+
+
+def test_a_chain_of_dangling_links_unchanged_is_followed_and_a_bad_hop_refused(
+    tmp_path,
+):
+    first, second = tmp_path / "r.pdf", tmp_path / "b"
+    symlink_or_skip(first, "b")
+    symlink_or_skip(second, "missing")
+    publish_file(str(first), put(b"ours"), replace=True)
+    assert (tmp_path / "missing").read_bytes() == b"ours"
+    (tmp_path / "missing").unlink()
+
+    def write(p):
+        Path(p).write_bytes(b"ours")
+        _repoint(second, "missing/.")  # the second hop
+
+    with pytest.raises(FileExistsError, match="no longer resolves"):
+        publish_file(str(first), write, replace=True)
+    assert not (tmp_path / "missing").exists()
+    _only(tmp_path, "r.pdf", "b")
+
+
+def test_a_leaf_link_to_an_existing_file_unchanged_still_replaces_the_target(tmp_path):
+    link, real = tmp_path / "a", tmp_path / "real"
+    real.write_bytes(b"old")
+    symlink_or_skip(link, real)
+    publish_file(str(link), put(b"ours"), replace=True)
+    assert real.read_bytes() == b"ours" and link.is_symlink()
+    _only(tmp_path, "a", "real")
