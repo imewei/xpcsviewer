@@ -19,7 +19,15 @@ from collections.abc import Callable, Iterable
 from xpcsviewer.module.average_checks import fresh_file_mode
 from xpcsviewer.utils.export_guard import ExportGuard
 
-FileIdentity = tuple[int, int, int]  # (st_dev, st_ino, st_mtime_ns)
+# (st_dev, st_ino, st_mtime_ns, st_size, st_ctime_ns). ctime cannot be set from user
+# space (os.utime itself bumps it), so any change to the file or its metadata after a
+# confirmation (a rewrite with the mtime put back, chmod, touch, a new hard link)
+# changes the token: the confirmed-overwrite check fails closed. Not a hash.
+FileIdentity = tuple[int, int, int, int, int]
+
+
+def _identity_of(st: os.stat_result) -> FileIdentity:
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, st.st_ctime_ns)
 
 
 _STAGING_ATTEMPTS = 8
@@ -30,15 +38,16 @@ def _new_token() -> str:
 
 
 def file_identity(path: str | os.PathLike[str] | int) -> FileIdentity | None:
-    """Identity of the file at ``path`` or open on that descriptor, None if absent.
-
-    Symlinks are followed.
+    """Identity token of the file at ``path`` or open on that descriptor, None if
+    absent: ``FileIdentity``, (dev, ino, mtime_ns, size, ctime_ns). Symlinks are
+    followed. Compared whole for a confirmed overwrite, so any change after the
+    confirmation refuses it; the input-alias checks compare only (dev, ino).
     """
     try:
         st = os.stat(path)
     except (FileNotFoundError, NotADirectoryError):
         return None
-    return (st.st_dev, st.st_ino, st.st_mtime_ns)
+    return _identity_of(st)
 
 
 def check_file_name(path: str | os.PathLike[str]) -> None:
@@ -221,6 +230,9 @@ def publish_file(
     ``ExportCollisionError`` if the destination aliases an input (before or
     after the write), and ``FileExistsError`` if the destination changed
     after the caller confirmed it or, without ``replace``, already exists.
+    "Changed" is any difference in the whole ``FileIdentity`` (inode, mtime, size,
+    ctime), so a chmod, touch or new hard link after the confirmation also
+    refuses (fail-closed); ``input_identities`` stay (dev, ino) pairs.
     The temporary file is always removed.
     """
     if confirmed_identity is not None and not replace:
@@ -271,7 +283,7 @@ def publish_file(
         now = _probe(destination)
         if now is not None:
             _require_regular(destination, now)
-        identity = None if now is None else (now.st_dev, now.st_ino, now.st_mtime_ns)
+        identity = None if now is None else _identity_of(now)
         if confirmed_identity is not None:
             if identity != confirmed_identity:
                 raise FileExistsError(

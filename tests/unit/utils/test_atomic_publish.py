@@ -2,6 +2,7 @@ import errno
 import os
 import stat
 import sys
+import time
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -571,3 +572,61 @@ def test_a_socket_appearing_during_staging_survives(tmp_path):
     finally:
         for sock in socks:
             sock.close()
+
+
+# ------------------------------------------------- review round 22
+
+
+def _rewrite_in_place_keeping_mtime(path, data):
+    """Change the bytes, then put the original mtime back (what mtime-only identity
+    cannot see); ctime cannot be set from user space."""
+    before = os.stat(path)
+    time.sleep(0.05)  # ctime has the kernel's coarse tick granularity
+    with open(path, "r+b") as f:
+        f.write(data)
+        f.truncate()
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = os.stat(path)
+    assert (after.st_dev, after.st_ino, after.st_mtime_ns) == (
+        before.st_dev,
+        before.st_ino,
+        before.st_mtime_ns,
+    )
+
+
+@pytest.mark.parametrize("new", [b"NEW", b"a longer body"], ids=["same-size", "longer"])
+def test_a_rewrite_with_the_mtime_put_back_is_not_replaced(tmp_path, new):
+    dst = tmp_path / "a"
+    dst.write_bytes(b"old")
+    seen = file_identity(dst)
+    _rewrite_in_place_keeping_mtime(dst, new)
+    with pytest.raises(FileExistsError, match="changed after you confirmed"):
+        publish_file(str(dst), put(b"ours"), replace=True, confirmed_identity=seen)
+    assert dst.read_bytes() == new and list(tmp_path.iterdir()) == [dst]
+
+
+def test_an_unchanged_file_is_still_replaced_after_confirmation(tmp_path):
+    dst = tmp_path / "a"
+    dst.write_bytes(b"old")
+    seen = file_identity(dst)
+    assert len(seen) == 5  # (dev, ino, mtime_ns, size, ctime_ns)
+    publish_file(str(dst), put(b"ours"), replace=True, confirmed_identity=seen)
+    assert dst.read_bytes() == b"ours"
+
+
+def test_the_identity_of_a_descriptor_matches_that_of_its_path(tmp_path):
+    dst = tmp_path / "a"
+    dst.write_bytes(b"old")
+    with open(dst, "rb") as f:
+        assert file_identity(f.fileno()) == file_identity(dst)
+
+
+def test_a_metadata_change_after_confirmation_fails_closed(tmp_path):
+    dst = tmp_path / "a"
+    dst.write_bytes(b"old")
+    seen = file_identity(dst)
+    time.sleep(0.05)  # ctime has the kernel's coarse tick granularity
+    os.chmod(dst, 0o600 if (dst.stat().st_mode & 0o777) != 0o600 else 0o640)
+    with pytest.raises(FileExistsError, match="changed after you confirmed"):
+        publish_file(str(dst), put(b"ours"), replace=True, confirmed_identity=seen)
+    assert dst.read_bytes() == b"old"

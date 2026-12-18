@@ -534,11 +534,14 @@ def _log_image(image: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, bool]:
 
 
 def _crop_window(centre: float, half: int, size: int) -> tuple[int, int] | None:
-    """``[ci - half, ci + half)`` clipped to ``[0, size)``, ``ci = floor(centre +
-    0.5)`` (the centre of pixel ``i`` is at coordinate ``i``); ``None`` if empty."""
+    """``[ci - half, ci + half)`` clipped to ``[0, size)``, ``ci`` the pixel nearest
+    ``centre`` with ties up (the centre of pixel ``i`` is at coordinate ``i``);
+    ``None`` if empty."""
     if not math.isfinite(centre):
         return None
-    ci = math.floor(centre + 0.5)
+    # not floor(centre + 0.5): that sum rounds 0.49999999999999994 up to 1.0
+    f = math.floor(centre)
+    ci = f + 1 if centre - f >= 0.5 else f
     low, high = max(0, ci - half), min(size, ci + half)
     return (low, high) if low < high else None
 

@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 import h5py
 import matplotlib.figure
@@ -18,6 +19,7 @@ from xpcsviewer.simplemask.partition_file import (
     write_partition_file,
 )
 from xpcsviewer.simplemask.partition_report import (
+    _crop_window,
     build_report_figure,
     check_image_registration,
     describe_frames,
@@ -1887,3 +1889,50 @@ def test_registration_refuses_a_subnormal_energy_ulp_difference(record):
     with pytest.raises(PartitionValidationError, match="energy_kev"):
         check_image_registration(mine, meta)
     check_image_registration(mine, kernel_meta(record) | {"energy": a})
+
+
+def test_a_report_rewritten_in_place_with_its_mtime_restored_is_not_replaced(
+    record, tmp_path
+):
+    dest = tmp_path / "r.pdf"
+    dest.write_bytes(b"old")
+    identity = file_identity(dest)
+    before = os.stat(dest)
+    time.sleep(0.05)  # ctime has the kernel's coarse tick granularity
+    dest.write_bytes(b"NEW")  # same length, different bytes
+    os.utime(dest, ns=(before.st_atime_ns, before.st_mtime_ns))
+    with pytest.raises(FileExistsError, match="changed after you confirmed"):
+        render_partition_report(record, dest, replace=True, confirmed_identity=identity)
+    assert dest.read_bytes() == b"NEW" and list(tmp_path.iterdir()) == [dest]
+
+
+# ------------------------------------------------ _crop_window half-pixel rounding
+
+
+@pytest.mark.parametrize(
+    ("centre", "half", "size", "window"),
+    [
+        (0.49999999999999994, 1, 2, (0, 1)),  # just below the half: pixel 0
+        (0.5, 1, 2, (0, 2)),  # ties round up: pixel 1
+        (1.4999999999999998, 1, 3, (0, 2)),  # pixel 1
+        (1.5, 1, 3, (1, 3)),  # pixel 2
+        (-0.5, 1, 2, (0, 1)),  # tie rounds up to pixel 0
+        (-0.49999999999999994, 1, 2, (0, 1)),
+        (-0.5000000000000001, 1, 2, None),  # pixel -1: window [-2, 0)
+        (-0.5000000000000001, 2, 2, (0, 1)),  # pixel -1: window [-3, 1)
+        (2.0**52 - 0.5, 1, 10, None),  # far beyond the image
+        (1e300, 1, 10, None),
+        (-1e300, 1, 10, None),
+        (float("nan"), 1, 10, None),
+        (float("inf"), 1, 10, None),
+    ],
+)
+def test_crop_window_rounds_the_centre_to_its_pixel(centre, half, size, window):
+    assert _crop_window(centre, half, size) == window
+
+
+def test_crop_window_rounds_to_the_nearest_pixel_at_every_magnitude():
+    for k in (0, 1, 7, 1000, 2**30):
+        below = float(np.nextafter(k + 0.5, 0.0))
+        assert _crop_window(below, 1, 2**31) == (max(0, k - 1), k + 1)  # pixel k
+        assert _crop_window(k + 0.5, 1, 2**31) == (k, k + 2)  # pixel k + 1

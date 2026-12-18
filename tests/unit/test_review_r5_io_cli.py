@@ -362,7 +362,7 @@ def _stat_offenders(sources: dict[str, str]) -> set[tuple[str, str, str]]:
     for call in ("stat", "st_dev", "st_ino", "st_size", "st_mtime_ns"):
         allowed["module/average_toolbox.py", call] = "in-job change detection"
     # publish_file's file_identity and mode: what the user confirmed replacing
-    for call in ("stat", "st_dev", "st_ino", "st_mtime_ns"):
+    for call in ("stat", "st_dev", "st_ino", "st_mtime_ns", "st_size", "st_ctime_ns"):
         allowed["utils/atomic_publish.py", call] = "confirmed-replacement identity"
     # The renamed-input guard: the inode of an input, read by these functions only
     inode_reads = ("stat", "st_dev", "st_ino")
