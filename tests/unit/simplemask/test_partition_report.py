@@ -2058,3 +2058,55 @@ def test_a_report_leaf_link_re_pointed_to_a_non_file_spelling_is_not_published(
         render_partition_report(record, link, replace=True)
     assert not (tmp_path / "missing").exists()
     assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_a_report_spelling_that_hits_eloop_during_the_save_is_not_published(
+    record, tmp_path, monkeypatch
+):
+    import errno
+    import sys
+
+    from xpcsviewer.simplemask import partition_report
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the 40-traversal limit is Linux's")
+    base = tmp_path / "b"
+    base.mkdir()
+    previous = base
+    for i in range(39):
+        link = tmp_path / f"d{i}"
+        try:
+            os.symlink(previous, link)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available here")
+        previous = link
+    leaf = base / "r.pdf"
+    os.symlink("new.pdf", leaf)
+    given = previous / "r.pdf"
+    errors = []
+    build = partition_report.build_report_figure
+
+    def build_with_a_hostile_save(*args, **kwargs):
+        fig = build(*args, **kwargs)
+        save = fig.savefig
+
+        def savefig(path, **kw):
+            save(path, **kw)
+            leaf.unlink()
+            os.symlink("next.pdf", leaf)
+            os.symlink("new.pdf", base / "next.pdf")
+            try:  # 41 traversals: the precondition of the scenario
+                os.stat(given)
+            except OSError as exc:
+                errors.append(exc.errno)
+
+        fig.savefig = savefig
+        return fig
+
+    monkeypatch.setattr(
+        partition_report, "build_report_figure", build_with_a_hostile_save
+    )
+    with pytest.raises(FileExistsError, match="no longer resolves"):
+        render_partition_report(record, given, replace=True)
+    assert not (base / "new.pdf").exists()
+    assert errors == [errno.ELOOP]

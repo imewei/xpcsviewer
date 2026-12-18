@@ -326,6 +326,21 @@ def publish_file(
                     f"{given} no longer resolves to a file you can open: "
                     "changed after you confirmed it"
                 ) from None
+            # ENOENT is the only acceptable answer for a name about to be created: a
+            # hop gained since the entry can make it ELOOP (realpath never sees that),
+            # a file that appeared makes it succeed; anything else is fail-closed.
+            absent = False
+            try:
+                os.stat(given)
+            except FileNotFoundError:
+                absent = True
+            except OSError:
+                pass
+            if not absent:
+                raise FileExistsError(
+                    f"{given} no longer resolves to a file you can open: "
+                    "changed after you confirmed it"
+                )
         identity = None if now is None else _identity_of(now)
         if confirmed_identity is not None:
             if identity != confirmed_identity:

@@ -922,3 +922,107 @@ def test_a_leaf_link_to_an_existing_file_unchanged_still_replaces_the_target(tmp
     publish_file(str(link), put(b"ours"), replace=True)
     assert real.read_bytes() == b"ours" and link.is_symlink()
     _only(tmp_path, "a", "real")
+
+
+# ------------------------------------------------- review round 27: ELOOP
+
+
+def _deep_directory(tmp_path, links=39):
+    """``links`` directory symlinks to ``base``; opening ``<deep>/x`` takes ``links``
+    traversals and a final-component link adds one (Linux allows 40 in a lookup)."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the 40-traversal limit is Linux's")
+    base = tmp_path / "b"
+    base.mkdir()
+    previous = base
+    for i in range(links):
+        link = tmp_path / f"d{i}"
+        try:
+            os.symlink(previous, link)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available here")
+        previous = link
+    return base, previous
+
+
+def _opens_as_absent(path):
+    with pytest.raises(FileNotFoundError):
+        os.stat(path)
+
+
+def test_a_spelling_that_gains_a_hop_and_hits_eloop_is_not_published(tmp_path):
+    base, deep = _deep_directory(tmp_path)
+    link = base / "r.pdf"
+    symlink_or_skip(link, "new.pdf")
+    given = str(deep / "r.pdf")
+    _opens_as_absent(given)  # 39 directory links + 1 file link: within the limit
+    after = []
+
+    def write(p):
+        Path(p).write_bytes(b"ours")
+        _repoint(link, "next.pdf")
+        symlink_or_skip(base / "next.pdf", "new.pdf")
+        try:  # 41 traversals: the precondition of the scenario
+            os.stat(given)
+        except OSError as exc:
+            after.append(exc.errno)
+
+    with pytest.raises(FileExistsError, match="no longer resolves"):
+        publish_file(given, write, replace=True)
+    assert after == [errno.ELOOP]
+    assert not (base / "new.pdf").exists()
+    assert not list(base.glob(".*.tmp"))
+
+
+def test_the_same_spelling_unchanged_still_creates_the_target(tmp_path):
+    base, deep = _deep_directory(tmp_path)
+    symlink_or_skip(base / "r.pdf", "new.pdf")
+    given = str(deep / "r.pdf")
+    _opens_as_absent(given)
+    publish_file(given, put(b"ours"), replace=True)
+    assert (base / "new.pdf").read_bytes() == b"ours"
+    assert (base / "r.pdf").is_symlink()
+
+
+def test_the_no_overwrite_mode_refuses_the_eloop_re_pointing_too(tmp_path):
+    base, deep = _deep_directory(tmp_path)
+    link = base / "r.pdf"
+    symlink_or_skip(link, "new.pdf")
+
+    def write(p):
+        Path(p).write_bytes(b"ours")
+        _repoint(link, "next.pdf")
+        symlink_or_skip(base / "next.pdf", "new.pdf")
+
+    with pytest.raises(FileExistsError):  # the round 23 entry check: a link is there
+        publish_file(str(deep / "r.pdf"), write)
+    assert not (base / "new.pdf").exists()
+
+
+def test_a_file_appearing_behind_a_dangling_link_while_writing(tmp_path):
+    """Pinned, unchanged behaviour. replace=True (blanket): what appeared at the
+    link's target is replaced. Without replace the link at the name is refused at
+    entry (round 23), and a plain new name that gains a file meanwhile is refused by
+    os.link."""
+    d = tmp_path / "t"
+    d.mkdir()
+    link, target = d / "r.pdf", d / "new.pdf"
+    symlink_or_skip(link, "new.pdf")
+
+    def write(p):
+        Path(p).write_bytes(b"ours")
+        target.write_bytes(b"theirs")
+
+    publish_file(str(link), write, replace=True)
+    assert target.read_bytes() == b"ours"
+
+    plain = d / "plain"
+
+    def write_plain(p):
+        Path(p).write_bytes(b"ours")
+        plain.write_bytes(b"theirs")
+
+    with pytest.raises(FileExistsError):
+        publish_file(str(plain), write_plain)
+    assert plain.read_bytes() == b"theirs"
+    assert not list(d.glob(".*.tmp"))
