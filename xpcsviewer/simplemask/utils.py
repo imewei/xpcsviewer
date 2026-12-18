@@ -255,6 +255,86 @@ def _fold_angles(
     return source, turned, angle
 
 
+def _classify_centres(
+    x_r: np.ndarray,
+    v_span_r: np.ndarray,
+    v_max_r: float,
+    n_fine: int,
+    subdivisions: int,
+) -> np.ndarray:
+    """Bin labels of rounded in-range coordinates, as the digitizer assigns them.
+
+    ``searchsorted(side="right")`` is ``np.digitize``; equality with the maximum
+    goes to the last fine bin. On the nondecreasing grid an in-range value has an
+    insertion index in ``1..n_fine``, so no out-of-range repair is needed. Runs on
+    the host: the candidate count varies with the data, which would recompile a jitted call.
+    """
+    fine = np.searchsorted(v_span_r, x_r, side="right")
+    fine = np.where(x_r == v_max_r, n_fine, fine)
+    return ((fine - 1) // subdivisions + 1).astype(np.uint32)
+
+
+def _centres_in_bins(
+    centres: np.ndarray,
+    bin_ids: np.ndarray,
+    phi_offset: float | None,
+    symmetry_fold: int,
+    logarithmic: bool,
+    grid: tuple[np.ndarray, float, int, int],
+) -> np.ndarray:
+    """True where an input-frame centre digitizes into its own bin.
+
+    The centre takes the pixels' own path (offset, fold, log10 after masking
+    non-positive values), then the digitizer's closed rounded range and its labels.
+    ``grid`` is ``(v_span_r, v_max_r, n_fine, subdivisions)``.
+    """
+    v_span_r, v_max_r, n_fine, subdivisions = grid
+    _, _, x = _fold_angles(
+        centres, np.ones(len(centres), dtype=bool), phi_offset, symmetry_fold
+    )
+    ok = np.ones(len(x), dtype=bool)
+    if logarithmic:
+        ok = x > 0  # before log10, as for pixels
+        x = np.log10(np.where(ok, x, 1.0))
+    x_r = _round12(x)
+    # an out-of-range value would be labelled as the first or last bin
+    ok &= (v_span_r[0] <= x_r) & (x_r <= v_max_r)
+    labels = np.zeros(len(x), dtype=np.uint32)
+    labels[ok] = _classify_centres(x_r[ok], v_span_r, v_max_r, n_fine, subdivisions)
+    return ok & (labels == bin_ids)
+
+
+def _select_centres(
+    legacy: np.ndarray,
+    legacy_ok: np.ndarray,
+    copy_means: Sequence[np.ndarray],
+    copy_ok: Sequence[np.ndarray],
+    bin_pixel_angles: Sequence[np.ndarray],
+) -> np.ndarray:
+    """Pick one input-frame centre per bin: legacy, first member copy mean, or a pixel.
+
+    ``copy_means[i]`` are bin ``i``'s unrounded copy-mean candidates in preference
+    order and ``copy_ok[i]`` their membership flags. With no member candidate the
+    result is the labelled pixel angle (``bin_pixel_angles[i]``, flat-index order)
+    nearest the first copy mean by circular distance, ties to the lowest index. Both
+    gaps are differences of nearby values (adding 180 first rounds distinct distances
+    together); the computed binary64 distance defines "nearest" and "tie", which is
+    safe since every labelled pixel is a member.
+    """
+    out = np.array(legacy, dtype=np.float64)
+    for i in np.flatnonzero(~np.asarray(legacy_ok, dtype=bool)):
+        passing = np.flatnonzero(copy_ok[i])
+        if passing.size:
+            out[i] = copy_means[i][passing[0]]
+            continue
+        c0 = copy_means[i][0]
+        source = np.asarray(bin_pixel_angles[i], dtype=np.float64)
+        lo, hi = np.minimum(source, c0), np.maximum(source, c0)
+        dist = np.minimum(hi - lo, (180.0 - hi) + (lo + 180.0))
+        out[i] = source[np.argmin(dist)]
+    return out
+
+
 def _generate_partition_backend(
     map_name: str,
     mask: np.ndarray,
@@ -286,7 +366,7 @@ def _generate_partition_backend(
             # once, here: the pixel path, the centre check and the offset removal
             # must all see the same value (a second `% 360.0` can move a seam)
             phi_offset = phi_offset % 360.0
-        offset_input, _, values = _fold_angles(
+        offset_input, turned, values = _fold_angles(
             values, binned, phi_offset, symmetry_fold
         )
 
@@ -369,6 +449,60 @@ def _generate_partition_backend(
         means = sums[chosen] / counts[chosen]
         v_list_np = np.zeros(num_pts, dtype=np.float64)
         v_list_np[bins - 1] = (means - offset + 180.0) % 360.0 - 180.0
+
+        # The sector pass and the digitizer fold from different phases (they agree
+        # only for even folds), so a legacy centre can fall outside its own bin.
+        grid = (v_span_r, v_max_r, n_fine, subdivisions)
+        legacy = v_list_np[bins - 1]
+        member = _centres_in_bins(
+            legacy, bins, phi_offset, symmetry_fold, logarithmic, grid
+        )
+        if not member.all():
+            bad = bins[~member]
+            labels_v, source = partition_np[valid], offset_input[valid]
+            pick = np.isin(labels_v, bad)
+            # physical copy of each pixel and its position in the offset frame
+            total = (turned[valid][pick] + 180.0) * symmetry_fold
+            part = np.mod(total, 360.0)
+            snapped = 360.0 - part < 1e-9  # the digitizer's own seam snap
+            copy = (
+                np.rint((total - part) / 360.0).astype(np.int64) + snapped
+            ) % symmetry_fold
+            pos = (copy * 360.0 + np.where(snapped, 0.0, part)) / symmetry_fold - 180.0
+            bin_of, src_of = labels_v[pick], source[pick]
+            keys, inverse, n_in = np.unique(
+                np.column_stack((bin_of, copy)),
+                axis=0,
+                return_inverse=True,
+                return_counts=True,
+            )
+            c_bin, c_copy = keys.T
+            c_mean = np.bincount(inverse.ravel(), weights=pos) / n_in
+            # the legacy preference: copy 0, then larger counts, then lower copies
+            prefer = np.lexsort((c_copy, -n_in, c_copy != 0, c_bin))
+            cand = ((c_mean[prefer] - offset) + 180.0) % 360.0 - 180.0
+            cand_bin = c_bin[prefer]
+            cand_ok = _centres_in_bins(
+                cand, cand_bin, phi_offset, symmetry_fold, logarithmic, grid
+            )
+            by_bin = np.argsort(bin_of, kind="stable")  # flat-index order within a bin
+            sorted_bin, sorted_src = bin_of[by_bin], src_of[by_bin]
+            runs = [
+                (
+                    np.searchsorted(cand_bin, b),
+                    np.searchsorted(cand_bin, b, side="right"),
+                    np.searchsorted(sorted_bin, b),
+                    np.searchsorted(sorted_bin, b, side="right"),
+                )
+                for b in bad
+            ]
+            v_list_np[bad - 1] = _select_centres(
+                legacy[~member],
+                member[~member],
+                [cand[a:b] for a, b, _, _ in runs],
+                [cand_ok[a:b] for a, b, _, _ in runs],
+                [sorted_src[c:d] for _, _, c, d in runs],
+            )
 
     return {
         "map_name": map_name,
@@ -461,6 +595,20 @@ def generate_partition(
             - v_list: Array of bin center values. With a symmetry fold above 1, a
               bin with no pixel in any fold holds 0.0 (the 2026-11-22 spec's
               rule): use the occupied-bin mapping to tell it from a centre at 0.
+              At fold 1 the centre is the bin midpoint in the offset frame; above
+              1 an occupied bin reports, in the input frame and in this order: (1)
+              the mean of its preferred sector (sector zero, then the most
+              populated), when that centre digitizes into its own bin, even if the sector's pixels
+              come from more than one physical copy of the bin; (2) otherwise
+              the mean position of the pixels of the first physical copy (copy
+              0, then the larger pixel count, then the lower index) whose mean
+              digitizes into the bin; (3) otherwise the angle of the bin's pixel
+              nearest the first copy's mean. The sector pass and the digitizer
+              fold from different phases (they agree only for even folds), so
+              regenerating a partition can change a centre at any fold above 1
+              wherever the earlier centre failed that membership test (the
+              odd-fold half-sector mismatch and rounding at a huge even fold);
+              a centre that was already inside its bin is unchanged.
 
     Raises:
         PartitionValidationError: num_pts is below 1, subdivisions is not a
