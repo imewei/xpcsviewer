@@ -34,6 +34,7 @@ from xpcsviewer.simplemask.partition_file import (
     LAYOUT_VERSION,
     PartitionFile,
     _decode,
+    _is_text,
     _loads_unique,
     partition_digest,
     validate_partition,
@@ -608,9 +609,7 @@ def _footer_lines(
     if "combine_note" in attrs:  # what the combination left out; apart from image:
         note = _decode(attrs["combine_note"])
         lines.append(
-            ("combined: ", note)
-            if isinstance(note, str)
-            else (unreadable, "combine_note")
+            ("combined: ", note) if _is_text(note) else (unreadable, "combine_note")
         )
 
     if image_registration == "accepted-unregistered":

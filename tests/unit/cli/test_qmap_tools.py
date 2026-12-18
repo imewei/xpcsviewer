@@ -1371,3 +1371,24 @@ def test_report_cli_failure_is_one_line_with_the_reason(
     assert run_report(["qmap-report", str(saved_file), "-o", str(out)]) == 1
     assert capsys.readouterr() == ("", "qmap-report: disk full\n")
     assert not out.exists()
+
+
+def test_combine_cli_refuses_a_per_group_partition_in_one_line(tmp_path, capsys):
+    ok = _write(tmp_path, "a.h5", cols=slice(0, 4), n0=2)
+    grouped = make_record(cols=slice(4, 8), n0=3)
+    options = json.loads(grouped.attrs.get("partition_options", "{}"))
+    grouped = dataclasses.replace(
+        grouped,
+        attrs=dict(
+            grouped.attrs, partition_options=json.dumps(options | {"per_group": True})
+        ),
+    )
+    write_partition_file(grouped, tmp_path / "b.h5")
+    out = tmp_path / "c.h5"
+    argv = ["combine-qmap", str(ok), str(tmp_path / "b.h5"), "-o", str(out)]
+    assert run_combine(argv) == 1
+    assert capsys.readouterr() == (
+        "",
+        "combine-qmap: b.h5: per-group partition cannot be combined\n",
+    )
+    assert not out.exists()

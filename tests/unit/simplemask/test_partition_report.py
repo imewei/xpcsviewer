@@ -2186,3 +2186,20 @@ def test_a_long_combine_note_fits_the_page(combined_record, orientation):
     _inside(fig)
     assert "n" * 600 not in "\n".join(_texts(fig))
     assert any(t.startswith("combined: n") and "…" in t for t in _texts(fig))
+
+
+def test_a_combine_note_that_reads_back_with_a_lone_surrogate_is_marked(tmp_path, save):
+    a, b = _two_image_inputs(save, "", ranged=True)
+    combine_partition_files([a, b], tmp_path / "c.h5")
+    with h5py.File(tmp_path / "c.h5", "r+") as f:
+        del f["/qmap"].attrs["combine_note"]
+        f["/qmap"].attrs.create(  # variable-length UTF-8 holding the byte 0xff
+            "combine_note",
+            np.array(b"\xff", dtype=object),
+            dtype=h5py.string_dtype("utf-8"),
+        )
+    back = read_partition_file(tmp_path / "c.h5")
+    assert back.attrs["combine_note"] == "\udcff"  # what h5py reads back
+    assert "provenance unreadable: combine_note" in _text(back)
+    out = render_partition_report(back, tmp_path / "r.pdf")
+    assert out.read_bytes()[:4] == b"%PDF"
