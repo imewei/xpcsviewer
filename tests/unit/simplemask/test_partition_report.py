@@ -2110,3 +2110,14 @@ def test_a_report_spelling_that_hits_eloop_during_the_save_is_not_published(
         render_partition_report(record, given, replace=True)
     assert not (base / "new.pdf").exists()
     assert errors == [errno.ELOOP]
+
+
+def test_a_report_through_a_cross_directory_dangling_link_is_written(record, tmp_path):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
+    (tmp_path / "reports").mkdir()
+    link = tmp_path / "r.pdf"
+    symlink_or_skip(link, "reports/new.pdf")
+    render_partition_report(record, link, replace=True)
+    assert (tmp_path / "reports" / "new.pdf").read_bytes()[:4] == b"%PDF"
+    assert os.readlink(link) == "reports/new.pdf"

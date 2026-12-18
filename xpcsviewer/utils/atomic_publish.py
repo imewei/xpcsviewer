@@ -306,8 +306,10 @@ def publish_file(
         else:
             # a new file: the spelled parent must open and be the resolved parent
             # (realpath is lexical about "missing/..", so the link may be unopenable)
+            # (not for a link: it may lead to another directory, its own parent opens
+            # by construction, and its chain is checked below)
             try:
-                same = os.path.samestat(
+                same = os.path.islink(given) or os.path.samestat(
                     os.stat(os.path.dirname(given) or "."), os.stat(directory)
                 )
             except OSError:

@@ -1026,3 +1026,80 @@ def test_a_file_appearing_behind_a_dangling_link_while_writing(tmp_path):
         publish_file(str(plain), write_plain)
     assert plain.read_bytes() == b"theirs"
     assert not list(d.glob(".*.tmp"))
+
+
+# ------------------------------------------------- review round 28: cross-directory
+
+
+def test_an_unchanged_dangling_link_into_another_directory_creates_the_target(tmp_path):
+    (tmp_path / "reports").mkdir()
+    link = tmp_path / "r.pdf"
+    symlink_or_skip(link, "reports/new.pdf")
+    publish_file(str(link), put(b"ours"), replace=True)
+    assert (tmp_path / "reports" / "new.pdf").read_bytes() == b"ours"
+    assert os.readlink(link) == "reports/new.pdf"
+    assert not list((tmp_path / "reports").glob(".*.tmp"))
+
+
+def test_a_relative_dangling_link_up_and_over_creates_the_target(tmp_path):
+    (tmp_path / "work").mkdir()
+    (tmp_path / "other").mkdir()
+    link = tmp_path / "work" / "r.pdf"
+    symlink_or_skip(link, "../other/new.pdf")
+    publish_file(str(link), put(b"ours"), replace=True)
+    assert (tmp_path / "other" / "new.pdf").read_bytes() == b"ours"
+    assert link.is_symlink()
+
+
+def test_a_two_hop_chain_across_directories_creates_the_final_target(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "reports").mkdir()
+    first = tmp_path / "r.pdf"
+    symlink_or_skip(first, "sub/b.pdf")
+    symlink_or_skip(tmp_path / "sub" / "b.pdf", "../reports/new.pdf")
+    publish_file(str(first), put(b"ours"), replace=True)
+    assert (tmp_path / "reports" / "new.pdf").read_bytes() == b"ours"
+    assert first.is_symlink() and (tmp_path / "sub" / "b.pdf").is_symlink()
+
+
+@pytest.mark.parametrize("confirmed", [True, False], ids=["confirmed", "blanket"])
+def test_a_cross_directory_link_to_an_existing_file_replaces_the_target(
+    tmp_path, confirmed
+):
+    """The existing-destination branch compares stat(given) with the probe, both
+    following links, so a legitimate cross-directory link is not refused."""
+    (tmp_path / "reports").mkdir()
+    target = tmp_path / "reports" / "existing.pdf"
+    target.write_bytes(b"old")
+    link = tmp_path / "r.pdf"
+    symlink_or_skip(link, "reports/existing.pdf")
+    seen = file_identity(link) if confirmed else None
+    publish_file(str(link), put(b"ours"), replace=True, confirmed_identity=seen)
+    assert target.read_bytes() == b"ours" and link.is_symlink()
+
+
+def test_no_overwrite_still_refuses_a_cross_directory_dangling_link(tmp_path):
+    (tmp_path / "reports").mkdir()
+    link = tmp_path / "r.pdf"
+    symlink_or_skip(link, "reports/new.pdf")
+    with pytest.raises(FileExistsError, match="already exists"):
+        publish_file(str(link), put(b"ours"))
+    assert not (tmp_path / "reports" / "new.pdf").exists()
+
+
+@pytest.mark.parametrize("to", ["reports/new.pdf/.", "reports/missing/../new.pdf"])
+def test_a_cross_directory_link_re_pointed_to_a_spelling_that_does_not_open(
+    tmp_path, to
+):
+    (tmp_path / "reports").mkdir()
+    link = tmp_path / "r.pdf"
+    symlink_or_skip(link, "reports/new.pdf")
+
+    def write(p):
+        Path(p).write_bytes(b"ours")
+        _repoint(link, to)
+
+    with pytest.raises(FileExistsError, match="no longer resolves"):
+        publish_file(str(link), write, replace=True)
+    assert not (tmp_path / "reports" / "new.pdf").exists()
+    assert not list((tmp_path / "reports").glob(".*.tmp"))
