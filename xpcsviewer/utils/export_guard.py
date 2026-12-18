@@ -14,7 +14,6 @@ from __future__ import annotations
 import os
 import unicodedata
 from collections.abc import Iterable
-from typing import Any
 
 
 class ExportCollisionError(ValueError):
@@ -25,7 +24,11 @@ def _real(path: str | os.PathLike[str]) -> str:
     return os.path.normcase(os.path.realpath(os.fspath(path)))
 
 
-def _folded(path: str | os.PathLike[str], is_input: bool = False) -> tuple[Any, str]:
+# (directory, folded leaf): the directory is (st_dev, st_ino), or its resolved text
+_FoldedKey = tuple[str | tuple[int, int], str]
+
+
+def _folded(path: str | os.PathLike[str], is_input: bool = False) -> _FoldedKey:
     """(directory, file name) with the name in NFC and case-folded: two names that
     are equal here are one entry on a case-insensitive or normalizing file system.
 
@@ -90,7 +93,7 @@ class ExportGuard:
         # an inode of 0 (some Windows file systems) identifies nothing.
         self._identities = {(d, i) for d, i in identities if i}
         self._written: dict[str, str] = {}
-        self._folded_written: dict[tuple[Any, str], str] = {}
+        self._folded_written: dict[_FoldedKey, str] = {}
 
     def claim(self, path: str | os.PathLike[str], source: str = "") -> str:
         """Register ``path`` as a destination of this run and return it.

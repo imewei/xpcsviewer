@@ -1,5 +1,6 @@
 import argparse
 import dataclasses
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -17,8 +18,11 @@ from tests.unit.simplemask.partition_helpers import (
     final_chain,
     kernel_meta,
     make_record,
+    make_versionless,
+    one_line,
     standing_link,
     swung_record,
+    with_image,
 )
 from xpcsviewer.cli import qmap_tools
 from xpcsviewer.cli.qmap_tools import (
@@ -402,14 +406,10 @@ def test_dispatcher_exit_codes_and_one_line_diagnostics(tmp_path, two_files):
 # ----------------------------------------------------------------------------
 
 
-def _with_image(rec):
-    return dataclasses.replace(rec, scattering=np.full(rec.mask.shape, 10.0))
-
-
 def _vds_qmap(tmp_path, name="v.h5", cols=slice(0, 8), n0=2):
     """A Q-map whose image is a virtual dataset: its source list is incomplete."""
     path = tmp_path / name
-    write_partition_file(_with_image(make_record(cols=cols, n0=n0)), path)
+    write_partition_file(with_image(make_record(cols=cols, n0=n0)), path)
     source = tmp_path / f"{path.stem}_source.h5"
     with h5py.File(source, "w") as f:
         f["img"] = np.full((8, 8), 10.0, np.float32)
@@ -1055,11 +1055,6 @@ def test_combine_over_a_standing_link_with_an_unopenable_target_is_refused(
 _EVIL = "a\nb\rc"
 
 
-def _one_line(capsys):
-    err = capsys.readouterr().err
-    assert err.endswith("\n") and err.count("\n") == 1 and "\r" not in err, repr(err)
-
-
 @pytest.mark.parametrize(
     "case",
     [
@@ -1106,7 +1101,7 @@ def test_report_and_combine_failures_stay_on_one_line_for_names_with_line_breaks
         argv = ["combine-qmap", *two_files, "-o", str(evil), "--overwrite"]
         runner = run_combine
     assert runner(argv) != 0
-    _one_line(capsys)
+    one_line(capsys)
 
 
 # ------------------------------------------------- review round 13
@@ -1261,3 +1256,118 @@ def test_combine_cli_does_not_follow_a_link_made_during_the_combine(
     assert out.is_symlink() and target.exists() == exists
     assert not exists or target.read_bytes() == b"theirs"
     assert not list(tmp_path.glob(".*.tmp"))
+
+
+# ------------------------------------------------- review-pr: the combine note
+
+
+def _image_pair(tmp_path, second_fill):
+    paths = []
+    for name, cols, n0, fill in (
+        ("a.h5", slice(0, 4), 2, 10.0),
+        ("b.h5", slice(4, 8), 3, second_fill),
+    ):
+        record = make_record(cols=cols, n0=n0)
+        record = dataclasses.replace(
+            record, scattering=np.full(record.mask.shape, fill)
+        )
+        path = tmp_path / name
+        write_partition_file(record, path)
+        paths.append(str(path))
+    return paths
+
+
+def test_combine_cli_says_when_the_inputs_images_were_not_kept(tmp_path, capsys):
+    pair = _image_pair(tmp_path, 20.0)
+    assert run_combine(["combine-qmap", *pair, "-o", str(tmp_path / "c.h5")]) == 0
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == (
+        "combine-qmap: scattering image not kept (the inputs' images differ or are "
+        "missing)\n"
+    )
+    assert read_partition_file(tmp_path / "c.h5").scattering is None
+
+
+def test_combine_cli_is_silent_when_the_image_is_kept(tmp_path, capsys):
+    pair = _image_pair(tmp_path, 10.0)
+    assert run_combine(["combine-qmap", *pair, "-o", str(tmp_path / "c.h5")]) == 0
+    assert capsys.readouterr() == ("", "")
+    assert read_partition_file(tmp_path / "c.h5").scattering is not None
+
+
+def test_combine_cli_is_silent_when_no_input_had_an_image(tmp_path, two_files, capsys):
+    assert run_combine(["combine-qmap", *two_files, "-o", str(tmp_path / "c.h5")]) == 0
+    assert capsys.readouterr() == ("", "")
+
+
+# ------------------------------------------------- review-pr: CLI gaps
+
+
+def _versionless_pair(tmp_path):
+    a = _write(tmp_path, "a.h5", cols=slice(0, 4), n0=2)
+    b = _write(tmp_path, "b.h5", cols=slice(4, 8), n0=3)
+    make_versionless(b)  # metres, no unit attributes, no layout_version
+    return [str(a), str(b)]
+
+
+def test_combine_cli_needs_the_unit_a_versionless_input_lacks(tmp_path, capsys):
+    pair = _versionless_pair(tmp_path)
+    out = str(tmp_path / "c.h5")
+    assert run_combine(["combine-qmap", *pair, "-o", out]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("combine-qmap: ") and "length_unit" in err
+    assert err.count("\n") == 1 and not (tmp_path / "c.h5").exists()
+    argv = ["combine-qmap", *pair, "-o", out, "--assume-length-unit", "m"]
+    assert run_combine(argv) == 0
+    assert capsys.readouterr() == ("", "")
+    entries = json.loads(read_partition_file(out).attrs["combined_from"])
+    assert [e["length_unit_source"] for e in entries] == [
+        "file",
+        "assumed by caller: m",
+    ]
+
+
+def test_report_cli_needs_the_unit_a_versionless_input_lacks(tmp_path, capsys):
+    path = _write(tmp_path, "q.h5", cols=slice(0, 8), n0=2)
+    make_versionless(path)
+    out = str(tmp_path / "r.pdf")
+    assert run_report(["qmap-report", str(path), "-o", out]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("qmap-report: ") and "length_unit" in err
+    assert err.count("\n") == 1 and not (tmp_path / "r.pdf").exists()
+    argv = ["qmap-report", str(path), "-o", out, "--assume-length-unit", "m"]
+    assert run_report(argv) == 0
+    assert (tmp_path / "r.pdf").read_bytes()[:4] == b"%PDF"
+
+
+def test_report_cli_passes_orientation_and_crop_to_the_renderer(
+    tmp_path, saved_file, spy_render
+):
+    assert (
+        run_report(["qmap-report", str(saved_file), "-o", str(tmp_path / "d.pdf")]) == 0
+    )
+    assert (spy_render[-1]["orientation"], spy_render[-1]["crop_half_size"]) == (
+        "landscape",
+        100,
+    )
+    argv = ["qmap-report", str(saved_file), "-o", str(tmp_path / "p.pdf")]
+    argv += ["--orientation", "portrait", "--crop-half-size", "7"]
+    assert run_report(argv) == 0
+    assert (spy_render[-1]["orientation"], spy_render[-1]["crop_half_size"]) == (
+        "portrait",
+        7,
+    )
+
+
+def test_report_cli_failure_is_one_line_with_the_reason(
+    tmp_path, saved_file, capsys, monkeypatch
+):
+    def disk_full(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(qmap_tools, "render_partition_report", disk_full)
+    out = tmp_path / "r.pdf"
+    assert run_report(["qmap-report", str(saved_file), "-o", str(out)]) == 1
+    assert capsys.readouterr() == ("", "qmap-report: disk full\n")
+    assert not out.exists()

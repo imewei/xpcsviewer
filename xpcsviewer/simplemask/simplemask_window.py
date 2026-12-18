@@ -764,11 +764,14 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         except PartitionValidationError as exc:
             QMessageBox.warning(self, "Report Not Saved", f"{path}: {exc}")
             return
-        except (OSError, ExportCollisionError) as exc:
-            self._report_failed_save("report", path, exc)
-            return
-        except (RuntimeError, TypeError, ValueError) as exc:
-            # h5py and matplotlib report some failures this way.
+        except (
+            OSError,
+            ExportCollisionError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            # h5py and matplotlib report some failures as the last three.
             self._report_failed_save("report", path, exc)
             return
         self.status_bar.showMessage(f"Report saved to {Path(path).name}")

@@ -10,7 +10,7 @@ from typing import Any, cast
 from xpcsviewer.constants import beamlines
 
 
-def _positive_int(text: str) -> int:
+def positive_int(text: str) -> int:
     value = int(text)
     if value < 1:
         raise argparse.ArgumentTypeError(f"must be >= 1, got {value}")
@@ -47,7 +47,7 @@ def add_build_qmap_parser(
     p.add_argument("--begin-idx", type=int, default=0, help="first frame to average")
     p.add_argument(
         "--num-frames",
-        type=_positive_int,
+        type=positive_int,
         default=None,
         help="frames to average (default: all from --begin-idx)",
     )
@@ -157,12 +157,12 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             PartitionValidationError,
             RawDataReadError,
         )
-        # first, so a bad name fails before anything is read or written
         from xpcsviewer.utils.atomic_publish import (
             check_destination,
             destination_exists,
         )
 
+        # first, so a bad name fails before anything is read or written
         if args.report is not None:
             from xpcsviewer.simplemask.partition_report import (
                 for_report,
@@ -186,7 +186,8 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             begin_idx=args.begin_idx,
             num_frames=args.num_frames or 0,
         )
-        # read at the preflight and again at the save: a one-shot iterable is spent
+        # the loader runs once; these are reused at the preflight and at the save, so
+        # a one-shot iterable is not spent by the first use
         input_paths = tuple(load["input_paths"])
         input_ids = tuple(load["input_ids"])
         if args.overwrite and not load["inputs_complete"]:
@@ -297,6 +298,7 @@ def run_build_qmap(args: argparse.Namespace) -> int:
         if args.report is not None:  # right after the save: the file as published
             out_ids = file_ids([args.output])
         record = cast(dict, kernel.partition_options)
+        notes = excluded_notes(record["excluded_pixels"], first)
         if args.report is not None:
             # The saved partition is an input of the renderer, so a report name that
             # now resolves to it is refused and the partition stays intact. A failure
@@ -317,12 +319,12 @@ def run_build_qmap(args: argparse.Namespace) -> int:
                     replace=args.overwrite,
                 )
             except Exception as exc:
+                # the one stderr line also carries the notes the success path prints
                 return _fail(
                     f"partition saved to {args.output}; report not written: "
-                    f"{_reason(exc, clean)}"
+                    f"{_reason(exc, clean)}" + "".join(f". {n}" for n in notes)
                 )
         # after the report, so a failure after the save is the only stderr line
-        notes = excluded_notes(record["excluded_pixels"], first)
         if notes:
             print(f"build-qmap: {'. '.join(notes)}", file=sys.stderr)
     except Exception as exc:

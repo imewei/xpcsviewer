@@ -1103,3 +1103,43 @@ def test_a_cross_directory_link_re_pointed_to_a_spelling_that_does_not_open(
         publish_file(str(link), write, replace=True)
     assert not (tmp_path / "reports" / "new.pdf").exists()
     assert not list((tmp_path / "reports").glob(".*.tmp"))
+
+
+# ------------------------------------------------- review-pr: staging cleanup
+
+
+def _unlink_refused_for_staging(monkeypatch):
+    real = os.unlink
+
+    def unlink(path, *args, **kwargs):
+        if str(path).endswith(".tmp"):
+            raise PermissionError(errno.EACCES, "denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+
+
+def test_a_staging_file_that_cannot_be_removed_does_not_fail_a_published_file(
+    tmp_path, monkeypatch, caplog
+):
+    dst = tmp_path / "a"
+    _unlink_refused_for_staging(monkeypatch)
+    with caplog.at_level("WARNING"):
+        publish_file(str(dst), put(b"ours"))
+    assert dst.read_bytes() == b"ours"
+    leftovers = [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+    assert len(leftovers) == 1
+    assert any(
+        r.levelname == "WARNING" and str(leftovers[0]) in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_the_original_error_wins_over_a_failed_cleanup(tmp_path, monkeypatch):
+    _unlink_refused_for_staging(monkeypatch)
+
+    def write(p):
+        raise ValueError("the real failure")
+
+    with pytest.raises(ValueError, match="the real failure"):
+        publish_file(str(tmp_path / "a"), write)

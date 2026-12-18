@@ -21,6 +21,7 @@ from tests.unit.simplemask.partition_helpers import (
     DEEP_VARIANTS,
     LINK_VARIANTS,
     deep_links,
+    one_line,
     standing_link,
 )
 from xpcsviewer.cli import build_qmap
@@ -1808,11 +1809,6 @@ def test_build_qmap_over_a_standing_link_with_an_unopenable_target_is_refused(
 _EVIL = "a\nb\rc"
 
 
-def _one_line(capsys):
-    err = capsys.readouterr().err
-    assert err.endswith("\n") and err.count("\n") == 1 and "\r" not in err, repr(err)
-
-
 @pytest.mark.parametrize(
     "case",
     [
@@ -1848,7 +1844,7 @@ def test_build_qmap_failures_stay_on_one_line_for_names_with_line_breaks(
         (tmp_path / _EVIL).mkdir()
         argv = [str(raw), "-o", str(tmp_path / _EVIL), "--overwrite", *BINS]
     assert run(argv) != 0
-    _one_line(capsys)
+    one_line(capsys)
 
 
 # ------------------------------------------------- review round 13
@@ -2034,3 +2030,22 @@ def test_one_shot_loader_iterables_protect_both_the_preflight_and_the_save(
     )
     assert str(raw) in seen["paths"]  # the partition publication protects the raw file
     assert set(file_ids([str(raw)])) <= set(seen["ids"])
+
+
+# ------------------------------------------------- review-pr
+
+
+def test_a_failed_report_keeps_the_exclusion_notes_on_the_same_line(
+    tmp_path, raw9, capsys, monkeypatch
+):
+    def disk_full(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(build_qmap, "render_partition_report", disk_full, raising=False)
+    argv = _log_args(tmp_path, raw9, "--report", str(tmp_path / "r.pdf"))
+    assert run(argv) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and err.startswith("build-qmap: partition saved to ")
+    assert "report not written: disk full" in err  # the documented wording
+    assert "pixels with qx <= 0 excluded" in err  # not lost behind the failure
+    assert (tmp_path / "q.h5").exists() and not (tmp_path / "r.pdf").exists()

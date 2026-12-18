@@ -33,6 +33,7 @@ from .partition_helpers import (
     make_labeled_record,
     make_record,
     make_versionless,
+    with_image,
 )
 
 # source names given to combine_partition_records
@@ -361,16 +362,10 @@ def test_provenance_attrs(tmp_path, save):
     )
 
 
-def _with_image(rec, note=""):
-    return dataclasses.replace(
-        rec, scattering=np.full(rec.mask.shape, 10.0), frame_note=note
-    )
-
-
 def test_stored_frame_note_follows_the_kept_scattering(tmp_path, save):
     unknown = "averaged frame range unknown"
-    a = save(_with_image(make_record(cols=slice(0, 4), n0=2), unknown), "a.h5")
-    b = save(_with_image(make_record(cols=slice(4, 8), n0=3)), "b.h5")
+    a = save(with_image(make_record(cols=slice(0, 4), n0=2), unknown), "a.h5")
+    b = save(with_image(make_record(cols=slice(4, 8), n0=3)), "b.h5")
     out = combine_partition_files([a, b], tmp_path / "c.h5")
     back = read_partition_file(tmp_path / "c.h5")  # through 01's writer and reader
     # input 0's scattering is kept, so is its note
@@ -382,7 +377,7 @@ def test_stored_frame_note_follows_the_kept_scattering(tmp_path, save):
     # entry still records it
     c = save(
         dataclasses.replace(
-            _with_image(make_record(cols=slice(4, 8), n0=3)),
+            with_image(make_record(cols=slice(4, 8), n0=3)),
             scattering=np.full((8, 8), 20.0),
         ),
         "c2.h5",
@@ -395,8 +390,8 @@ def test_stored_frame_note_follows_the_kept_scattering(tmp_path, save):
 
 
 def test_no_stored_frame_note_stays_empty(tmp_path, save):
-    a = save(_with_image(make_record(cols=slice(0, 4), n0=2)), "a.h5")
-    b = save(_with_image(make_record(cols=slice(4, 8), n0=3)), "b.h5")
+    a = save(with_image(make_record(cols=slice(0, 4), n0=2)), "a.h5")
+    b = save(with_image(make_record(cols=slice(4, 8), n0=3)), "b.h5")
     combine_partition_files([a, b], tmp_path / "c.h5")
     back = read_partition_file(tmp_path / "c.h5")
     assert back.scattering is not None and back.frame_note == ""
@@ -503,7 +498,7 @@ def test_inventory_lists_external_link_targets(tmp_path, save):
 
 
 def test_inventory_lists_external_link_to_a_single_dataset(tmp_path, save):
-    a = save(_with_image(make_record(cols=slice(0, 4), n0=2)), "a.h5")
+    a = save(with_image(make_record(cols=slice(0, 4), n0=2)), "a.h5")
     image = tmp_path / "image.h5"
     with h5py.File(image, "w") as f:
         f["scattering"] = np.full((8, 8), 10.0, np.float32)
@@ -515,7 +510,7 @@ def test_inventory_lists_external_link_to_a_single_dataset(tmp_path, save):
 
 
 def test_virtual_dataset_under_local_group_is_incomplete(tmp_path, save):
-    a = save(_with_image(make_record(cols=slice(0, 4), n0=2)), "a.h5")
+    a = save(with_image(make_record(cols=slice(0, 4), n0=2)), "a.h5")
     source = tmp_path / "vsource.h5"
     with h5py.File(source, "w") as f:
         f["img"] = np.full((8, 8), 10.0, np.float32)
@@ -554,7 +549,7 @@ def test_missing_qmap_or_dangling_dataset_names_the_file(tmp_path, save):
 
 
 def test_every_dataset_the_parser_reads_is_inventoried(tmp_path, save, monkeypatch):
-    a = save(_with_image(make_record(cols=slice(0, 4), n0=2)), "a.h5")
+    a = save(with_image(make_record(cols=slice(0, 4), n0=2)), "a.h5")
     asked = set()
     real = partition_file._get
 
@@ -670,7 +665,7 @@ def test_new_output_name_carries_the_target_identity(tmp_path, save, monkeypatch
 
 
 def test_incomplete_input_list_forbids_replace(tmp_path, save):
-    a = save(_with_image(make_record(cols=slice(0, 4), n0=2)), "a.h5")
+    a = save(with_image(make_record(cols=slice(0, 4), n0=2)), "a.h5")
     b = save(make_record(cols=slice(4, 8), n0=3), "b.h5")
     source = tmp_path / "vsource.h5"
     with h5py.File(source, "w") as f:
@@ -1023,7 +1018,7 @@ def _legacy_scattering(save, tmp_path, value):
     """Two versionless inputs holding the same float64 scattering ``value``."""
     paths = []
     for name, cols, n0 in (("a.h5", slice(0, 4), 2), ("b.h5", slice(4, 8), 3)):
-        path = save(_with_image(make_record(cols=cols, n0=n0)), name)
+        path = save(with_image(make_record(cols=cols, n0=n0)), name)
         make_versionless(path)
         with h5py.File(path, "r+") as f:
             del f["/qmap/scattering"]
@@ -1149,8 +1144,8 @@ def _with_range(rec, text):
 def test_source_frames_follow_the_kept_image(tmp_path, save):
     ten = '{"begin": 0, "end": 10, "total": 10}'
     five = '{"begin": 0, "end": 5, "total": 10}'
-    first = _with_image(make_record(cols=slice(0, 4), n0=2))
-    second = _with_image(make_record(cols=slice(4, 8), n0=3))
+    first = with_image(make_record(cols=slice(0, 4), n0=2))
+    second = with_image(make_record(cols=slice(4, 8), n0=3))
     other_image = dataclasses.replace(second, scattering=np.full((8, 8), 20.0))
 
     def combined(name, a, b):
@@ -1336,8 +1331,8 @@ def test_differently_formatted_equal_frame_ranges_are_kept_and_reported(tmp_path
 
     ten = '{"begin": 0, "end": 10, "total": 10}'
     shuffled = '{"total":10,"end":10,"begin":0}'
-    first = _with_range(_with_image(make_record(cols=slice(0, 4), n0=2)), ten)
-    second = _with_range(_with_image(make_record(cols=slice(4, 8), n0=3)), shuffled)
+    first = _with_range(with_image(make_record(cols=slice(0, 4), n0=2)), ten)
+    second = _with_range(with_image(make_record(cols=slice(4, 8), n0=3)), shuffled)
     pa, pb = save(first, "fa.h5"), save(second, "fb.h5")
     combine_partition_files([pa, pb], tmp_path / "fc.h5")
     out = read_partition_file(tmp_path / "fc.h5")
@@ -1361,8 +1356,8 @@ def test_differently_formatted_equal_frame_ranges_are_kept_and_reported(tmp_path
 
 
 def test_unreadable_frame_ranges_are_refused_not_compared_as_text():
-    first = _with_range(_with_image(make_record(cols=slice(0, 4), n0=2)), "not json")
-    second = _with_range(_with_image(make_record(cols=slice(4, 8), n0=3)), "not json")
+    first = _with_range(with_image(make_record(cols=slice(0, 4), n0=2)), "not json")
+    second = _with_range(with_image(make_record(cols=slice(4, 8), n0=3)), "not json")
     with pytest.raises(PartitionValidationError, match="source_frames"):
         combine_partition_records([first, second], SRC)
 
@@ -1370,8 +1365,8 @@ def test_unreadable_frame_ranges_are_refused_not_compared_as_text():
 def test_genuinely_different_frame_ranges_still_drop_the_range():
     ten = '{"begin": 0, "end": 10, "total": 10}'
     other = '{"total":10,"end":5,"begin":0}'
-    first = _with_range(_with_image(make_record(cols=slice(0, 4), n0=2)), ten)
-    second = _with_range(_with_image(make_record(cols=slice(4, 8), n0=3)), other)
+    first = _with_range(with_image(make_record(cols=slice(0, 4), n0=2)), ten)
+    second = _with_range(with_image(make_record(cols=slice(4, 8), n0=3)), other)
     assert "source_frames" not in combine_partition_records([first, second], SRC).attrs
 
 
@@ -1494,7 +1489,7 @@ def _swap_after_inventory(monkeypatch, action):
 def test_ids_cover_a_linked_dataset_swapped_after_the_listing(
     tmp_path, save, monkeypatch
 ):
-    a = save(_with_image(make_record(cols=slice(0, 4), n0=2)), "a.h5")
+    a = save(with_image(make_record(cols=slice(0, 4), n0=2)), "a.h5")
     image, spare, keep = (tmp_path / n for n in ("image.h5", "spare.h5", "keepA.h5"))
     for path in (image, spare):  # same content, different inodes
         with h5py.File(path, "w") as f:
@@ -2093,3 +2088,171 @@ def test_signed_zero_centres_emit_the_same_table_whichever_input_holds_which(
         records = [_with_centre(strips[i], dtype(zeros[i])) for i in order]
         got = combine_partition_records(records, [names[i] for i in order])
         assert got.dynamic_v_list[1].tobytes() in {t[:8] for t in tables}
+
+
+def test_colliding_basenames_are_named_by_their_full_source(tmp_path):
+    """``run1/q.h5`` and ``run2/q.h5`` must not both read "q.h5" in a message."""
+    overlapping = [
+        make_record(cols=slice(0, 4), n0=2),
+        make_record(cols=slice(0, 4), n0=3),
+    ]
+    with pytest.raises(PartitionValidationError, match=r"pixels valid in both") as err:
+        combine_partition_records(overlapping, ["run1/q.h5", "run2/q.h5"])
+    assert "run1/q.h5 and run2/q.h5" in str(err.value)
+    with pytest.raises(PartitionValidationError) as err:
+        combine_partition_records(pair(energy_kev=9.0), ["run1/q.h5", "run2/q.h5"])
+    assert "in run1/q.h5 vs" in str(err.value) and "in run2/q.h5" in str(err.value)
+
+
+def test_only_the_colliding_basenames_are_widened():
+    records = [
+        make_record(cols=slice(0, 4), n0=2),
+        make_record(cols=slice(4, 8), n0=3),
+        make_record(cols=slice(0, 4), n0=2),
+    ]
+    with pytest.raises(PartitionValidationError, match=r"pixels valid in both") as err:
+        combine_partition_records(records, ["run1/q.h5", "run2/q.h5", "x/c.h5"])
+    assert str(err.value).endswith("both run1/q.h5 and c.h5")  # c.h5 is unique
+
+
+# ------------------------------------------------- review-pr: what was left out
+
+
+def test_the_combined_record_says_when_it_drops_the_image_or_the_range():
+    ten = '{"begin": 0, "end": 10, "total": 10}'
+    five = '{"begin": 0, "end": 5, "total": 10}'
+    first = _with_range(with_image(make_record(cols=slice(0, 4), n0=2)), ten)
+    second = _with_range(with_image(make_record(cols=slice(4, 8), n0=3)), ten)
+
+    def note(a, b):
+        return combine_partition_records([a, b], SRC).attrs.get("combine_note")
+
+    assert note(first, second) is None  # kept, range agreed
+    differs = dataclasses.replace(second, scattering=np.full((8, 8), 20.0))
+    assert note(first, differs) == (
+        "scattering image not kept (the inputs' images differ or are missing); "
+        "source_frames omitted"
+    )
+    assert note(first, _with_range(second, five)) == (
+        "source_frames omitted (the inputs' frame ranges differ or are missing)"
+    )
+    # one input without an image: dropped, and said so
+    bare = dataclasses.replace(second, scattering=None)
+    assert "scattering image not kept" in note(first, bare)
+
+
+def test_no_note_when_no_input_had_an_image_or_a_range():
+    plain = [
+        make_record(cols=slice(0, 4), n0=2),
+        make_record(cols=slice(4, 8), n0=3),
+    ]
+    assert "combine_note" not in combine_partition_records(plain, SRC).attrs
+    images_only = [with_image(r) for r in plain]
+    assert "combine_note" not in combine_partition_records(images_only, SRC).attrs
+
+
+def test_the_note_is_stored_in_the_file(tmp_path, save):
+    first = with_image(make_record(cols=slice(0, 4), n0=2))
+    second = dataclasses.replace(
+        with_image(make_record(cols=slice(4, 8), n0=3)),
+        scattering=np.full((8, 8), 7.0),
+    )
+    a, b = save(first, "a.h5"), save(second, "b.h5")
+    out = combine_partition_files([a, b], tmp_path / "c.h5")
+    back = read_partition_file(tmp_path / "c.h5")
+    assert out.attrs["combine_note"] == back.attrs["combine_note"]
+    assert "scattering image not kept" in back.attrs["combine_note"]
+
+
+# ------------------------------------------------- review-pr: four inputs, by hand
+
+
+def _strip_input(i, k_dyn, n0, grid_dyn, k_stat, grid_stat):
+    """Input ``i``: columns 2i..2i+2 of an 8 x 8 detector, n1 = 2, valid pixels
+    labelled by raster rank, except the top-left one (masked; blemish bad for
+    even ``i`` only)."""
+    mask = np.zeros((8, 8), np.uint8)
+    mask[:, 2 * i : 2 * i + 2] = 1
+    mask[0, 2 * i] = 0
+    valid = np.flatnonzero(mask.ravel())
+
+    def labels(k):
+        out = np.zeros(64, np.uint8)
+        out[valid] = 1 + np.arange(len(valid)) * k // len(valid)
+        return out.reshape(8, 8)
+
+    blemish = np.ones((8, 8), np.uint8)
+    if i % 2 == 0:
+        blemish[0, 2 * i] = 0
+    base = make_record(slice(0, 8), 1)
+    dim1 = dim1_centres(2)
+    axis0 = np.arange(n0, dtype=np.float64) + 10 * i
+    return dataclasses.replace(
+        base,
+        mask=mask,
+        blemish=blemish,
+        dynamic_roi_map=labels(k_dyn),
+        static_roi_map=labels(k_stat),
+        dynamic_num_pts=(n0, 2),
+        static_num_pts=(2 * n0, 2),
+        dynamic_v_list=(axis0, dim1),
+        static_v_list=(np.arange(2 * n0, dtype=np.float64) / 2 + 10 * i, dim1),
+        dynamic_index_mapping=np.asarray(grid_dyn),
+        static_index_mapping=np.asarray(grid_stat),
+    )
+
+
+def test_four_inputs_with_unequal_counts_match_a_hand_built_expectation(tmp_path, save):
+    ks, n0s = [2, 1, 3, 2], [2, 1, 3, 1]
+    grid_dyn = [[0, 3], [1], [0, 2, 5], [0, 1]]
+    # one static bin per dynamic bin, in the upper (even input) or lower (odd input)
+    # half of its two rows, so the static grid has unoccupied bins
+    grid_stat = [
+        [(2 * (g // 2) + i % 2) * 2 + g % 2 for g in grid]
+        for i, grid in enumerate(grid_dyn)
+    ]
+    ksl = ks
+    records = [
+        _strip_input(i, ks[i], n0s[i], grid_dyn[i], ksl[i], grid_stat[i])
+        for i in range(4)
+    ]
+    paths = [save(r, f"{i}.h5") for i, r in enumerate(records)]
+    combine_partition_files(paths, tmp_path / "c.h5")
+    out = read_partition_file(tmp_path / "c.h5")
+    validate_partition(out)
+
+    for prefix, counts, grids, n_grid in (
+        ("dynamic", ks, grid_dyn, n0s),
+        ("static", ksl, grid_stat, [2 * n for n in n0s]),
+    ):
+        want_map = np.zeros((8, 8), np.int64)
+        want_index, label_base, row_base = [], 0, 0
+        for i, rec in enumerate(records):
+            own = getattr(rec, f"{prefix}_roi_map").astype(np.int64)
+            for r in range(8):
+                for c in range(8):
+                    if own[r, c]:
+                        want_map[r, c] = own[r, c] + label_base
+            want_index += [(g // 2 + row_base) * 2 + g % 2 for g in grids[i]]
+            label_base += counts[i]
+            row_base += n_grid[i]
+        np.testing.assert_array_equal(getattr(out, f"{prefix}_roi_map"), want_map)
+        np.testing.assert_array_equal(
+            getattr(out, f"{prefix}_index_mapping"), want_index
+        )
+        assert getattr(out, f"{prefix}_num_pts") == (row_base, 2)
+        axis0, axis1 = getattr(out, f"{prefix}_v_list")
+        np.testing.assert_array_equal(
+            axis0, np.concatenate([getattr(r, f"{prefix}_v_list")[0] for r in records])
+        )
+        np.testing.assert_array_equal(axis1, dim1_centres(2))
+
+    want_mask = np.zeros((8, 8), np.uint8)
+    want_blemish = np.ones((8, 8), np.uint8)
+    for r in records:
+        want_mask |= r.mask
+        want_blemish &= r.blemish
+    np.testing.assert_array_equal(out.mask, want_mask)
+    np.testing.assert_array_equal(out.blemish, want_blemish)
+    assert out.blemish[0, 0] == 0 and out.blemish[0, 2] == 1  # AND, not OR
+    assert out.blemish[0, 4] == 0 and out.blemish[0, 6] == 1

@@ -21,7 +21,7 @@ import os
 import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 from matplotlib import colormaps, rc_context
@@ -56,7 +56,7 @@ _INK = "black"
 _PAPER = "white"
 # Every colour and the TeX switch the report relies on, set explicitly so that no
 # caller style (dark backgrounds, usetex) reaches the text, ticks, axes or page.
-_REPORT_RC: Any = {  # rc_context wants the stub's Literal keys
+_REPORT_RC: dict[str, object] = {
     "text.usetex": False,
     # The fitter measures with these; the drawn text must not inherit a caller's.
     "font.family": ["sans-serif"],
@@ -603,6 +603,11 @@ def _footer_lines(
         )
     elif record.frame_note:
         lines.append(("image: ", record.frame_note))
+    elif "combine_note" in attrs:  # a combination that left the image or range out
+        note = attrs["combine_note"]
+        lines.append(
+            ("image: ", note.decode() if isinstance(note, bytes) else str(note))
+        )
     else:
         lines.append(("image: ", "no frame range recorded"))
 
@@ -646,7 +651,7 @@ def build_report_figure(
 ) -> Figure:
     """The one-page report as a matplotlib ``Figure`` (no ``pyplot``), drawn in the
     report's own colours whatever style is active; see ``_build_report_figure``."""
-    with rc_context(_REPORT_RC):
+    with rc_context(cast("dict[Any, Any]", _REPORT_RC)):  # stub wants Literal keys
         return _build_report_figure(
             record,
             scattering=scattering,
@@ -877,7 +882,7 @@ def render_partition_report(
         raise FileExistsError(f"{output} exists; pass replace=True to replace it")
     # parse_math=False does not switch the TeX path off, and the caller's style
     # may be dark: the report fixes both, while building and while saving.
-    with rc_context(_REPORT_RC):
+    with rc_context(cast("dict[Any, Any]", _REPORT_RC)):  # stub wants Literal keys
         fig = build_report_figure(
             record,
             scattering=scattering,

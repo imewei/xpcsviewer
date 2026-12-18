@@ -4,11 +4,12 @@
 before building anything, then builds one record: labels and grid indices are
 offset in ``int64`` (never in the stored width), masks are OR-ed, blemishes
 AND-ed. ``combine_partition_files`` reads, combines and publishes through
-01's writer, so the combined file gets its own digest and layout.
+``write_partition_file``, so the combined file gets its own digest and layout.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import os
@@ -203,7 +204,9 @@ def _check_pair(
     nb: str,
     options: tuple[tuple[float, int], tuple[float, int]],
 ) -> None:
-    """Pairwise rules, in the spec's order."""
+    """Pairwise rules, in this order: detector shape, map names and units,
+    layout version, geometry, phi_offset and symmetry_fold, dim-1 bins, overlapping
+    valid pixels, blemish conflicts (both directions)."""
     if a.mask.shape != b.mask.shape:
         raise _fail(
             f"detector shape differs: {a.mask.shape} in {na} vs {b.mask.shape} in {nb}"
@@ -372,7 +375,8 @@ def combine_partition_records(
     """Combine disjoint, compatible partitions into one record.
 
     ``sources`` are the names of the inputs (their basenames appear in every
-    message, and the full strings in the ``combined_from`` entries). Every rule
+    message, the full string for inputs whose basenames collide, and the full
+    strings in the ``combined_from`` entries). Every rule
     is checked before anything is built.
 
     Raises:
@@ -386,13 +390,16 @@ def combine_partition_records(
             "need one source name per record and at least two records, got "
             f"{len(records)} records and {len(sources)} names"
         )
-    names = [os.path.basename(s) or s for s in sources]
+    short = [os.path.basename(s) or s for s in sources]
+    # a basename shared by several inputs (run1/q.h5, run2/q.h5) is not a name
+    names = [
+        s if short.count(b) > 1 else b for s, b in zip(sources, short, strict=True)
+    ]
     options = [_check_record(r, n) for r, n in zip(records, names, strict=True)]
-    for i in range(len(records)):
-        for j in range(i + 1, len(records)):
-            _check_pair(
-                records[i], records[j], names[i], names[j], (options[i], options[j])
-            )
+    for i, j in itertools.combinations(range(len(records)), 2):
+        _check_pair(
+            records[i], records[j], names[i], names[j], (options[i], options[j])
+        )
     kept = _kept_scattering(records)
     scattering = None if kept is None else _as_float32(np.asarray(kept), names[0])
 
@@ -433,6 +440,10 @@ def combine_partition_records(
                 dict(zip(("begin", "end", "total"), agreed, strict=True))
             )
 
+    note = _left_out_note(records, scattering, attrs)
+    if note:
+        attrs["combine_note"] = note
+
     dynamic = _offset_prefix(records, "dynamic", names)
     static = _offset_prefix(records, "static", names)
     source_files = {r.source_file for r in records}
@@ -459,6 +470,23 @@ def combine_partition_records(
         length_unit_source="file",
         frame_note=first.frame_note if scattering is not None else "",
     )
+
+
+def _left_out_note(
+    records: Sequence[PartitionFile],
+    scattering: np.ndarray | None,
+    attrs: Mapping[str, Any],
+) -> str:
+    """What the combination dropped that an input carried; "" when nothing."""
+    had_range = any("source_frames" in r.attrs for r in records)
+    if scattering is None:
+        if not any(r.scattering is not None for r in records):
+            return ""
+        note = "scattering image not kept (the inputs' images differ or are missing)"
+        return note + ("; source_frames omitted" if had_range else "")
+    if had_range and "source_frames" not in attrs:
+        return "source_frames omitted (the inputs' frame ranges differ or are missing)"
+    return ""
 
 
 def _frame_range(value: Any) -> tuple[int, int, int] | None:

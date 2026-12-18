@@ -10,29 +10,52 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from xpcsviewer.cli.build_qmap import _positive_int
+from xpcsviewer.cli.build_qmap import positive_int
 from xpcsviewer.constants import beamlines
 
+if TYPE_CHECKING:  # annotations only: the parser must stay free of Qt and matplotlib
+    from xpcsviewer.simplemask.partition_file import PartitionInputs
+    from xpcsviewer.simplemask.raw_file_worker import RawLoad
 
-def load_raw_average(*args: Any, **kwargs: Any) -> Any:
+
+def load_raw_average(
+    path: str,
+    beamline: str,
+    *,
+    begin_idx: int = 0,
+    num_frames: int = -1,
+    check_cancelled: Callable[[], None] | None = None,
+    label: str | None = None,
+) -> RawLoad:
     """Call-through to ``raw_file_worker.load_raw_average`` (imported on first use)."""
     from xpcsviewer.simplemask.raw_file_worker import load_raw_average as real
 
-    return real(*args, **kwargs)
+    return real(
+        path,
+        beamline,
+        begin_idx=begin_idx,
+        num_frames=num_frames,
+        check_cancelled=check_cancelled,
+        label=label,
+    )
 
 
-def read_partition_with_inputs(*args: Any, **kwargs: Any) -> Any:
+def read_partition_with_inputs(
+    path: str | os.PathLike[str], *, length_unit: Literal["m", "mm"] | None = None
+) -> PartitionInputs:
     """Call-through to ``partition_file.read_partition_with_inputs``."""
     from xpcsviewer.simplemask.partition_file import read_partition_with_inputs as real
 
-    return real(*args, **kwargs)
+    return real(path, length_unit=length_unit)
 
 
-def render_partition_report(*args: Any, **kwargs: Any) -> Any:
+# shortcut: the report renderer has 13 parameters; its call-through stays variadic
+# (typed only by its result) rather than copying that signature, until it changes.
+def render_partition_report(*args: Any, **kwargs: Any) -> Path:
     """Call-through to ``partition_report.render_partition_report``."""
     from xpcsviewer.simplemask.partition_report import render_partition_report as real
 
@@ -83,7 +106,7 @@ def add_qmap_report_parser(
     p.add_argument("--begin-idx", type=int, default=0, help="first frame to average")
     p.add_argument(
         "--num-frames",
-        type=_positive_int,
+        type=positive_int,
         default=0,
         help="frames to average (default: all from --begin-idx)",
     )
@@ -94,7 +117,7 @@ def add_qmap_report_parser(
     )
     p.add_argument(
         "--crop-half-size",
-        type=_positive_int,
+        type=positive_int,
         default=100,
         metavar="N",
         help="half width of the beam-centre crop, pixels",
@@ -154,7 +177,7 @@ def run_combine_qmap(args: argparse.Namespace) -> int:
     try:
         from xpcsviewer.simplemask.partition_combine import combine_partition_files
 
-        combine_partition_files(
+        combined = combine_partition_files(
             inputs,
             args.output,
             replace=args.overwrite,
@@ -168,6 +191,9 @@ def run_combine_qmap(args: argparse.Namespace) -> int:
         return _fail("combine-qmap", _message(exc))
     except Exception as exc:
         return _fail("combine-qmap", _message(exc))
+    note = combined.attrs.get("combine_note")
+    if note:  # the only output of a successful run: what the combination left out
+        print(f"combine-qmap: {note}", file=sys.stderr)
     return 0
 
 

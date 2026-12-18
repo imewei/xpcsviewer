@@ -2121,3 +2121,50 @@ def test_a_report_through_a_cross_directory_dangling_link_is_written(record, tmp
     render_partition_report(record, link, replace=True)
     assert (tmp_path / "reports" / "new.pdf").read_bytes()[:4] == b"%PDF"
     assert os.readlink(link) == "reports/new.pdf"
+
+
+def test_a_combined_file_without_a_frame_range_does_not_claim_none_was_recorded(
+    combined_record,
+):
+    note = "scattering image not kept (the inputs' images differ or are missing)"
+    marked = dataclasses.replace(
+        combined_record, attrs=dict(combined_record.attrs, combine_note=note)
+    )
+    text = _text(marked)
+    assert note in text and "no frame range recorded" not in text
+    # an old combined file (no note) and a plain one keep the existing wording
+    assert "no frame range recorded" in _text(combined_record)
+
+
+# ------------------------------------------------- review-pr: pixels of the page
+
+
+def _region(png, fig, title):
+    """The part of ``png`` (H x W x 4) under the axes called ``title``."""
+    x, y, w, h = _panel(fig, title).get_position().bounds
+    rows, cols = png.shape[:2]
+    return png[
+        round((1 - y - h) * rows) : round((1 - y) * rows),
+        round(x * cols) : round((x + w) * cols),
+    ]
+
+
+def test_the_report_png_draws_the_mask_of_the_record(tmp_path):
+    from matplotlib.image import imread
+
+    wide = make_record(cols=slice(0, 8), n0=2)
+    narrow = make_record(cols=slice(0, 4), n0=2)  # same blemish, other mask
+    assert np.array_equal(wide.blemish, narrow.blemish)
+    wide, narrow = (dataclasses.replace(r, scattering=None) for r in (wide, narrow))
+    png = [
+        imread(render_partition_report(r, tmp_path / f"{i}.png"))
+        for i, r in enumerate((wide, narrow))
+    ]
+    assert [p.shape[:2] for p in png] == [(1275, 1650)] * 2  # 11 x 8.5 in at 150 dpi
+    fig = build_report_figure(wide, **FIG)
+    assert not np.array_equal(
+        _region(png[0], fig, "mask"), _region(png[1], fig, "mask")
+    )
+    assert np.array_equal(
+        _region(png[0], fig, "blemish"), _region(png[1], fig, "blemish")
+    )

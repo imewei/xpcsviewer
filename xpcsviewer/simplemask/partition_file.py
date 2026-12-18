@@ -17,7 +17,7 @@ import posixpath
 import struct
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import h5py
 import numpy as np
@@ -391,7 +391,10 @@ def _array(a: Any, dtype: str) -> bytes:
 
 
 def partition_digest(record: PartitionFile) -> str:
-    """SHA-256 of the canonical encoding of ``record`` (see the design spec).
+    """SHA-256 of the canonical encoding of ``record``: mask, blemish, the four
+    label/index arrays and the two grid sizes as little-endian integers, the
+    v_lists as float64, map names and units, the sorted geometry, and the image
+    as float32 (or an absence marker), each field named and length-prefixed.
 
     The float32 cast of the image may overflow to inf; that is the digest's defined
     value, whatever error state the caller set in NumPy.
@@ -865,12 +868,22 @@ def _inventory(
     return paths, ids, complete
 
 
+class PartitionInputs(NamedTuple):
+    """A record and the files it was read from (see ``read_partition_with_inputs``);
+    unpacks as the plain 4-tuple ``(record, paths, file_ids, complete)``."""
+
+    record: PartitionFile
+    paths: tuple[str, ...]
+    file_ids: tuple[tuple[int, int], ...]
+    complete: bool
+
+
 def _read_partition(
     path: str | os.PathLike[str],
     length_unit: Literal["m", "mm"] | None,
     *,
     inventory: bool,
-) -> tuple[PartitionFile, tuple[str, ...], tuple[tuple[int, int], ...], bool]:
+) -> PartitionInputs:
     """One open and one parse of ``path``; every failure names the file.
 
     With ``inventory`` the files behind the partition are listed first and their
@@ -891,11 +904,8 @@ def _read_partition(
                 missing.names_file = True
                 raise missing from None
             if not inventory:
-                return (
-                    parse_partition_group(qmap, length_unit=length_unit),
-                    (),
-                    (),
-                    True,
+                return PartitionInputs(
+                    parse_partition_group(qmap, length_unit=length_unit), (), (), True
                 )
             paths, ids, complete = _inventory(f, qmap, name)
             before = [_path_identity(p) for p in paths]
@@ -911,7 +921,7 @@ def _read_partition(
                 raise _fail(
                     "a file it reads from was renamed or replaced during the read"
                 )
-            return record, paths, ids, complete
+            return PartitionInputs(record, paths, ids, complete)
     except PartitionValidationError as exc:
         if getattr(exc, "names_file", False):
             raise
@@ -935,10 +945,10 @@ def read_partition_file(
 
 def read_partition_with_inputs(
     path: str | os.PathLike[str], *, length_unit: Literal["m", "mm"] | None = None
-) -> tuple[PartitionFile, tuple[str, ...], tuple[tuple[int, int], ...], bool]:
+) -> PartitionInputs:
     """``read_partition_file`` plus the files it was read from.
 
-    Returns ``(record, paths, file_ids, complete)``. ``paths`` starts with
+    Returns ``PartitionInputs(record, paths, file_ids, complete)``. ``paths`` starts with
     ``path`` joined to the working directory (``..`` kept) and lists the real
     path of each file, then every file HDF5 opened to reach ``/qmap`` and the
     datasets the parser reads (external links, external storage, virtual

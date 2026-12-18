@@ -302,3 +302,16 @@ def final_chain(tmp_path: Any, name: str, hops: int, target: str) -> Any:
     for link, to in zip(names, [*names[1:], target], strict=True):
         symlink_or_skip(tmp_path / link, to)
     return tmp_path / name
+
+
+def with_image(rec: PartitionFile, note: str = "") -> PartitionFile:
+    """``rec`` with a uniform scattering image and ``note`` as its frame note."""
+    return dataclasses.replace(
+        rec, scattering=np.full(rec.mask.shape, 10.0), frame_note=note
+    )
+
+
+def one_line(capsys: Any) -> None:
+    """Assert that the captured stderr is exactly one line (no stray line breaks)."""
+    err = capsys.readouterr().err
+    assert err.endswith("\n") and err.count("\n") == 1 and "\r" not in err, repr(err)

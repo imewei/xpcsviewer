@@ -9,25 +9,41 @@ compared first, and ``None`` never means "confirmed".
 
 from __future__ import annotations
 
-import contextlib
 import errno
 import os
 import stat
 import uuid
 from collections.abc import Callable, Iterable
+from typing import NamedTuple
 
 from xpcsviewer.module.average_checks import fresh_file_mode
 from xpcsviewer.utils.export_guard import ExportGuard
+from xpcsviewer.utils.logging_config import get_logger
 
-# (st_dev, st_ino, st_mtime_ns, st_size, st_ctime_ns). ctime cannot be set from user
-# space (os.utime itself bumps it), so any change to the file or its metadata after a
-# confirmation (a rewrite with the mtime put back, chmod, touch, a new hard link)
-# changes the token: the confirmed-overwrite check fails closed. Not a hash.
-FileIdentity = tuple[int, int, int, int, int]
+
+class FileIdentity(NamedTuple):
+    """What a user confirmed replacing: ``os.stat`` fields, compared whole.
+
+    ctime cannot be set from user space (os.utime itself bumps it), so any change to
+    the file or its metadata after a confirmation (a rewrite with the mtime put back,
+    chmod, touch, a new hard link) changes the token: the confirmed-overwrite check
+    fails closed. Not a hash. Equal to the plain 5-tuple of the same values.
+    """
+
+    dev: int
+    ino: int
+    mtime_ns: int
+    size: int
+    ctime_ns: int
+
+
+logger = get_logger(__name__)
 
 
 def _identity_of(st: os.stat_result) -> FileIdentity:
-    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, st.st_ctime_ns)
+    return FileIdentity(
+        st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, st.st_ctime_ns
+    )
 
 
 _STAGING_ATTEMPTS = 8
@@ -208,8 +224,7 @@ def check_destination(path: str | os.PathLike[str]) -> None:
             raise ValueError(
                 f"{text!r} does not lead to the file it is resolved to ({real!r})"
             )
-    elif text and _probe(real, follow=False) is not None:
-        # "" is the working directory, not a file
+    elif _probe(real, follow=False) is not None:
         raise ValueError(
             f"{text!r} cannot be opened as spelled, but resolves to {real!r}"
         )
@@ -364,5 +379,10 @@ def publish_file(
                     f"({exc.strerror}); choose another destination",
                 ) from exc
     finally:
-        with contextlib.suppress(FileNotFoundError):
+        # cleanup never replaces the real outcome (a published file, or the error)
+        try:
             os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logger.warning("could not remove the staging file %s: %s", tmp, exc)

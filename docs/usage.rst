@@ -329,7 +329,8 @@ is read.
 The report is never written over the raw file, its metadata sidecar, the mask
 files or the partition. If the report cannot be written after the partition was
 published, the partition stays and the command exits 1 with
-``partition saved to OUT; report not written: <reason>``.
+``partition saved to OUT; report not written: <reason>`` on one stderr line,
+followed by the note about excluded pixels, if there is one.
 
 Combining Q-map Files
 ---------------------
@@ -363,7 +364,15 @@ The output is required (``-o``), so a missing argument cannot turn an input into
 the output. An input, or a file an input is linked to, is never overwritten;
 ``--overwrite`` is refused when an input's source files cannot all be determined
 (virtual datasets or unresolved links). Fewer than two inputs exit with status 2;
-any other failure exits 1 with one line on stderr. An output whose name differs
+any other failure exits 1 with one line on stderr. A successful run prints
+nothing on stdout and nothing on stderr, except one stderr line when an input
+carried a scattering image or frame range that the combined file does not keep:
+``combine-qmap: scattering image not kept (the inputs' images differ or are
+missing)`` (followed by ``; source_frames omitted`` when an input had a range),
+or ``combine-qmap: source_frames omitted (the inputs' frame ranges differ or
+are missing)`` when the image is kept. The same text is stored in the file as the
+``combine_note`` attribute and shown in the report footer; each input's own range
+stays in ``combined_from``. An output whose name differs
 from an input or another output of the same run only in letter case or Unicode
 form is refused on every file system, because a case-insensitive one (macOS,
 Windows) would treat the two names as one file.
