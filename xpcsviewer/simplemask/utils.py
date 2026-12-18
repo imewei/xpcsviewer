@@ -215,6 +215,46 @@ def _repair_edge_labels(
     return partition
 
 
+def _fold_angles(
+    values: np.ndarray,
+    binned: np.ndarray,
+    phi_offset: float | None,
+    symmetry_fold: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Angles in the coordinate that is binned, as ``(source, turned, folded)``.
+
+    ``phi_offset`` is already taken modulo 360 by the caller, once. ``source`` is
+    the input-frame angle after the turn and the +180 -> -180 step, ``turned`` adds
+    the offset (unbinned pixels hold 0.0) and ``folded`` is what the digitizer sees;
+    ``folded is turned`` when the fold is 1.
+    """
+    if phi_offset is not None or symmetry_fold > 1:
+        values = _within_a_turn(values)  # the offset and the fold work on one turn
+    if phi_offset is not None:
+        # one direction, so one number before the offset: the two sums round apart
+        values = np.where(values == 180.0, -180.0, values)
+    source = values  # the sector pass adds the offset to these
+    # a float32 angle just below +180 must not round across the seam (hence float64)
+    angle = np.where(binned, values, 0.0)  # no arithmetic on unbinned NaN
+    if phi_offset is not None:
+        # in degrees: a sin/cos round trip turned -90 into -90.00000000000001
+        angle = angle + phi_offset
+        # wrap only what left [-180, 180): adding 180 to an in-range angle can round it across the seam
+        angle = np.where(
+            (angle >= 180.0) | (angle < -180.0),
+            np.mod(angle + 180.0, 360.0) - 180.0,
+            angle,
+        )
+        angle = np.where(angle >= 180.0, angle - 360.0, angle)
+    turned = angle
+    if symmetry_fold > 1:
+        # sector units (360 / fold is not representable); noise just below a boundary folds to 0.
+        # A tolerance, not np.round: rounding a large exact multiple of 360 changes it.
+        part = np.mod((angle + 180.0) * symmetry_fold, 360.0)
+        angle = np.where(360.0 - part < 1e-9, 0.0, part) / symmetry_fold
+    return source, turned, angle
+
+
 def _generate_partition_backend(
     map_name: str,
     mask: np.ndarray,
@@ -242,31 +282,13 @@ def _generate_partition_backend(
         )
 
     if map_name in ANGULAR_AXES:
-        if phi_offset is not None or symmetry_fold > 1:
-            values = _within_a_turn(values)  # the offset and the fold work on one turn
         if phi_offset is not None:
+            # once, here: the pixel path, the centre check and the offset removal
+            # must all see the same value (a second `% 360.0` can move a seam)
             phi_offset = phi_offset % 360.0
-            # one direction, so one number before the offset: the two sums round apart
-            values = np.where(values == 180.0, -180.0, values)
-        offset_input = values  # the sector pass below adds the offset to these
-        # a float32 angle just below +180 must not round across the seam (hence float64)
-        angle = np.where(binned, values, 0.0)  # no arithmetic on unbinned NaN
-        if phi_offset is not None:
-            # in degrees: a sin/cos round trip turned -90 into -90.00000000000001
-            angle = angle + phi_offset
-            # wrap only what left [-180, 180): adding 180 to an in-range angle can round it across the seam
-            angle = np.where(
-                (angle >= 180.0) | (angle < -180.0),
-                np.mod(angle + 180.0, 360.0) - 180.0,
-                angle,
-            )
-            angle = np.where(angle >= 180.0, angle - 360.0, angle)
-        if symmetry_fold > 1:
-            # sector units (360 / fold is not representable); noise just below a boundary folds to 0.
-            # A tolerance, not np.round: rounding a large exact multiple of 360 changes it.
-            part = np.mod((angle + 180.0) * symmetry_fold, 360.0)
-            angle = np.where(360.0 - part < 1e-9, 0.0, part) / symmetry_fold
-        values = angle
+        offset_input, _, values = _fold_angles(
+            values, binned, phi_offset, symmetry_fold
+        )
 
     logarithmic = style == "logarithmic"
     if logarithmic:  # in NumPy: XLA flushes subnormals to zero
