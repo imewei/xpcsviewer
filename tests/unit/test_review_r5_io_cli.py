@@ -362,7 +362,7 @@ def _stat_offenders(sources: dict[str, str]) -> set[tuple[str, str, str]]:
     for call in ("stat", "st_dev", "st_ino", "st_size", "st_mtime_ns"):
         allowed["module/average_toolbox.py", call] = "in-job change detection"
     # publish_file's file_identity and mode: what the user confirmed replacing
-    for call in ("stat", "st_dev", "st_ino", "st_mtime_ns"):
+    for call in ("stat", "st_dev", "st_ino", "st_mtime_ns", "st_size", "st_ctime_ns"):
         allowed["utils/atomic_publish.py", call] = "confirmed-replacement identity"
     # The renamed-input guard: the inode of an input, read by these functions only
     inode_reads = ("stat", "st_dev", "st_ino")
@@ -371,7 +371,10 @@ def _stat_offenders(sources: dict[str, str]) -> set[tuple[str, str, str]]:
     }
     for rel, functions in (
         ("simplemask/reader/io_utils.py", {"file_ids"}),
-        ("utils/export_guard.py", {"_same_file", "claim"}),
+        ("utils/export_guard.py", {"_same_file", "claim", "_folded"}),
+        # input protection of the partition combiner/report: the open handle's
+        # inode, and a path's inode compared before and after the read
+        ("simplemask/partition_file.py", {"_handle_identity", "_path_identity"}),
     ):
         for call in inode_reads:
             scoped.setdefault((rel, call), set()).update(functions)
@@ -408,6 +411,7 @@ def test_r5_03_no_other_code_stats_a_file_to_decide_the_revision():
         "simplemask/simplemask_kernel.py",
         "utils/export_guard.py",
         "simplemask/reader/io_utils.py",
+        "simplemask/partition_file.py",
     ],
 )
 def test_r5_03_an_unrelated_inode_read_in_an_exempt_file_is_reported(rel):

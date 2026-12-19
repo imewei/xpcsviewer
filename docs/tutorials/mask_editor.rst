@@ -322,6 +322,24 @@ that cannot be resolved, so that its source files cannot all be listed, an
 existing file is never replaced, even when the dialog offers its name. Geometry still at an assumed default is refused with a message naming
 the destination.
 
+Saved Report
+~~~~~~~~~~~~
+
+**Save Report...** (under Save Partition...; enabled exactly when it is, that
+is, while the partition is fresh) writes a one-page report of the partition as
+a PDF or PNG file. The report shows the blemish, the scattering image with the
+mask applied (log scale), the mask, a crop around the beam centre, the static
+and the dynamic maps, a header with the geometry, and a footer with the
+provenance: the partition options, the content digest, the layout version, the
+source file and the averaged frame range. The name must end in ``.pdf`` or
+``.png`` (``.pdf`` is appended to a name without a suffix; any case is
+accepted, and a bare ``.pdf`` is refused). The editor asks the same pending-edit
+question as Save Partition, asks once before replacing an existing file, and
+refuses a name that is an input (raw file, metadata sidecar, loaded masks and
+blemish files). An existing report is never replaced while the files an input
+was read from cannot all be listed. Geometry still at an assumed default
+is refused, as for Save Partition.
+
 The same is available from Python: a fresh partition is written to a standalone
 HDF5 file, atomically, with
 :meth:`~xpcsviewer.simplemask.simplemask_kernel.SimpleMaskKernel.save_partition`.

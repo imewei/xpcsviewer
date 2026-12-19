@@ -17,11 +17,16 @@ import posixpath
 import struct
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import h5py
 import numpy as np
 
+from xpcsviewer.simplemask.reader.io_utils import (
+    file_ids,
+    hdf5_inputs,
+    with_real_paths,
+)
 from xpcsviewer.simplemask.utils import (
     PartitionValidationError,
     optimize_integer_array,
@@ -65,6 +70,27 @@ _GEOMETRY_SOURCES = frozenset(("file", "user", "fit"))
 # What a new file must carry besides the writer-owned constants.
 _REQUIRED_ATTRS = ("partition_options", "geometry_source")
 _REQUIRED_GEOMETRY = _GEOMETRY_ATTRS
+# Every dataset ``parse_partition_group`` reads (the reader's dependency inventory
+# lists the files behind each); a test pins this tuple to what the parser asks for.
+_PARTITION_DATASETS = (
+    "mask",
+    "blemish",
+    "dynamic_roi_map",
+    "static_roi_map",
+    "dynamic_num_pts",
+    "static_num_pts",
+    "dynamic_v_list_dim0",
+    "dynamic_v_list_dim1",
+    "static_v_list_dim0",
+    "static_v_list_dim1",
+    "dynamic_index_mapping",
+    "static_index_mapping",
+    "map_names",
+    "map_units",
+    *_SCALAR_UNITS,
+    "source_file",
+    "scattering",
+)
 # geometry key -> dataset
 _GEOMETRY_KEYS = frozenset(
     (
@@ -253,8 +279,9 @@ def _validate(
                 or v_list.dtype.kind != "f"
             ):
                 raise _fail(f"{name}: must be a 1-D floating array")
-            # As stored (float64): a finite longdouble can overflow on writing.
-            with np.errstate(over="ignore"):
+            # As stored (float64): a finite longdouble can overflow on writing, and
+            # a subnormal one underflows (kept by the round-trip checks, not trapped).
+            with np.errstate(over="ignore", under="ignore"):
                 stored = v_list.astype(np.float64)
             if not np.isfinite(stored).all():
                 raise _fail(f"{name}: bin centres must be finite")
@@ -289,10 +316,10 @@ def _validate(
         if mapping.size != labels:
             raise _fail(f"{name}: length {mapping.size} must equal {labels} labels")
         if labels:
-            if mapping.min() < 0 or mapping.max() >= num_pts[0] * num_pts[1]:
-                raise _fail(
-                    f"{name}: values must lie in [0, {num_pts[0] * num_pts[1]})"
-                )
+            # Python ints: two uint8 counts of 16 would multiply to 0
+            bins = int(num_pts[0]) * int(num_pts[1])
+            if mapping.min() < 0 or mapping.max() >= bins:
+                raise _fail(f"{name}: values must lie in [0, {bins})")
             if not (mapping[1:] > mapping[:-1]).all():
                 raise _fail(f"{name}: values must be strictly increasing")
 
@@ -364,11 +391,22 @@ def _array(a: Any, dtype: str) -> bytes:
 
 
 def partition_digest(record: PartitionFile) -> str:
-    """SHA-256 of the canonical encoding of ``record`` (see the design spec).
+    """SHA-256 of the canonical encoding of ``record``: mask, blemish, the four
+    label/index arrays and the two grid sizes as little-endian integers, the
+    v_lists as float64, map names and units, the sorted geometry, and the image
+    as float32 (or an absence marker), each field named and length-prefixed.
+
+    The float32 cast of the image may overflow to inf; that is the digest's defined
+    value, whatever error state the caller set in NumPy.
 
     Integer widths and byte order on disk do not matter; any value does.
     ``source_file``, ``frame_note`` and ``attrs`` are provenance and excluded.
     """
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        return _digest(record)
+
+
+def _digest(record: PartitionFile) -> str:
     h = hashlib.sha256()
 
     def field(name: str, value: bytes) -> None:
@@ -450,10 +488,12 @@ def _write(record: PartitionFile, tmp: str) -> None:
                 np.asarray(getattr(record, f"{prefix}_num_pts"), dtype=np.int64),
             )
             for i, v_list in enumerate(getattr(record, f"{prefix}_v_list")):
+                with np.errstate(under="ignore"):  # a subnormal centre is not an error
+                    stored = np.asarray(v_list, dtype=np.float64)
                 _put(
                     q,
                     f"{prefix}_v_list_dim{i}",
-                    np.asarray(v_list, dtype=np.float64),
+                    stored,
                     {
                         "unit": record.map_units[i],
                         "name": record.map_names[i],
@@ -475,7 +515,9 @@ def _write(record: PartitionFile, tmp: str) -> None:
             _put(q, name, float(record.geometry[key]), {"unit": _SCALAR_UNITS[name]})
         q.create_dataset("source_file", data=record.source_file, dtype=string)
         if record.scattering is not None:
-            _put(q, "scattering", np.asarray(record.scattering, dtype=np.float32))
+            with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+                narrow = np.asarray(record.scattering, dtype=np.float32)
+            _put(q, "scattering", narrow)
 
         # Writer-owned constants: whatever the record carried is replaced.
         from xpcsviewer import __version__ as package_version
@@ -771,25 +813,115 @@ def parse_partition_group(
     return record
 
 
-def read_partition_file(
-    path: str | os.PathLike[str], *, length_unit: Literal["m", "mm"] | None = None
-) -> PartitionFile:
-    """Read and validate the ``/qmap`` group of the partition file at ``path``.
+def _handle_identity(f: h5py.File) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of the file behind the open handle ``f``.
 
-    Every failure names ``path``.
+    ``None`` where the driver exposes no POSIX descriptor (the caller then has
+    only the pathname to go on).
+    """
+    try:
+        st = os.fstat(f.id.get_vfd_handle())
+    except (OSError, TypeError, ValueError, AttributeError):
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _path_identity(path: str) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):  # gone, or a name that is not a path
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _inventory(
+    f: h5py.File, qmap: h5py.Group, name: str
+) -> tuple[tuple[str, ...], tuple[tuple[int, int], ...], bool]:
+    """Pathnames and ids of every file read for ``/qmap``, and completeness.
+
+    The outer pathname and the open handle's identity come first. The pathname
+    must still name the handle's file. Raises ``PartitionValidationError``.
+    """
+    spelled = name if os.path.isabs(name) else os.path.join(os.getcwd(), name)
+    opened = _handle_identity(f)
+    if opened is not None and _path_identity(spelled) != opened:
+        raise _fail("the file no longer exists under this name, or another file does")
+    files: list[str] = []
+    complete = True
+    for target in (
+        "/qmap",
+        *(f"/qmap/{n}" for n in _PARTITION_DATASETS if _link_exists(qmap, n)),
+    ):
+        try:
+            found, ok = hdf5_inputs(f, target)
+        except KeyError:  # a dangling link: name the dataset like the parser does
+            raise _fail(
+                f"{target.rpartition('/')[2]}: dataset is missing or its link is "
+                "dangling"
+            ) from None
+        files += found
+        complete = complete and ok
+    paths = with_real_paths(dict.fromkeys([name, *files]))
+    ids = file_ids(paths)
+    if opened is not None:
+        ids = tuple(dict.fromkeys([opened, *ids]))
+    return paths, ids, complete
+
+
+class PartitionInputs(NamedTuple):
+    """A record and the files it was read from (see ``read_partition_with_inputs``);
+    unpacks as the plain 4-tuple ``(record, paths, file_ids, complete)``."""
+
+    record: PartitionFile
+    paths: tuple[str, ...]
+    file_ids: tuple[tuple[int, int], ...]
+    complete: bool
+
+
+def _read_partition(
+    path: str | os.PathLike[str],
+    length_unit: Literal["m", "mm"] | None,
+    *,
+    inventory: bool,
+) -> PartitionInputs:
+    """One open and one parse of ``path``; every failure names the file.
+
+    With ``inventory`` the files behind the partition are listed first and their
+    device and inode identities compared, path by path, before and after the read: a
+    file renamed or replaced meanwhile refuses the input. Without it nothing is
+    listed and the last three results are empty (``True`` for complete).
     """
     name = os.fspath(path)
     try:
         with h5py.File(path, "r") as f:
             try:
                 qmap = f["/qmap"]
+                problem = None if isinstance(qmap, h5py.Group) else "not a group"
             except KeyError:
-                missing = _fail(
-                    f"/qmap: group not found in {name} (or its link is dangling)"
-                )
+                problem = "group not found (or its link is dangling)"
+            if problem is not None:  # a dataset would fail later on .get()
+                missing = _fail(f"/qmap: {problem} in {name}")
                 missing.names_file = True
                 raise missing from None
-            return parse_partition_group(qmap, length_unit=length_unit)
+            if not inventory:
+                return PartitionInputs(
+                    parse_partition_group(qmap, length_unit=length_unit), (), (), True
+                )
+            paths, ids, complete = _inventory(f, qmap, name)
+            before = [_path_identity(p) for p in paths]
+            # A path re-pointed after the listing may be what a link resolves to at
+            # read time (a dataset link is opened by the parser, a group link
+            # already was): protect what the paths named at the snapshot as well as
+            # what the listing saw.
+            ids = tuple(
+                dict.fromkeys([*ids, *(i for i in before if i is not None and i[1])])
+            )
+            record = parse_partition_group(qmap, length_unit=length_unit)
+            if [_path_identity(p) for p in paths] != before:
+                raise _fail(
+                    "a file it reads from was renamed or replaced during the read"
+                )
+            return PartitionInputs(record, paths, ids, complete)
     except PartitionValidationError as exc:
         if getattr(exc, "names_file", False):
             raise
@@ -799,3 +931,31 @@ def read_partition_file(
         if type(exc) is OSError:
             raise OSError(f"{name}: {exc}") from exc
         raise
+
+
+def read_partition_file(
+    path: str | os.PathLike[str], *, length_unit: Literal["m", "mm"] | None = None
+) -> PartitionFile:
+    """Read and validate the ``/qmap`` group of the partition file at ``path``.
+
+    Every failure names ``path``.
+    """
+    return _read_partition(path, length_unit, inventory=False)[0]
+
+
+def read_partition_with_inputs(
+    path: str | os.PathLike[str], *, length_unit: Literal["m", "mm"] | None = None
+) -> PartitionInputs:
+    """``read_partition_file`` plus the files it was read from.
+
+    Returns ``PartitionInputs(record, paths, file_ids, complete)``. ``paths`` starts with
+    ``path`` joined to the working directory (``..`` kept) and lists the real
+    path of each file, then every file HDF5 opened to reach ``/qmap`` and the
+    datasets the parser reads (external links, external storage, virtual
+    sources); ``file_ids`` are their device and inode pairs, the open handle's
+    first. ``complete`` is False when a virtual dataset or an unresolved link
+    means the list may be short. A listed file renamed or replaced during the
+    read raises ``PartitionValidationError`` (the window between the listing
+    and the read stays open: a stated limit).
+    """
+    return _read_partition(path, length_unit, inventory=True)

@@ -12,6 +12,7 @@ guard only remembers what *this* run wrote.
 from __future__ import annotations
 
 import os
+import unicodedata
 from collections.abc import Iterable
 
 
@@ -21,6 +22,44 @@ class ExportCollisionError(ValueError):
 
 def _real(path: str | os.PathLike[str]) -> str:
     return os.path.normcase(os.path.realpath(os.fspath(path)))
+
+
+# (directory, folded leaf): the directory is (st_dev, st_ino), or its resolved text
+_FoldedKey = tuple[str | tuple[int, int], str]
+
+
+def _folded(path: str | os.PathLike[str], is_input: bool = False) -> _FoldedKey:
+    """(directory, file name) with the name in NFC and case-folded: two names that
+    are equal here are one entry on a case-insensitive or normalizing file system.
+
+    The directory is its (st_dev, st_ino), so two spellings of one directory (a
+    case-insensitive volume, a link, a bind) are one; an absent directory, or a
+    file system without inode numbers, falls back to its resolved text. Any other
+    error from ``stat`` (ELOOP, ENOTDIR, EACCES, ...) refuses, except for an input
+    (``is_input``), whose obsolete path may now run below a file: its captured inode
+    still guards it, so ENOTDIR also falls back to the text.
+    """
+    directory, name = os.path.split(os.path.realpath(os.fspath(path)))
+    leaf = unicodedata.normalize("NFC", name).casefold()
+    try:
+        st = os.stat(directory or ".")
+    except FileNotFoundError:
+        return os.path.normcase(directory), leaf
+    except NotADirectoryError:
+        if is_input:
+            return os.path.normcase(directory), leaf
+        raise ExportCollisionError(
+            f"refusing to write {os.fspath(path)}: its directory cannot be "
+            "opened as spelled (Not a directory)"
+        ) from None
+    except OSError as exc:
+        raise ExportCollisionError(
+            f"refusing to write {os.fspath(path)}: its directory cannot be "
+            f"opened as spelled ({exc.strerror})"
+        ) from None
+    if not st.st_ino:
+        return os.path.normcase(directory), leaf
+    return (st.st_dev, st.st_ino), leaf
 
 
 def _same_file(a: str, b: str) -> bool:
@@ -47,11 +86,14 @@ class ExportGuard:
         input_paths: Iterable[str | os.PathLike[str]] = (),
         identities: Iterable[tuple[int, int]] = (),
     ) -> None:
+        input_paths = list(input_paths)  # an iterator would be spent by the first index
         self._inputs = {_real(p): os.fspath(p) for p in input_paths}
+        self._folded_inputs = {_folded(p, True): os.fspath(p) for p in input_paths}
         # (st_dev, st_ino) of inputs that may since have been renamed or moved;
         # an inode of 0 (some Windows file systems) identifies nothing.
         self._identities = {(d, i) for d, i in identities if i}
         self._written: dict[str, str] = {}
+        self._folded_written: dict[_FoldedKey, str] = {}
 
     def claim(self, path: str | os.PathLike[str], source: str = "") -> str:
         """Register ``path`` as a destination of this run and return it.
@@ -84,5 +126,20 @@ class ExportGuard:
                     f"by {earlier or 'an earlier export'}"
                     + (f", now requested by {source}" if source else "")
                 )
+        # Letter case and Unicode form: on a case-insensitive volume (macOS, Windows)
+        # two absent names that differ only so are one file, which no inode compares
+        # can show before the first write. Refused on every file system alike.
+        folded = _folded(path)
+        for known, other in (
+            *self._folded_inputs.items(),
+            *self._folded_written.items(),
+        ):
+            if folded == known and key != _real(other):
+                raise ExportCollisionError(
+                    f"refusing to write {path}: its name differs from {other} only "
+                    "in letter case or Unicode form, so a case-insensitive file "
+                    "system would treat them as one file (refused everywhere)"
+                )
         self._written[key] = source
+        self._folded_written[folded] = path
         return path

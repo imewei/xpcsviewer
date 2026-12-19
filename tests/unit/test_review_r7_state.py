@@ -391,6 +391,8 @@ def test_r7_10_every_module_that_claims_an_output_is_accounted_for():
         "gui/g2_regroup_dialog.py",
         "module/average_toolbox.py",
         "utils/atomic_publish.py",
+        # build-qmap --report: the partition and its report, built from the mask
+        "cli/build_qmap.py",
     }
     open_gaps = {"fitting/viz.py", "gui/bayesian_diagnosis.py", "cli/twotime_batch.py"}
     claiming = {

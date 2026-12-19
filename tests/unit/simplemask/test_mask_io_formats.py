@@ -1,4 +1,5 @@
 import os
+import time
 
 import h5py
 import numpy as np
@@ -658,3 +659,23 @@ def test_write_mask_refuses_an_unknown_format(tmp_path):
     with pytest.raises(ValueError, match="Unknown mask format"):
         mask_io.write_mask(str(tmp_path / "m.x"), np.ones((2, 2), bool), "bad")  # type: ignore[arg-type]
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Python 3.12 st_ctime is the creation time on Windows, so a same-size "
+    "rewrite with the mtime put back changes no identity field",
+)
+def test_a_mask_rewritten_in_place_with_its_mtime_restored_is_not_replaced(
+    kernel4, tmp_path
+):
+    dst = tmp_path / "m.h5"
+    dst.write_bytes(b"old")
+    seen = file_identity(dst)
+    before = os.stat(dst)
+    time.sleep(0.05)  # ctime has the kernel's coarse tick granularity
+    dst.write_bytes(b"NEW")
+    os.utime(dst, ns=(before.st_atime_ns, before.st_mtime_ns))
+    with pytest.raises(FileExistsError, match="changed after"):
+        kernel4.save_mask(str(dst), replace=True, confirmed_identity=seen)
+    assert dst.read_bytes() == b"NEW" and list(tmp_path.iterdir()) == [dst]

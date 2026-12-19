@@ -4,8 +4,10 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import h5py
+import matplotlib.figure
 import numpy as np
 import pytest
 
@@ -15,10 +17,21 @@ from tests.unit.simplemask.conftest import (
     _write_raw_scan,
     symlink_or_skip,
 )
+from tests.unit.simplemask.partition_helpers import (
+    DEEP_VARIANTS,
+    LINK_VARIANTS,
+    case_clash_message,
+    deep_links,
+    one_line,
+    standing_link,
+)
+from xpcsviewer.cli import build_qmap
 from xpcsviewer.cli.build_qmap import add_build_qmap_parser, run_build_qmap
-from xpcsviewer.simplemask.partition_file import read_partition_file
+from xpcsviewer.simplemask.partition_file import partition_digest, read_partition_file
+from xpcsviewer.simplemask.partition_report import render_partition_report
 from xpcsviewer.simplemask.reader import SUPPORTED_BEAMLINES
 from xpcsviewer.simplemask.reader.beamlines.aps_8idi import METADATA_KEYMAPS
+from xpcsviewer.simplemask.reader.io_utils import file_ids
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 
 BINS = [
@@ -1136,3 +1149,922 @@ def test_an_unexpected_value_error_names_its_type(tmp_path, raw, capsys, monkeyp
     monkeypatch.setattr(SimpleMaskKernel, "compute_partition", boom)
     assert run([str(raw), "-o", str(tmp_path / "q.h5"), *BINS]) == 1
     assert "ValueError: boom" in capsys.readouterr().err
+
+
+# ----------------------------------------------------------------------------
+# --report (combine-report project, Task 3)
+# ----------------------------------------------------------------------------
+
+
+def wrap_load(monkeypatch, **override):
+    """Wrap the real ``load_raw_average``, overriding only the named fields."""
+    from xpcsviewer.simplemask import raw_file_worker
+
+    real = raw_file_worker.load_raw_average
+
+    def wrapped(*args, **kwargs):
+        return real(*args, **kwargs) | override
+
+    monkeypatch.setattr(raw_file_worker, "load_raw_average", wrapped)
+
+
+def spy_render(monkeypatch):
+    """Record ``(record, output, kwargs)`` of every call and render for real."""
+    seen = []
+    real = render_partition_report
+
+    def spy(record, output, **kw):
+        seen.append((record, output, kw))
+        return real(record, output, **kw)
+
+    monkeypatch.setattr(build_qmap, "render_partition_report", spy, raising=False)
+    return seen
+
+
+def test_build_qmap_report_flag(tmp_path, raw):
+    rep = tmp_path / "r.pdf"
+    assert (
+        run([str(raw), "-o", str(tmp_path / "q.h5"), "--report", str(rep), *BINS]) == 0
+    )
+    assert read_partition_file(tmp_path / "q.h5").static_num_pts == (4, 1)
+    assert rep.read_bytes()[:4] == b"%PDF"
+
+
+def test_build_qmap_report_is_rendered_from_the_written_file(
+    tmp_path, stack, monkeypatch
+):
+    seen = []
+    real = render_partition_report
+    monkeypatch.setattr(
+        build_qmap,
+        "render_partition_report",
+        lambda rec, out, **kw: seen.append((rec, kw)) or real(rec, out, **kw),
+        raising=False,
+    )
+    argv = [
+        str(stack),
+        "-o",
+        str(tmp_path / "q.h5"),
+        "--report",
+        str(tmp_path / "r.png"),
+    ]
+    assert run([*argv, *BINS]) == 0
+    rec, kw = seen[0]
+    # what is on disk
+    assert json.loads(rec.attrs["source_frames"]) == {
+        "begin": 0,
+        "end": 1200,
+        "total": 1200,
+    }
+    # the in-memory record has no digest attr; the writer sets it
+    assert (
+        partition_digest(rec)
+        == read_partition_file(tmp_path / "q.h5").attrs["content_sha256"]
+    )
+    assert kw["image_note"] == f"{stack}, frames [0, 1200) of 1200"
+    # the saved partition is an input of the renderer
+    assert kw["input_paths"] == [str(stack), str(tmp_path / "q.h5")]
+    assert kw["replace"] is False
+
+
+def test_build_qmap_report_does_not_call_a_two_d_source_an_unknown_average(
+    tmp_path, raw, monkeypatch
+):
+    seen = []
+    real = render_partition_report
+    monkeypatch.setattr(
+        build_qmap,
+        "render_partition_report",
+        lambda rec, out, **kw: seen.append(kw) or real(rec, out, **kw),
+        raising=False,
+    )
+    argv = [str(raw), "-o", str(tmp_path / "q.h5"), "--report", str(tmp_path / "r.png")]
+    assert run([*argv, *BINS]) == 0
+    # 01's raw fixture is one 2-D image: frame_range None, frame_note ""
+    assert seen[0]["image_note"] == f"{raw}, single image"
+    # nothing stored, so a later report of the file never says "single image"
+    assert read_partition_file(tmp_path / "q.h5").frame_note == ""
+
+
+def test_build_qmap_report_prints_the_reader_note_for_an_unknown_range(
+    tmp_path, stack, monkeypatch
+):
+    from xpcsviewer.simplemask.reader.base_reader import FileReader
+
+    # as 01's test_reader_note_marks_an_unknown_range
+    monkeypatch.setattr(
+        FileReader, "frame_note", property(lambda self: "averaged frame range unknown")
+    )
+    seen = []
+    real = render_partition_report
+    monkeypatch.setattr(
+        build_qmap,
+        "render_partition_report",
+        lambda rec, out, **kw: seen.append(kw) or real(rec, out, **kw),
+        raising=False,
+    )
+    argv = [
+        str(stack),
+        "-o",
+        str(tmp_path / "q.h5"),
+        "--report",
+        str(tmp_path / "r.png"),
+    ]
+    assert run([*argv, *BINS]) == 0
+    assert seen[0]["image_note"] == f"{stack}, averaged frame range unknown"
+    # 01 stored it, so the saved file reports it later
+    assert (
+        read_partition_file(tmp_path / "q.h5").frame_note
+        == "averaged frame range unknown"
+    )
+
+
+@pytest.mark.parametrize(
+    "target,message",
+    [("output", "already written"), ("raw", "input file"), ("sidecar", "input file")],
+)
+def test_build_qmap_report_aliases_refused_before_any_write(
+    tmp_path, capsys, target, message
+):
+    """Each collision type has its own diagnostic; the input cases go through the
+    real loader via a `.pdf` symlink."""
+    bare = tmp_path / "scan.h5"
+    with h5py.File(bare, "w") as f:
+        f["/entry/data/data"] = np.full((8, 8), 10.0)
+    sidecar = Path(
+        _write_raw_scan(tmp_path / "scan_metadata.hdf", np.zeros((8, 8)), distance=4.0)
+    )
+    out = tmp_path / "q.pdf"
+    rep = out if target == "output" else tmp_path / "r.pdf"
+    if rep != out:
+        rep.symlink_to({"raw": bare, "sidecar": sidecar}[target])
+    before = {f: f.read_bytes() for f in (bare, sidecar)}
+    assert (
+        run([str(bare), "-o", str(out), "--report", str(rep), "--overwrite", *BINS])
+        == 1
+    )
+    assert not out.exists()
+    assert all(f.read_bytes() == b for f, b in before.items())
+    assert message in capsys.readouterr().err
+
+
+def test_build_qmap_bad_report_suffix_writes_nothing(tmp_path, raw):
+    argv = [str(raw), "-o", str(tmp_path / "q.h5"), "--report", str(tmp_path / "r.svg")]
+    assert run([*argv, *BINS]) == 1
+    assert not (tmp_path / "q.h5").exists()
+
+
+def test_build_qmap_report_suffix_is_checked_before_the_raw_file_is_read(
+    tmp_path, raw, monkeypatch
+):
+    from xpcsviewer.simplemask import raw_file_worker
+
+    loads = []
+    real = raw_file_worker.load_raw_average
+
+    def loader(*a, **kw):
+        loads.append(a)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(raw_file_worker, "load_raw_average", loader)
+    argv = [str(raw), "-o", str(tmp_path / "q.h5"), "--report", "r.svg"]
+    assert run([*argv, *BINS]) == 1
+    assert loads == [] and not (tmp_path / "q.h5").exists()
+
+
+def test_build_qmap_bare_pdf_name_leaves_no_partition_and_upper_case_succeeds(
+    tmp_path, raw
+):
+    out = tmp_path / "q.h5"
+    assert (
+        run([str(raw), "-o", str(out), "--report", str(tmp_path / ".pdf"), *BINS]) == 1
+    )
+    assert not out.exists()
+    assert (
+        run([str(raw), "-o", str(out), "--report", str(tmp_path / "R.PDF"), *BINS]) == 0
+    )
+    assert (tmp_path / "R.PDF").read_bytes()[:4] == b"%PDF"
+
+
+def test_build_qmap_report_without_overwrite_keeps_existing_outputs(tmp_path, raw):
+    out, rep = tmp_path / "q.h5", tmp_path / "r.pdf"
+    out.write_bytes(b"old")
+    rep.write_bytes(b"old")
+    assert run([str(raw), "-o", str(out), "--report", str(rep), *BINS]) == 1
+    assert out.read_bytes() == b"old" and rep.read_bytes() == b"old"
+    assert (
+        run([str(raw), "-o", str(out), "--report", str(rep), "--overwrite", *BINS]) == 0
+    )
+    assert read_partition_file(out).static_num_pts == (4, 1)
+    assert rep.read_bytes()[:4] == b"%PDF"
+
+
+def test_build_qmap_existing_report_is_refused_before_the_partition_is_written(
+    tmp_path, raw, capsys
+):
+    out, rep = tmp_path / "q.h5", tmp_path / "r.pdf"
+    rep.write_bytes(b"old")
+    # preflight: nothing is written
+    assert run([str(raw), "-o", str(out), "--report", str(rep), *BINS]) == 1
+    assert not out.exists() and rep.read_bytes() == b"old"
+    assert "--overwrite" in capsys.readouterr().err
+
+
+def test_build_qmap_dangling_report_link_is_refused_before_any_write(
+    tmp_path, raw, capsys
+):
+    out, rep = tmp_path / "q.h5", tmp_path / "r.pdf"
+    rep.symlink_to(tmp_path / "missing.pdf")
+    assert run([str(raw), "-o", str(out), "--report", str(rep), *BINS]) == 1
+    assert not out.exists() and not (tmp_path / "missing.pdf").exists()
+    assert "--overwrite" in capsys.readouterr().err
+
+
+def test_build_qmap_dangling_output_link_is_refused_before_any_write(
+    tmp_path, raw, capsys
+):
+    out, rep = tmp_path / "q.h5", tmp_path / "r.pdf"
+    out.symlink_to(tmp_path / "missing.h5")
+    assert run([str(raw), "-o", str(out), "--report", str(rep), *BINS]) == 1
+    assert not (tmp_path / "missing.h5").exists() and not rep.exists()
+    assert "--overwrite" in capsys.readouterr().err
+
+
+def test_build_qmap_report_retargeted_at_the_saved_partition_is_refused(
+    tmp_path, raw, monkeypatch, capsys
+):
+    out, rep = tmp_path / "q.h5", tmp_path / "r.pdf"
+    real = render_partition_report
+
+    def retarget_then_render(record, output, **kw):
+        # the report name is not an alias at preflight; after the save it resolves
+        # to the partition
+        Path(output).symlink_to(out)
+        return real(record, output, **kw)
+
+    monkeypatch.setattr(
+        build_qmap, "render_partition_report", retarget_then_render, raising=False
+    )
+    assert (
+        run([str(raw), "-o", str(out), "--report", str(rep), "--overwrite", *BINS]) == 1
+    )
+    assert read_partition_file(out).static_num_pts == (4, 1)
+    assert out.read_bytes()[:4] != b"%PDF"  # the partition was not replaced by the PDF
+    err = capsys.readouterr().err
+    assert "partition saved to" in err and "input file" in err
+
+
+def test_build_qmap_report_appearing_after_the_preflight_survives(
+    tmp_path, raw, monkeypatch, capsys
+):
+    out, rep = tmp_path / "q.h5", tmp_path / "r.pdf"
+    real_savefig = matplotlib.figure.Figure.savefig
+
+    def appear_then_save(self, target, *a, **kw):
+        # the file appears while the report is staged, after the entry check
+        rep.write_bytes(b"theirs")
+        return real_savefig(self, target, *a, **kw)
+
+    monkeypatch.setattr(matplotlib.figure.Figure, "savefig", appear_then_save)
+    assert run([str(raw), "-o", str(out), "--report", str(rep), *BINS]) == 1
+    # report failure after a successful publish: the partition stays
+    assert rep.read_bytes() == b"theirs"
+    assert read_partition_file(out).static_num_pts == (4, 1)
+    assert "partition saved to" in capsys.readouterr().err
+
+
+def test_build_qmap_report_failure_keeps_partition(tmp_path, raw, monkeypatch, capsys):
+    monkeypatch.setattr(
+        build_qmap,
+        "render_partition_report",
+        Mock(side_effect=OSError("disk full")),
+        raising=False,
+    )
+    argv = [str(raw), "-o", str(tmp_path / "q.h5"), "--report", str(tmp_path / "r.pdf")]
+    assert run([*argv, *BINS]) == 1
+    assert read_partition_file(tmp_path / "q.h5").static_num_pts == (4, 1)
+    err = capsys.readouterr().err
+    assert "partition saved to" in err and "disk full" in err
+    assert not (tmp_path / "r.pdf").exists()
+
+
+def test_build_qmap_report_with_incomplete_raw_inputs_needs_a_new_name(
+    tmp_path, raw, monkeypatch, capsys
+):
+    wrap_load(monkeypatch, inputs_complete=False)
+    out, rep = tmp_path / "q.h5", tmp_path / "r.pdf"
+    rep.write_bytes(b"old")
+    assert (
+        run([str(raw), "-o", str(out), "--report", str(rep), "--overwrite", *BINS]) == 1
+    )
+    assert "cannot all be determined" in capsys.readouterr().err
+    assert rep.read_bytes() == b"old" and not out.exists()
+    argv = [str(raw), "-o", str(out), "--report", str(tmp_path / "new.pdf"), *BINS]
+    assert run(argv) == 0
+    assert (tmp_path / "new.pdf").read_bytes()[:4] == b"%PDF"
+
+
+def test_build_qmap_report_identities_are_load_kernel_then_output(
+    tmp_path, raw, monkeypatch
+):
+    wrap_load(monkeypatch, input_ids=((1, 2),))
+    seen = spy_render(monkeypatch)
+    kernels = []
+    real_save = SimpleMaskKernel.save_partition
+
+    def save(self, *args, **kwargs):
+        kernels.append((self, kwargs))
+        return real_save(self, *args, **kwargs)
+
+    monkeypatch.setattr(SimpleMaskKernel, "save_partition", save)
+    out = tmp_path / "q.h5"
+    assert (
+        run([str(raw), "-o", str(out), "--report", str(tmp_path / "r.pdf"), *BINS]) == 0
+    )
+    kernel, save_kwargs = kernels[0]
+    assert seen[0][2]["input_identities"] == [
+        (1, 2),
+        *kernel.input_identities(),
+        *file_ids([out]),
+    ]
+    # the partition save keeps the raw load's identities and nothing else
+    assert tuple(save_kwargs["input_identities"]) == ((1, 2),)
+
+
+def test_build_qmap_report_protected_paths_are_unique_and_include_the_output(
+    tmp_path, raw, monkeypatch
+):
+    seen = spy_render(monkeypatch)
+    out = tmp_path / "q.h5"
+    assert (
+        run([str(raw), "-o", str(out), "--report", str(tmp_path / "r.pdf"), *BINS]) == 0
+    )
+    paths = seen[0][2]["input_paths"]
+    assert len(paths) == len(set(paths)) and str(out) in paths and str(raw) in paths
+
+
+def test_build_qmap_report_renamed_sidecar_onto_the_output_is_protected(
+    tmp_path, capsys, monkeypatch
+):
+    bare = tmp_path / "scan.h5"
+    with h5py.File(bare, "w") as f:
+        f["/entry/data/data"] = np.full((8, 8), 10.0)
+    sidecar = Path(
+        _write_raw_scan(tmp_path / "scan_metadata.hdf", np.zeros((8, 8)), distance=4.0)
+    )
+    before = sidecar.read_bytes()
+    output = tmp_path / "out.h5"
+    compute = SimpleMaskKernel.compute_partition
+
+    def compute_then_rename(self, *args, **kwargs):  # the rename races the save
+        result = compute(self, *args, **kwargs)
+        os.replace(sidecar, output)
+        return result
+
+    monkeypatch.setattr(SimpleMaskKernel, "compute_partition", compute_then_rename)
+    argv = [
+        str(bare),
+        "-o",
+        str(output),
+        "--report",
+        str(tmp_path / "r.pdf"),
+        "--overwrite",
+    ]
+    assert run([*argv, *BINS]) == 1
+    assert output.read_bytes() == before and not (tmp_path / "r.pdf").exists()
+    assert "input file" in capsys.readouterr().err
+
+
+def test_build_qmap_report_after_the_output_is_renamed_onto_the_report_is_refused(
+    tmp_path, raw, monkeypatch, capsys
+):
+    out, rep = tmp_path / "q.h5", tmp_path / "r.pdf"
+    real = render_partition_report
+    moved = []
+
+    def rename_then_render(record, output, **kw):
+        moved.append(out.read_bytes())
+        os.replace(out, rep)  # the just-saved partition now sits on the report name
+        return real(record, output, **kw)
+
+    monkeypatch.setattr(
+        build_qmap, "render_partition_report", rename_then_render, raising=False
+    )
+    assert (
+        run([str(raw), "-o", str(out), "--report", str(rep), "--overwrite", *BINS]) == 1
+    )
+    assert rep.read_bytes() == moved[0] and moved[0][:4] != b"%PDF"
+    assert "partition saved to" in capsys.readouterr().err
+
+
+def test_build_qmap_report_name_that_is_a_mask_backing_file_is_protected(tmp_path, raw):
+    backing = _mask_file(tmp_path / "r.pdf")  # HDF5 content under a report name
+    with h5py.File(tmp_path / "m.h5", "w") as f:
+        f["mask"] = h5py.ExternalLink("r.pdf", "/mask")
+    before = backing.read_bytes()
+    mask_before = (tmp_path / "m.h5").read_bytes()
+    out = tmp_path / "q.h5"
+    argv = [str(raw), "-o", str(out), "--mask", str(tmp_path / "m.h5")]
+    assert run([*argv, "--report", str(backing), "--overwrite", *BINS]) == 1
+    assert backing.read_bytes() == before
+    assert (tmp_path / "m.h5").read_bytes() == mask_before
+    assert not out.exists()
+
+
+_LEXICAL_DOTDOT = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Win32 collapses 'alias/..' lexically before the file system sees it, so "
+    "no walk through the link happens",
+)
+
+
+@_LEXICAL_DOTDOT
+def test_build_qmap_report_spelling_is_not_collapsed_through_a_symlink(
+    tmp_path, raw, monkeypatch
+):
+    work = tmp_path / "work"
+    work.mkdir()
+    deep = tmp_path / "elsewhere" / "deep"
+    deep.mkdir(parents=True)
+    symlink_or_skip(work / "alias", deep)
+    monkeypatch.chdir(work)
+    seen = spy_render(monkeypatch)
+    # alias/../q.pdf is elsewhere/q.pdf; abspath would fold it onto work/q.pdf
+    assert run([str(raw), "-o", "alias/../q.pdf", "--report", "q.pdf", *BINS]) == 0
+    assert (tmp_path / "elsewhere" / "q.pdf").exists() and (work / "q.pdf").exists()
+    assert os.path.join(os.getcwd(), "alias/../q.pdf") in seen[0][2]["input_paths"]
+
+
+def test_build_qmap_report_shows_the_written_digest_and_layout_version(
+    tmp_path, raw, monkeypatch
+):
+    seen = spy_render(monkeypatch)
+    texts: list[str] = []
+    real_savefig = matplotlib.figure.Figure.savefig
+
+    def capture(self, target, *a, **kw):
+        texts.extend(t.get_text() for t in self.texts)
+        return real_savefig(self, target, *a, **kw)
+
+    monkeypatch.setattr(matplotlib.figure.Figure, "savefig", capture)
+    out = tmp_path / "q.h5"
+    assert (
+        run([str(raw), "-o", str(out), "--report", str(tmp_path / "r.pdf"), *BINS]) == 0
+    )
+    stored = read_partition_file(out).attrs["content_sha256"]
+    shown = "\n".join(texts)
+    assert f"content_sha256: {stored[:16]}" in shown
+    assert "layout_version: 1" in shown
+    assert seen[0][2]["title"] == "q.h5" and "q.h5" in shown
+
+
+def test_build_qmap_report_name_that_is_a_mask_backing_file_is_protected_by_path(
+    tmp_path, raw, monkeypatch
+):
+    """On a file system without inode numbers no identity covers the mask's backing
+    file, so only ``kernel.mask_inputs`` (a path) can protect it."""
+    monkeypatch.setattr(SimpleMaskKernel, "input_identities", lambda self: ())
+    wrap_load(monkeypatch, input_ids=())
+    backing = _mask_file(tmp_path / "r.pdf")  # HDF5 content under a report name
+    with h5py.File(tmp_path / "m.h5", "w") as f:
+        f["mask"] = h5py.ExternalLink("r.pdf", "/mask")
+    before = backing.read_bytes()
+    out = tmp_path / "q.h5"
+    argv = [str(raw), "-o", str(out), "--mask", str(tmp_path / "m.h5")]
+    assert run([*argv, "--report", str(backing), "--overwrite", *BINS]) == 1
+    assert backing.read_bytes() == before and not out.exists()
+
+
+def test_build_qmap_empty_report_name_is_refused_through_the_entry_point(tmp_path, raw):
+    out = tmp_path / "q.h5"
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "xpcsviewer.cli_main",
+            "build-qmap",
+            str(raw),
+            "-o",
+            str(out),
+            "--report",
+            "",
+            *BINS,
+            *GEOMETRY,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 1, done.stderr
+    assert "report file name must end in .pdf or .png" in done.stderr
+    assert not out.exists()
+    assert not list(tmp_path.glob("*.pdf")) and not list(tmp_path.glob("*.png"))
+
+
+# ------------------------------------------------- review round 2
+
+
+def test_build_qmap_empty_mask_name_is_refused_through_the_entry_point(tmp_path, raw):
+    out = tmp_path / "q.h5"
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "xpcsviewer.cli_main",
+            "build-qmap",
+            str(raw),
+            "-o",
+            str(out),
+            "--mask",
+            "",
+            *BINS,
+            *GEOMETRY,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 1, done.stderr
+    assert "could not load a mask" in done.stderr
+    assert not out.exists()
+
+
+# ------------------------------------------------- review round 3
+
+
+@pytest.mark.parametrize("spelling", ["/", "/."])
+@pytest.mark.parametrize("which", ["output", "report"])
+def test_build_qmap_destination_spelled_as_a_directory_is_refused(
+    tmp_path, raw, which, spelling
+):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
+    name = {"output": "q.h5", "report": "r.pdf"}[which]
+    link, target = tmp_path / name, tmp_path / f"{name}.target"
+    symlink_or_skip(link, target)
+    names = {"output": str(tmp_path / "q2.h5"), "report": str(tmp_path / "r2.pdf")}
+    names[which] = f"{link}{spelling}"
+    before = sorted(p.name for p in tmp_path.iterdir())
+    argv = [str(raw), "-o", names["output"], "--report", names["report"], *BINS]
+    assert run(argv) == 1
+    assert not target.exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+# ------------------------------------------------- review round 6
+
+
+@pytest.mark.parametrize("which", ["output", "report"])
+def test_build_qmap_destination_through_a_missing_parent_is_refused(
+    tmp_path, raw, which
+):
+    from tests.unit.simplemask.conftest import symlink_or_skip
+
+    name = {"output": "q.h5", "report": "r.pdf"}[which]
+    link, target = tmp_path / name, tmp_path / f"{name}.target"
+    symlink_or_skip(link, target)
+    names = {"output": str(tmp_path / "q2.h5"), "report": str(tmp_path / "r2.pdf")}
+    names[which] = f"{tmp_path}/missing/../{name}"
+    before = sorted(p.name for p in tmp_path.iterdir())
+    argv = [str(raw), "-o", names["output"], "--report", names["report"], *BINS]
+    assert run(argv) == 1
+    assert not target.exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+def test_build_qmap_destinations_with_a_real_parent_still_export(
+    tmp_path, raw, monkeypatch
+):
+    (tmp_path / "sub").mkdir()
+    monkeypatch.chdir(tmp_path)
+    argv = [str(raw), "-o", "sub/../q.h5", "--report", "sub/../r.pdf", *BINS]
+    assert run(argv) == 0
+    assert (tmp_path / "q.h5").stat().st_size > 0
+    assert (tmp_path / "r.pdf").stat().st_size > 0
+
+
+@pytest.mark.parametrize("which", ["output", "report"])
+def test_build_qmap_destination_that_is_a_directory_is_refused_up_front(
+    tmp_path, raw, capsys, which
+):
+    directory = tmp_path / ("q.h5" if which == "output" else "r.pdf")
+    directory.mkdir()
+    names = {"output": str(tmp_path / "new.h5"), "report": str(tmp_path / "new.pdf")}
+    names[which] = str(directory)
+    argv = [str(raw), "-o", names["output"], "--report", names["report"], *BINS]
+    assert run([*argv, "--overwrite"]) == 1
+    assert "is a directory" in capsys.readouterr().err
+    assert not (tmp_path / "new.h5").exists() and not (tmp_path / "new.pdf").exists()
+    assert list(directory.iterdir()) == []
+
+
+# ------------------------------------------------- review round 10
+
+
+@pytest.mark.parametrize("which", ["output", "report"])
+def test_build_qmap_through_a_link_that_leads_into_a_file_is_refused(
+    tmp_path, raw, which
+):
+    name = {"output": "q.h5", "report": "r.pdf"}[which]
+    spare = tmp_path / "spare"
+    spare.write_bytes(b"precious")
+    symlink_or_skip(tmp_path / name, "spare/.")
+    names = {"output": str(tmp_path / "q2.h5"), "report": str(tmp_path / "r2.pdf")}
+    names[which] = str(tmp_path / name)
+    before = sorted(p.name for p in tmp_path.iterdir())
+    argv = [str(raw), "-o", names["output"], "--report", names["report"], *BINS]
+    assert run([*argv, "--overwrite"]) == 1
+    assert spare.read_bytes() == b"precious"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+# ------------------------------------------------- review round 11
+
+
+@_LEXICAL_DOTDOT
+@pytest.mark.parametrize("which", ["output", "report"])
+def test_build_qmap_through_a_walk_into_a_file_is_refused(tmp_path, raw, which):
+    name = {"output": "q.h5", "report": "r.pdf"}[which]
+    (tmp_path / "other" / "sub").mkdir(parents=True)
+    symlink_or_skip(tmp_path / "alias", "other/sub")
+    symlink_or_skip(tmp_path / "other" / name, f"../{name}/.")
+    (tmp_path / name).write_bytes(b"precious")
+    names = {"output": str(tmp_path / "q2.h5"), "report": str(tmp_path / "r2.pdf")}
+    names[which] = f"{tmp_path}/alias/../{name}"
+    before = sorted(p.name for p in tmp_path.iterdir())
+    argv = [str(raw), "-o", names["output"], "--report", names["report"], *BINS]
+    assert run([*argv, "--overwrite"]) == 1
+    assert (tmp_path / name).read_bytes() == b"precious"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+# ------------------------------------------------- review round 12
+
+
+@pytest.mark.parametrize("variant", LINK_VARIANTS)
+@pytest.mark.parametrize("which", ["output", "report"])
+def test_build_qmap_over_a_standing_link_with_an_unopenable_target_is_refused(
+    tmp_path, raw, which, variant
+):
+    name = {"output": "q.h5", "report": "r.pdf"}[which]
+    link = standing_link(tmp_path, name, variant)
+    names = {"output": str(tmp_path / "q2.h5"), "report": str(tmp_path / "r2.pdf")}
+    names[which] = str(link)
+    before = sorted(p.name for p in tmp_path.iterdir())
+    argv = [str(raw), "-o", names["output"], "--report", names["report"], *BINS]
+    assert run([*argv, "--overwrite"]) == 1
+    assert (tmp_path / "keep").read_bytes() == b"precious"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+    assert not (tmp_path / "missing").exists() and not (tmp_path / "nodir").exists()
+
+
+_EVIL = "a\nb\rc"
+_NEEDS_LINE_BREAK_NAME = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows forbids a line break in a file name, so the case cannot create it",
+)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param("existing_report", marks=_NEEDS_LINE_BREAK_NAME),
+        pytest.param("existing_output", marks=_NEEDS_LINE_BREAK_NAME),
+        "missing_raw",
+        "missing_mask",
+        "bad_report_suffix",
+        "output_spelled_as_directory",
+        pytest.param("directory_output", marks=_NEEDS_LINE_BREAK_NAME),
+    ],
+)
+def test_build_qmap_failures_stay_on_one_line_for_names_with_line_breaks(
+    tmp_path, raw, capsys, case
+):
+    evil = tmp_path / f"{_EVIL}.pdf"
+    out, argv = str(tmp_path / "q.h5"), [*BINS]
+    if case == "existing_report":
+        evil.write_bytes(b"x")
+        argv = [str(raw), "-o", out, "--report", str(evil), *BINS]
+    elif case == "existing_output":
+        (tmp_path / f"{_EVIL}.h5").write_bytes(b"x")
+        argv = [str(raw), "-o", str(tmp_path / f"{_EVIL}.h5"), *BINS]
+    elif case == "missing_raw":
+        argv = [str(tmp_path / f"{_EVIL}.h5"), "-o", out, *BINS]
+    elif case == "missing_mask":
+        argv = [str(raw), "-o", out, "--mask", str(tmp_path / _EVIL), *BINS]
+    elif case == "bad_report_suffix":
+        argv = [str(raw), "-o", out, "--report", str(tmp_path / f"{_EVIL}.txt"), *BINS]
+    elif case == "output_spelled_as_directory":
+        argv = [str(raw), "-o", f"{tmp_path}/{_EVIL}/", *BINS]
+    else:
+        (tmp_path / _EVIL).mkdir()
+        argv = [str(raw), "-o", str(tmp_path / _EVIL), "--overwrite", *BINS]
+    assert run(argv) != 0
+    one_line(capsys)
+
+
+# ------------------------------------------------- review round 13
+
+
+@pytest.mark.parametrize("variant", DEEP_VARIANTS)
+@pytest.mark.parametrize("which", ["output", "report"])
+def test_build_qmap_beyond_the_symlink_limit_is_refused(tmp_path, raw, which, variant):
+    name = {"output": "q.h5", "report": "r.pdf"}[which]
+    spelled = deep_links(tmp_path, name, variant)
+    names = {"output": str(tmp_path / "q2.h5"), "report": str(tmp_path / "r2.pdf")}
+    names[which] = spelled
+    before = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+    argv = [str(raw), "-o", names["output"], "--report", names["report"], *BINS]
+    assert run([*argv, "--overwrite"]) == 1
+    assert (tmp_path / "real" / "keep").read_bytes() == b"precious"
+    after = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+    assert after == before
+
+
+# ------------------------------------------------- review round 14
+
+
+def _tree(root):
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))
+
+
+@pytest.mark.parametrize(
+    "out, report",
+    [
+        ("New.pdf", "new.pdf"),
+        ("R.png", "r.PNG"),
+        ("caf\u00e9.pdf", "cafe\u0301.pdf"),  # NFC against NFD
+    ],
+)
+def test_build_qmap_outputs_that_differ_only_in_case_are_refused_before_any_write(
+    tmp_path, raw, capsys, out, report
+):
+    # a case-insensitive volume (macOS, Windows) makes the two names one target, which
+    # the guard may report as already written; a case-sensitive one gets "letter case"
+    folds = case_clash_message(tmp_path) != "letter case"
+    says = ("letter case", "already written") if folds else ("letter case",)
+    before = _tree(tmp_path)
+    argv = [str(raw), "-o", str(tmp_path / out), "--report", str(tmp_path / report)]
+    assert run([*argv, *BINS]) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and any(s in err for s in says)
+    assert _tree(tmp_path) == before
+
+
+def test_build_qmap_output_that_differs_from_the_raw_input_only_in_case_is_refused(
+    tmp_path, raw, capsys
+):
+    expected = case_clash_message(tmp_path)  # "letter case", or the input itself
+    before = _tree(tmp_path)
+    assert run([str(raw), "-o", str(tmp_path / raw.name.upper()), *BINS]) == 1
+    assert expected in capsys.readouterr().err
+    assert _tree(tmp_path) == before
+    assert raw.read_bytes()
+
+
+def test_build_qmap_outputs_in_different_directories_are_not_confused(tmp_path, raw):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    argv = [str(raw), "-o", str(tmp_path / "a" / "q.h5")]
+    argv += ["--report", str(tmp_path / "b" / "Q.pdf"), *BINS]
+    assert run(argv) == 0
+
+
+# ------------------------------------------------- review round 15
+
+
+@pytest.mark.parametrize("spelling", ["symlink", "dotdot", "relative"])
+def test_build_qmap_two_spellings_of_one_directory_are_refused_before_any_write(
+    tmp_path, raw, capsys, monkeypatch, spelling
+):
+    (tmp_path / "Results").mkdir()
+    monkeypatch.chdir(tmp_path)
+    if spelling == "symlink":
+        symlink_or_skip(tmp_path / "results", "Results")
+        out, report = "Results/q.pdf", "results/q.pdf"
+    elif spelling == "dotdot":
+        out, report = "Results/q.pdf", "Results/../Results/q.pdf"
+    else:
+        out, report = "Results/q.pdf", str(tmp_path / "Results" / "q.pdf")
+    before = _tree(tmp_path)
+    argv = [str(raw), "-o", out, "--report", report, *BINS]
+    assert run(argv) == 1
+    assert capsys.readouterr().err.count("\n") == 1
+    assert _tree(tmp_path) == before
+
+
+def _log_args(tmp_path, raw9, *extra):
+    return [
+        raw9,
+        "-o",
+        str(tmp_path / "q.h5"),
+        "--mode",
+        "general",
+        "--axes",
+        "qx,qy",
+        "--style",
+        "logarithmic",
+        *_bins(2, 4, 1, 1),
+        *extra,
+    ]
+
+
+def test_report_failure_after_the_save_leaves_one_stderr_line(
+    tmp_path, raw9, capsys, monkeypatch
+):
+    def disk_full(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(build_qmap, "render_partition_report", disk_full, raising=False)
+    argv = _log_args(tmp_path, raw9, "--report", str(tmp_path / "r.pdf"))
+    assert run(argv) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1
+    assert "partition saved to" in err
+    assert (tmp_path / "q.h5").exists()  # published as before
+    assert not (tmp_path / "r.pdf").exists()
+
+
+def test_exclusion_notice_is_printed_once_after_a_report_succeeds(
+    tmp_path, raw9, capsys
+):
+    argv = _log_args(tmp_path, raw9, "--report", str(tmp_path / "r.pdf"))
+    assert run(argv) == 0
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1
+    assert "pixels with qx <= 0 excluded" in err
+
+
+# ------------------------------------------------- review round 19
+
+
+def test_build_qmap_empty_output_name_is_refused_before_any_input_is_read(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    read = Mock(side_effect=AssertionError("an input was read"))
+    monkeypatch.setattr("xpcsviewer.simplemask.raw_file_worker.load_raw_average", read)
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert run([str(tmp_path / "missing.h5"), "-o", "", *BINS]) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "empty file name" in err
+    read.assert_not_called()
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+def test_one_shot_loader_iterables_protect_both_the_preflight_and_the_save(
+    tmp_path, raw, monkeypatch
+):
+    """``input_paths`` / ``input_ids`` that can be read once reach both sites."""
+    from xpcsviewer.simplemask import raw_file_worker
+
+    load = raw_file_worker.load_raw_average
+
+    def one_shot(*args, **kwargs):
+        result = load(*args, **kwargs)
+        result["input_paths"] = (p for p in result["input_paths"])
+        result["input_ids"] = (i for i in result["input_ids"])
+        return result
+
+    seen = {}
+    save = SimpleMaskKernel.save_partition
+
+    def spy(self, *args, **kwargs):
+        seen["paths"] = list(kwargs["input_paths"])
+        seen["ids"] = list(kwargs["input_identities"])
+        return save(self, *args, **kwargs)
+
+    monkeypatch.setattr(raw_file_worker, "load_raw_average", one_shot)
+    monkeypatch.setattr(SimpleMaskKernel, "save_partition", spy)
+    assert (
+        run(
+            [
+                str(raw),
+                "-o",
+                str(tmp_path / "q.h5"),
+                "--report",
+                str(tmp_path / "r.pdf"),
+                *BINS,
+            ]
+        )
+        == 0
+    )
+    assert str(raw) in seen["paths"]  # the partition publication protects the raw file
+    assert set(file_ids([str(raw)])) <= set(seen["ids"])
+
+
+# ------------------------------------------------- review-pr
+
+
+def test_a_failed_report_keeps_the_exclusion_notes_on_the_same_line(
+    tmp_path, raw9, capsys, monkeypatch
+):
+    def disk_full(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(build_qmap, "render_partition_report", disk_full, raising=False)
+    argv = _log_args(tmp_path, raw9, "--report", str(tmp_path / "r.pdf"))
+    assert run(argv) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and err.startswith("build-qmap: partition saved to ")
+    assert "report not written: disk full" in err  # the documented wording
+    assert "pixels with qx <= 0 excluded" in err  # not lost behind the failure
+    assert (tmp_path / "q.h5").exists() and not (tmp_path / "r.pdf").exists()
