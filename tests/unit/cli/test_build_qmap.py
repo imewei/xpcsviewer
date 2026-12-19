@@ -1571,6 +1571,14 @@ def test_build_qmap_report_name_that_is_a_mask_backing_file_is_protected(tmp_pat
     assert not out.exists()
 
 
+_LEXICAL_DOTDOT = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Win32 collapses 'alias/..' lexically before the file system sees it, so "
+    "no walk through the link happens",
+)
+
+
+@_LEXICAL_DOTDOT
 def test_build_qmap_report_spelling_is_not_collapsed_through_a_symlink(
     tmp_path, raw, monkeypatch
 ):
@@ -1771,6 +1779,7 @@ def test_build_qmap_through_a_link_that_leads_into_a_file_is_refused(
 # ------------------------------------------------- review round 11
 
 
+@_LEXICAL_DOTDOT
 @pytest.mark.parametrize("which", ["output", "report"])
 def test_build_qmap_through_a_walk_into_a_file_is_refused(tmp_path, raw, which):
     name = {"output": "q.h5", "report": "r.pdf"}[which]
@@ -1808,18 +1817,22 @@ def test_build_qmap_over_a_standing_link_with_an_unopenable_target_is_refused(
 
 
 _EVIL = "a\nb\rc"
+_NEEDS_LINE_BREAK_NAME = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows forbids a line break in a file name, so the case cannot create it",
+)
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        "existing_report",
-        "existing_output",
+        pytest.param("existing_report", marks=_NEEDS_LINE_BREAK_NAME),
+        pytest.param("existing_output", marks=_NEEDS_LINE_BREAK_NAME),
         "missing_raw",
         "missing_mask",
         "bad_report_suffix",
         "output_spelled_as_directory",
-        "directory_output",
+        pytest.param("directory_output", marks=_NEEDS_LINE_BREAK_NAME),
     ],
 )
 def test_build_qmap_failures_stay_on_one_line_for_names_with_line_breaks(

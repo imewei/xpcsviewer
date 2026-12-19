@@ -284,15 +284,20 @@ def symlink_limit(tmp_path: Any) -> int:
 
     The limit is the OS's, not ours (Linux 40, macOS 32), so a test of "exactly the
     limit is valid, one more is refused" must use the measured number. Skips where
-    it cannot be measured (no symlinks, or a link to ``.`` is not openable) and where
-    it exceeds 40, because there ``_MAX_LINK_HOPS`` and not the OS decides.
+    it cannot be measured (no symlinks, or a link to ``.`` is not openable), where
+    it exceeds 40 (there ``_MAX_LINK_HOPS`` and not the OS decides) and on Windows,
+    whose reparse-point limit does not bound a chain of file links the way this
+    directory probe says: a chain one longer than the probed limit still resolves.
     """
     import shutil
+    import sys
 
     import pytest
 
     from tests.unit.simplemask.conftest import symlink_or_skip
 
+    if sys.platform == "win32":
+        pytest.skip("the directory probe does not predict where a file-link chain ends")
     top = 100
     probe = tmp_path / "limit_probe"
     probe.mkdir()

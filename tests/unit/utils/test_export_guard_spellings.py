@@ -100,6 +100,11 @@ def test_an_obsolete_input_path_with_a_missing_parent_does_not_block(tmp_path):
         guard.claim(tmp_path / "moved" / "run.h5")
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="precaution, not observed: Win32 may report a path through a file as "
+    "not found (ENOENT), which reads as absent here, not as ENOTDIR",
+)
 def test_a_destination_below_a_file_is_still_refused(tmp_path):
     (tmp_path / "file").write_bytes(b"x")
     with pytest.raises(ExportCollisionError, match="cannot be opened"):

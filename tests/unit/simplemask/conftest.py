@@ -90,6 +90,13 @@ def symlink_or_skip(link, target):
         pytest.skip("symlinks are not available here")
 
 
+def link_text(link):
+    """``os.readlink(link)`` as it was written. Windows returns an absolute target in
+    its extended-length form (``\\\\?\\C:\\...``); the prefix is not part of the text."""
+    text = os.readlink(link)
+    return text.removeprefix("\\\\?\\") if os.name == "nt" else text
+
+
 GEOMETRY = {
     "bcx": 1.501,
     "bcy": 1.5,

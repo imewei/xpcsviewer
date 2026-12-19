@@ -827,6 +827,14 @@ def test_combine_destination_spelled_as_a_directory_is_refused(
 # ------------------------------------------------- review round 6
 
 
+_LEXICAL_DOTDOT = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Win32 collapses 'name/..' lexically before the file system sees it, so "
+    "no walk into 'name' happens",
+)
+
+
+@_LEXICAL_DOTDOT
 def test_report_destination_through_a_missing_parent_is_refused(
     tmp_path, saved_file, capsys
 ):
@@ -839,6 +847,7 @@ def test_report_destination_through_a_missing_parent_is_refused(
     assert "missing" in capsys.readouterr().err
 
 
+@_LEXICAL_DOTDOT
 def test_combine_destination_through_a_missing_parent_is_refused(
     tmp_path, two_files, capsys
 ):
@@ -1004,6 +1013,7 @@ def _walks_through_a_file(tmp_path, name):
     return f"{tmp_path}/alias/../{name}", victim
 
 
+@_LEXICAL_DOTDOT
 def test_report_through_a_walk_into_a_file_is_refused(tmp_path, saved_file, capsys):
     spelled, victim = _walks_through_a_file(tmp_path, "r.pdf")
     before = sorted(p.name for p in tmp_path.iterdir())
@@ -1015,6 +1025,7 @@ def test_report_through_a_walk_into_a_file_is_refused(tmp_path, saved_file, caps
     assert "qmap-report: " in capsys.readouterr().err
 
 
+@_LEXICAL_DOTDOT
 def test_combine_through_a_walk_into_a_file_is_refused(tmp_path, two_files, capsys):
     spelled, victim = _walks_through_a_file(tmp_path, "c.h5")
     before = sorted(p.name for p in tmp_path.iterdir())
@@ -1055,19 +1066,23 @@ def test_combine_over_a_standing_link_with_an_unopenable_target_is_refused(
 
 
 _EVIL = "a\nb\rc"
+_NEEDS_LINE_BREAK_NAME = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows forbids a line break in a file name, so the case cannot create it",
+)
 
 
 @pytest.mark.parametrize(
     "case",
     [
         "report_missing_input",
-        "report_existing_output",
+        pytest.param("report_existing_output", marks=_NEEDS_LINE_BREAK_NAME),
         "report_bad_suffix",
         "report_dataset",
-        "report_directory",
+        pytest.param("report_directory", marks=_NEEDS_LINE_BREAK_NAME),
         "combine_missing_input",
-        "combine_existing_output",
-        "combine_directory",
+        pytest.param("combine_existing_output", marks=_NEEDS_LINE_BREAK_NAME),
+        pytest.param("combine_directory", marks=_NEEDS_LINE_BREAK_NAME),
     ],
 )
 def test_report_and_combine_failures_stay_on_one_line_for_names_with_line_breaks(

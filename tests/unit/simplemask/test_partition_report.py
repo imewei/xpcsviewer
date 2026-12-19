@@ -1816,6 +1816,15 @@ def test_a_chain_of_exactly_forty_links_is_valid_and_forty_one_is_not(record, tm
         check_destination(final_chain(tmp_path, "r41.pdf", limit + 1, "t.pdf"))
 
 
+def test_a_chain_of_forty_one_links_is_refused_by_the_hop_cap(tmp_path):
+    from xpcsviewer.utils.atomic_publish import check_destination
+
+    # our own lstat walk, so the same on every OS (the OS limit is not involved)
+    (tmp_path / "t.pdf").write_bytes(b"old")
+    with pytest.raises(ValueError, match="hops"):
+        check_destination(final_chain(tmp_path, "r41.pdf", 41, "t.pdf"))
+
+
 def test_a_chain_of_forty_links_to_an_absent_target_creates_it(record, tmp_path):
     from xpcsviewer.utils.atomic_publish import check_destination
 
@@ -1967,7 +1976,7 @@ def test_a_link_made_while_the_figure_is_built_is_not_followed(
     record, tmp_path, monkeypatch, exists
 ):
     """The absence check passed; the figure takes long; a link appears at the name."""
-    from tests.unit.simplemask.conftest import symlink_or_skip
+    from tests.unit.simplemask.conftest import link_text, symlink_or_skip
     from xpcsviewer.simplemask import partition_report
 
     dest, target = tmp_path / "r.pdf", tmp_path / "missing.pdf"
@@ -1983,7 +1992,7 @@ def test_a_link_made_while_the_figure_is_built_is_not_followed(
     monkeypatch.setattr(partition_report, "build_report_figure", build_then_link)
     with pytest.raises(FileExistsError):
         render_partition_report(record, dest)
-    assert dest.is_symlink() and os.readlink(dest) == str(target)
+    assert dest.is_symlink() and link_text(dest) == str(target)
     assert target.exists() == exists
     assert not exists or target.read_bytes() == b"theirs"
     assert not list(tmp_path.glob(".*.tmp"))
@@ -2141,10 +2150,12 @@ def test_a_report_through_a_cross_directory_dangling_link_is_written(record, tmp
 
     (tmp_path / "reports").mkdir()
     link = tmp_path / "r.pdf"
-    symlink_or_skip(link, "reports/new.pdf")
+    # native separators: Windows cannot resolve a link target spelled with "/"
+    to = os.path.join("reports", "new.pdf")
+    symlink_or_skip(link, to)
     render_partition_report(record, link, replace=True)
     assert (tmp_path / "reports" / "new.pdf").read_bytes()[:4] == b"%PDF"
-    assert os.readlink(link) == "reports/new.pdf"
+    assert os.readlink(link) == to
 
 
 def test_the_combine_note_has_its_own_footer_line(combined_record):

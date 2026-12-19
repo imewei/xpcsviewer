@@ -1524,6 +1524,7 @@ def test_ids_cover_a_linked_dataset_swapped_after_the_listing(
     assert inode_a in ids  # and the one the listing saw
 
 
+@_RENAME_OPEN
 def test_a_path_swapped_during_the_read_is_still_refused(tmp_path, save, monkeypatch):
     linked, target = _linked(tmp_path, save)
     spare = tmp_path / "spare.h5"

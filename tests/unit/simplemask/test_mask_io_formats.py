@@ -661,6 +661,11 @@ def test_write_mask_refuses_an_unknown_format(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Python 3.12 st_ctime is the creation time on Windows, so a same-size "
+    "rewrite with the mtime put back changes no identity field",
+)
 def test_a_mask_rewritten_in_place_with_its_mtime_restored_is_not_replaced(
     kernel4, tmp_path
 ):

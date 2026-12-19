@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from tests.unit.simplemask.conftest import symlink_or_skip
+from tests.unit.simplemask.conftest import link_text, symlink_or_skip
 from xpcsviewer.module.average_checks import fresh_file_mode
 from xpcsviewer.utils import atomic_publish
 from xpcsviewer.utils.atomic_publish import file_identity, publish_file
@@ -594,7 +594,21 @@ def _rewrite_in_place_keeping_mtime(path, data):
     )
 
 
-@pytest.mark.parametrize("new", [b"NEW", b"a longer body"], ids=["same-size", "longer"])
+@pytest.mark.parametrize(
+    "new",
+    [
+        pytest.param(
+            b"NEW",
+            id="same-size",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32",
+                reason="Python 3.12 st_ctime is the creation time on Windows, so a "
+                "same-size rewrite with the mtime put back changes no identity field",
+            ),
+        ),
+        pytest.param(b"a longer body", id="longer"),
+    ],
+)
 def test_a_rewrite_with_the_mtime_put_back_is_not_replaced(tmp_path, new):
     dst = tmp_path / "a"
     dst.write_bytes(b"old")
@@ -621,6 +635,11 @@ def test_the_identity_of_a_descriptor_matches_that_of_its_path(tmp_path):
         assert file_identity(f.fileno()) == file_identity(dst)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="chmod changes ctime on POSIX; Windows st_ctime is the creation time and "
+    "chmod only toggles the read-only attribute, so no identity field changes",
+)
 def test_a_metadata_change_after_confirmation_fails_closed(tmp_path):
     dst = tmp_path / "a"
     dst.write_bytes(b"old")
@@ -645,7 +664,7 @@ def test_a_dangling_link_present_at_entry_is_not_followed(tmp_path):
     symlink_or_skip(link, target)
     with pytest.raises(FileExistsError, match="already exists"):
         publish_file(str(link), put(b"ours"))
-    assert os.readlink(link) == str(target) and not target.exists()
+    assert link_text(link) == str(target) and not target.exists()
     _only(tmp_path, "a")
 
 
@@ -671,7 +690,7 @@ def test_a_link_created_while_writing_is_refused(tmp_path, exists):
 
     with pytest.raises(FileExistsError):
         publish_file(str(link), write)
-    assert link.is_symlink() and os.readlink(link) == str(target)
+    assert link.is_symlink() and link_text(link) == str(target)
     assert target.exists() == exists
     assert not exists or target.read_bytes() == b"theirs"
     _only(tmp_path, *(["a", "real"] if exists else ["a"]))
@@ -1034,10 +1053,13 @@ def test_a_file_appearing_behind_a_dangling_link_while_writing(tmp_path):
 def test_an_unchanged_dangling_link_into_another_directory_creates_the_target(tmp_path):
     (tmp_path / "reports").mkdir()
     link = tmp_path / "r.pdf"
-    symlink_or_skip(link, "reports/new.pdf")
+    # native separators throughout this round: Windows cannot resolve a link target
+    # spelled with "/" (stat fails with EINVAL)
+    to = os.path.join("reports", "new.pdf")
+    symlink_or_skip(link, to)
     publish_file(str(link), put(b"ours"), replace=True)
     assert (tmp_path / "reports" / "new.pdf").read_bytes() == b"ours"
-    assert os.readlink(link) == "reports/new.pdf"
+    assert os.readlink(link) == to
     assert not list((tmp_path / "reports").glob(".*.tmp"))
 
 
@@ -1045,7 +1067,7 @@ def test_a_relative_dangling_link_up_and_over_creates_the_target(tmp_path):
     (tmp_path / "work").mkdir()
     (tmp_path / "other").mkdir()
     link = tmp_path / "work" / "r.pdf"
-    symlink_or_skip(link, "../other/new.pdf")
+    symlink_or_skip(link, os.path.join("..", "other", "new.pdf"))
     publish_file(str(link), put(b"ours"), replace=True)
     assert (tmp_path / "other" / "new.pdf").read_bytes() == b"ours"
     assert link.is_symlink()
@@ -1055,8 +1077,10 @@ def test_a_two_hop_chain_across_directories_creates_the_final_target(tmp_path):
     (tmp_path / "sub").mkdir()
     (tmp_path / "reports").mkdir()
     first = tmp_path / "r.pdf"
-    symlink_or_skip(first, "sub/b.pdf")
-    symlink_or_skip(tmp_path / "sub" / "b.pdf", "../reports/new.pdf")
+    symlink_or_skip(first, os.path.join("sub", "b.pdf"))
+    symlink_or_skip(
+        tmp_path / "sub" / "b.pdf", os.path.join("..", "reports", "new.pdf")
+    )
     publish_file(str(first), put(b"ours"), replace=True)
     assert (tmp_path / "reports" / "new.pdf").read_bytes() == b"ours"
     assert first.is_symlink() and (tmp_path / "sub" / "b.pdf").is_symlink()
@@ -1072,7 +1096,7 @@ def test_a_cross_directory_link_to_an_existing_file_replaces_the_target(
     target = tmp_path / "reports" / "existing.pdf"
     target.write_bytes(b"old")
     link = tmp_path / "r.pdf"
-    symlink_or_skip(link, "reports/existing.pdf")
+    symlink_or_skip(link, os.path.join("reports", "existing.pdf"))
     seen = file_identity(link) if confirmed else None
     publish_file(str(link), put(b"ours"), replace=True, confirmed_identity=seen)
     assert target.read_bytes() == b"ours" and link.is_symlink()
@@ -1081,7 +1105,7 @@ def test_a_cross_directory_link_to_an_existing_file_replaces_the_target(
 def test_no_overwrite_still_refuses_a_cross_directory_dangling_link(tmp_path):
     (tmp_path / "reports").mkdir()
     link = tmp_path / "r.pdf"
-    symlink_or_skip(link, "reports/new.pdf")
+    symlink_or_skip(link, os.path.join("reports", "new.pdf"))
     with pytest.raises(FileExistsError, match="already exists"):
         publish_file(str(link), put(b"ours"))
     assert not (tmp_path / "reports" / "new.pdf").exists()
@@ -1093,7 +1117,7 @@ def test_a_cross_directory_link_re_pointed_to_a_spelling_that_does_not_open(
 ):
     (tmp_path / "reports").mkdir()
     link = tmp_path / "r.pdf"
-    symlink_or_skip(link, "reports/new.pdf")
+    symlink_or_skip(link, os.path.join("reports", "new.pdf"))
 
     def write(p):
         Path(p).write_bytes(b"ours")
