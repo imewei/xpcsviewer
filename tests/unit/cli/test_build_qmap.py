@@ -1897,11 +1897,15 @@ def _tree(root):
 def test_build_qmap_outputs_that_differ_only_in_case_are_refused_before_any_write(
     tmp_path, raw, capsys, out, report
 ):
+    # a case-insensitive volume (macOS, Windows) makes the two names one target, which
+    # the guard may report as already written; a case-sensitive one gets "letter case"
+    folds = case_clash_message(tmp_path) != "letter case"
+    says = ("letter case", "already written") if folds else ("letter case",)
     before = _tree(tmp_path)
     argv = [str(raw), "-o", str(tmp_path / out), "--report", str(tmp_path / report)]
     assert run([*argv, *BINS]) == 1
     err = capsys.readouterr().err
-    assert err.count("\n") == 1 and "letter case" in err
+    assert err.count("\n") == 1 and any(s in err for s in says)
     assert _tree(tmp_path) == before
 
 
