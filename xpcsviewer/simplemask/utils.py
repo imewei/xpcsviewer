@@ -15,7 +15,7 @@ import logging
 import math
 import operator
 from collections.abc import Callable, Sequence
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import numpy as np
 
@@ -215,6 +215,143 @@ def _repair_edge_labels(
     return partition
 
 
+class _Folded(NamedTuple):
+    """The angles of ``_fold_angles`` in its three frames."""
+
+    source: np.ndarray
+    turned: np.ndarray
+    folded: np.ndarray
+
+
+class _Grid(NamedTuple):
+    """The digitizer's rounded fine grid, as ``_centres_in_bins`` needs it."""
+
+    v_span_r: np.ndarray
+    v_max_r: float
+    n_fine: int
+    subdivisions: int
+
+
+def _fold_angles(
+    values: np.ndarray,
+    binned: np.ndarray,
+    phi_offset: float | None,
+    symmetry_fold: int,
+) -> _Folded:
+    """Angles in the coordinate that is binned, as ``(source, turned, folded)``.
+
+    ``phi_offset`` is already taken modulo 360 by the caller, once. ``source`` is
+    the input-frame angle: after the turn (``_within_a_turn``, when an offset or a
+    fold applies) and, with an offset, after the +180 -> -180 step. ``turned`` adds
+    the offset to the binned angles; an unbinned pixel holds 0.0 without an offset
+    and the wrapped offset with one, and neither value is ever read. ``folded`` is
+    what the digitizer sees; ``folded is turned`` when the fold is 1.
+    """
+    if phi_offset is not None or symmetry_fold > 1:
+        values = _within_a_turn(values)  # the offset and the fold work on one turn
+    if phi_offset is not None:
+        # one direction, so one number before the offset: the two sums round apart
+        values = np.where(values == 180.0, -180.0, values)
+    source = values  # the sector pass adds the offset to these
+    # a float32 angle just below +180 must not round across the seam (hence float64)
+    angle = np.where(binned, values, 0.0)  # no arithmetic on unbinned NaN
+    if phi_offset is not None:
+        # in degrees: a sin/cos round trip turned -90 into -90.00000000000001
+        angle = angle + phi_offset
+        # wrap only what left [-180, 180): adding 180 to an in-range angle can round it across the seam
+        angle = np.where(
+            (angle >= 180.0) | (angle < -180.0),
+            np.mod(angle + 180.0, 360.0) - 180.0,
+            angle,
+        )
+        angle = np.where(angle >= 180.0, angle - 360.0, angle)
+    turned = angle
+    if symmetry_fold > 1:
+        # sector units (360 / fold is not representable); noise just below a boundary folds to 0.
+        # A tolerance, not np.round: rounding a large exact multiple of 360 changes it.
+        part = np.mod((angle + 180.0) * symmetry_fold, 360.0)
+        angle = np.where(360.0 - part < 1e-9, 0.0, part) / symmetry_fold
+    return _Folded(source, turned, angle)
+
+
+def _classify_centres(
+    x_r: np.ndarray,
+    v_span_r: np.ndarray,
+    v_max_r: float,
+    n_fine: int,
+    subdivisions: int,
+) -> np.ndarray:
+    """Bin labels of rounded in-range coordinates, as the digitizer assigns them.
+
+    ``searchsorted(side="right")`` is ``np.digitize``; equality with the maximum
+    goes to the last fine bin. On the nondecreasing grid an in-range value has an
+    insertion index in ``1..n_fine``, so no out-of-range repair is needed. Runs on
+    the host: the candidate count varies with the data, which would recompile a jitted call.
+    """
+    fine = np.searchsorted(v_span_r, x_r, side="right")
+    fine = np.where(x_r == v_max_r, n_fine, fine)
+    return ((fine - 1) // subdivisions + 1).astype(np.uint32)
+
+
+def _centres_in_bins(
+    centres: np.ndarray,
+    bin_ids: np.ndarray,
+    phi_offset: float | None,
+    symmetry_fold: int,
+    logarithmic: bool,
+    grid: _Grid,
+) -> np.ndarray:
+    """True where an input-frame centre digitizes into its own bin.
+
+    The centre takes the pixels' own path (offset, fold, log10 after masking
+    non-positive values), then the digitizer's closed rounded range and its labels.
+    """
+    v_span_r, v_max_r, n_fine, subdivisions = grid
+    x = _fold_angles(
+        centres, np.ones(len(centres), dtype=bool), phi_offset, symmetry_fold
+    ).folded
+    ok = np.ones(len(x), dtype=bool)
+    if logarithmic:
+        ok = x > 0  # before log10, as for pixels
+        x = np.log10(np.where(ok, x, 1.0))
+    x_r = _round12(x)
+    # an out-of-range value would be labelled as the first or last bin
+    ok &= (v_span_r[0] <= x_r) & (x_r <= v_max_r)
+    labels = np.zeros(len(x), dtype=np.uint32)
+    labels[ok] = _classify_centres(x_r[ok], v_span_r, v_max_r, n_fine, subdivisions)
+    return ok & (labels == bin_ids)
+
+
+def _select_centres(
+    copy_means: Sequence[np.ndarray],
+    copy_ok: Sequence[np.ndarray],
+    bin_pixel_angles: Sequence[np.ndarray],
+) -> np.ndarray:
+    """Pick one input-frame centre per bin: first member copy mean, or a pixel.
+
+    One entry per bin whose legacy centre failed the membership test.
+    ``copy_means[i]`` are bin ``i``'s unrounded copy-mean candidates in preference
+    order and ``copy_ok[i]`` their membership flags. With no member candidate the
+    result is the labelled pixel angle (``bin_pixel_angles[i]``, flat-index order)
+    nearest the first copy mean by circular distance, ties to the lowest index. Both
+    gaps are differences of nearby values (adding 180 first rounds distinct distances
+    together); the computed binary64 distance defines "nearest" and "tie", which is
+    safe since every labelled pixel is a member.
+    """
+    out = np.empty(len(copy_means), dtype=np.float64)
+    for i in range(len(copy_means)):
+        passing = np.flatnonzero(copy_ok[i])
+        if passing.size:
+            out[i] = copy_means[i][passing[0]]
+            continue
+        c0 = copy_means[i][0]
+        source = np.asarray(bin_pixel_angles[i], dtype=np.float64)
+        lo, hi = np.minimum(source, c0), np.maximum(source, c0)
+        dist = np.minimum(hi - lo, (180.0 - hi) + (lo + 180.0))
+        out[i] = source[np.argmin(dist)]
+    return out
+
+
 def _generate_partition_backend(
     map_name: str,
     mask: np.ndarray,
@@ -242,31 +379,13 @@ def _generate_partition_backend(
         )
 
     if map_name in ANGULAR_AXES:
-        if phi_offset is not None or symmetry_fold > 1:
-            values = _within_a_turn(values)  # the offset and the fold work on one turn
         if phi_offset is not None:
+            # once, here: the pixel path, the centre check and the offset removal
+            # must all see the same value (a second `% 360.0` can move a seam)
             phi_offset = phi_offset % 360.0
-            # one direction, so one number before the offset: the two sums round apart
-            values = np.where(values == 180.0, -180.0, values)
-        offset_input = values  # the sector pass below adds the offset to these
-        # a float32 angle just below +180 must not round across the seam (hence float64)
-        angle = np.where(binned, values, 0.0)  # no arithmetic on unbinned NaN
-        if phi_offset is not None:
-            # in degrees: a sin/cos round trip turned -90 into -90.00000000000001
-            angle = angle + phi_offset
-            # wrap only what left [-180, 180): adding 180 to an in-range angle can round it across the seam
-            angle = np.where(
-                (angle >= 180.0) | (angle < -180.0),
-                np.mod(angle + 180.0, 360.0) - 180.0,
-                angle,
-            )
-            angle = np.where(angle >= 180.0, angle - 360.0, angle)
-        if symmetry_fold > 1:
-            # sector units (360 / fold is not representable); noise just below a boundary folds to 0.
-            # A tolerance, not np.round: rounding a large exact multiple of 360 changes it.
-            part = np.mod((angle + 180.0) * symmetry_fold, 360.0)
-            angle = np.where(360.0 - part < 1e-9, 0.0, part) / symmetry_fold
-        values = angle
+        offset_input, turned, values = _fold_angles(
+            values, binned, phi_offset, symmetry_fold
+        )
 
     logarithmic = style == "logarithmic"
     if logarithmic:  # in NumPy: XLA flushes subnormals to zero
@@ -348,6 +467,58 @@ def _generate_partition_backend(
         v_list_np = np.zeros(num_pts, dtype=np.float64)
         v_list_np[bins - 1] = (means - offset + 180.0) % 360.0 - 180.0
 
+        # The sector pass and the digitizer fold from different phases (they agree
+        # only for even folds), so a legacy centre can fall outside its own bin.
+        grid = _Grid(v_span_r, float(v_max_r), n_fine, subdivisions)
+        legacy = v_list_np[bins - 1]
+        member = _centres_in_bins(
+            legacy, bins, phi_offset, symmetry_fold, logarithmic, grid
+        )
+        if not member.all():
+            bad = bins[~member]
+            labels_v, source = partition_np[valid], offset_input[valid]
+            pick = np.isin(labels_v, bad)
+            # physical copy of each pixel and its position in the offset frame
+            total = (turned[valid][pick] + 180.0) * symmetry_fold
+            part = np.mod(total, 360.0)
+            snapped = 360.0 - part < 1e-9  # the digitizer's own seam snap
+            copy = (
+                np.rint((total - part) / 360.0).astype(np.int64) + snapped
+            ) % symmetry_fold
+            pos = (copy * 360.0 + np.where(snapped, 0.0, part)) / symmetry_fold - 180.0
+            bin_of, src_of = labels_v[pick], source[pick]
+            keys, inverse, n_in = np.unique(
+                np.column_stack((bin_of, copy)),
+                axis=0,
+                return_inverse=True,
+                return_counts=True,
+            )
+            c_bin, c_copy = keys.T
+            c_mean = np.bincount(inverse.ravel(), weights=pos) / n_in
+            # the legacy preference: copy 0, then larger counts, then lower copies
+            prefer = np.lexsort((c_copy, -n_in, c_copy != 0, c_bin))
+            cand = ((c_mean[prefer] - offset) + 180.0) % 360.0 - 180.0
+            cand_bin = c_bin[prefer]
+            cand_ok = _centres_in_bins(
+                cand, cand_bin, phi_offset, symmetry_fold, logarithmic, grid
+            )
+            by_bin = np.argsort(bin_of, kind="stable")  # flat-index order within a bin
+            sorted_bin, sorted_src = bin_of[by_bin], src_of[by_bin]
+            runs = [
+                (
+                    np.searchsorted(cand_bin, b),
+                    np.searchsorted(cand_bin, b, side="right"),
+                    np.searchsorted(sorted_bin, b),
+                    np.searchsorted(sorted_bin, b, side="right"),
+                )
+                for b in bad
+            ]
+            v_list_np[bad - 1] = _select_centres(
+                [cand[a:b] for a, b, _, _ in runs],
+                [cand_ok[a:b] for a, b, _, _ in runs],
+                [sorted_src[c:d] for _, _, c, d in runs],
+            )
+
     return {
         "map_name": map_name,
         "num_pts": num_pts,
@@ -367,17 +538,51 @@ def _bin_count(num_pts: int) -> int:
     """``num_pts`` as a Python int of at least 1 (a NumPy uint8 count would wrap)."""
     num_pts = operator.index(num_pts)
     if num_pts < 1:
-        raise PartitionValidationError(f"num_pts must be at least 1, got {num_pts}")
+        shown = printable(num_pts, "num_pts", conv=plain)
+        raise PartitionValidationError(f"num_pts must be at least 1, got {shown}")
     return num_pts
+
+
+def plain(value: object) -> str:
+    """What an f-string prints for ``value`` (``{value}``), as opposed to ``repr``."""
+    return format(value, "")
+
+
+def printable(
+    value: object,
+    name: str | None = None,
+    limit: int | None = None,
+    *,
+    conv: Callable[[object], str] = repr,
+) -> str:
+    """``conv(value)`` for an error message, safe for integers beyond the digit limit.
+
+    Python refuses to turn an integer of more than ``sys.get_int_max_str_digits()``
+    digits into text, and the ``ValueError`` would replace the validation error being
+    built; the digit limit is the case this exists for. Any ``ValueError`` raised by
+    ``conv`` is caught and yields ``<name too large to print>`` (the type name when no
+    ``name`` is given); other exception types propagate. A ``limit`` shortens a longer
+    text to ``limit`` characters ending in ``...``.
+
+    Raises:
+        ValueError: ``limit`` is below 3 (the ``...`` alone needs 3 characters).
+    """
+    if limit is not None and limit < 3:
+        raise ValueError("limit must be at least 3")
+    try:
+        text = conv(value)
+    except ValueError:  # the digit limit, or any ValueError raised by conv
+        return f"<{name or type(value).__name__} too large to print>"
+    # an exact str: an f-string would call a subclass's own __format__ a second time
+    text = "".join([text])
+    if limit is not None and len(text) > limit:
+        return text[: limit - 3] + "..."
+    return text
 
 
 def _brief(value: object) -> str:
     """``repr`` of ``value``, safe for integers beyond the digit limit, and short."""
-    try:
-        text = repr(value)
-    except ValueError:  # Python's integer string conversion limit
-        return f"<{type(value).__name__} too large to print>"
-    return text if len(text) <= 80 else text[:77] + "..."
+    return printable(value, limit=80)
 
 
 def generate_partition(
@@ -412,7 +617,25 @@ def generate_partition(
             - partition: 2D array of bin labels (1-indexed, 0=masked)
             - v_list: Array of bin center values. With a symmetry fold above 1, a
               bin with no pixel in any fold holds 0.0 (the 2026-11-22 spec's
-              rule): use the occupied-bin mapping to tell it from a centre at 0.
+              rule). A bin is occupied if and only if some pixel of ``partition``
+              carries its label, so a 0.0 for a bin no pixel carries is not a
+              centre at 0. At fold 1 the centre is the bin midpoint in the
+              offset frame; above 1 an occupied bin reports, in the input frame
+              and in this order: (1) the mean of its preferred sector (sector
+              zero, then the most populated), when that centre digitizes into
+              its own bin, even if the sector's pixels come from more than one
+              physical copy of the bin ("sector" is the sector pass's fold
+              sector, whose phase follows the offset); (2) otherwise the mean
+              position of the pixels of the first physical copy (the
+              digitizer's fold copy, whose phase is at -180; copy 0, then the
+              larger pixel count, then the lower index) whose mean digitizes
+              into the bin; (3) otherwise the angle of the bin's pixel
+              nearest the first copy's mean. The sector pass and the digitizer
+              fold from different phases (they agree only for even folds), so
+              regenerating a partition can change a centre at any fold above 1
+              wherever the earlier centre failed that membership test (the
+              odd-fold half-sector mismatch and rounding at a huge even fold);
+              a centre that was already inside its bin is unchanged.
 
     Raises:
         PartitionValidationError: num_pts is below 1, subdivisions is not a
@@ -465,12 +688,15 @@ def generate_partition(
         or subdivisions < 1
     ):
         raise PartitionValidationError(
-            f"subdivisions must be a positive integer, got {subdivisions!r}"
+            "subdivisions must be a positive integer, got "
+            f"{printable(subdivisions, 'subdivisions')}"
         )
     num_pts = _bin_count(num_pts)
     if num_pts * int(subdivisions) >= 2**32:  # the fine labels are 32-bit
         raise PartitionValidationError(
-            f"{num_pts} bins x {subdivisions} subdivisions do not fit the 32-bit labels"
+            f"{printable(num_pts, 'num_pts', conv=plain)} bins x "
+            f"{printable(subdivisions, 'subdivisions', conv=plain)} subdivisions "
+            "do not fit the 32-bit labels"
         )
     return _generate_partition_backend(
         map_name,
@@ -535,7 +761,8 @@ def generate_group_partitions(
     # 0 marks pixels in no group; a repeated id would overwrite its own labels
     if len(set(group_ids)) != len(group_ids) or any(i <= 0 for i in group_ids):
         raise PartitionValidationError(
-            f"group ids must be positive and distinct, got {group_ids!r}"
+            "group ids must be positive and distinct, got "
+            f"{printable(group_ids, 'group ids')}"
         )
     num_pts = _bin_count(num_pts)
     xmap = np.asarray(xmap)
@@ -545,14 +772,16 @@ def generate_group_partitions(
         )
     if len(group_ids) * num_pts >= 2**32:
         raise PartitionValidationError(
-            f"{len(group_ids)} groups x {num_pts} bins do not fit the 32-bit labels"
+            f"{len(group_ids)} groups x {printable(num_pts, 'num_pts', conv=plain)} "
+            "bins do not fit the 32-bit labels"
         )
     partition = np.zeros(valid.shape, dtype=np.uint32)
     v_lists = []
     for i, group_id in enumerate(group_ids):
         region = valid & (group_labels == group_id)
         if not region.any():
-            raise PartitionValidationError(f"group {group_id} has no pixel in the mask")
+            shown = printable(group_id, "group id", conv=plain)
+            raise PartitionValidationError(f"group {shown} has no pixel in the mask")
         # bin the group's bounding box only: the same pixels in the same order
         box = tuple(slice(ix.min(), ix.max() + 1) for ix in np.nonzero(region))
         pack = generate_partition(
@@ -609,16 +838,21 @@ def combine_partitions(
         n1, n2 = (_count_index(pack1["num_pts"]), _count_index(pack2["num_pts"]))
     except TypeError:
         raise PartitionValidationError(
-            f"bin counts must be integers, got {pack1['num_pts']!r} "
-            f"and {pack2['num_pts']!r}"
+            "bin counts must be integers, got "
+            f"{printable(pack1['num_pts'], 'pack1 num_pts')} "
+            f"and {printable(pack2['num_pts'], 'pack2 num_pts')}"
         ) from None
     if n1 < 1 or n2 < 1:
         raise PartitionValidationError(
-            f"bin counts must be at least 1, got {n1} and {n2}"
+            "bin counts must be at least 1, got "
+            f"{printable(n1, 'pack1 num_pts', conv=plain)} "
+            f"and {printable(n2, 'pack2 num_pts', conv=plain)}"
         )
     if n1 * n2 > np.iinfo(np.int64).max:  # the flattened index would wrap
         raise PartitionValidationError(
-            f"{n1} x {n2} bins do not fit the int64 combined index"
+            f"{printable(n1, 'pack1 num_pts', conv=plain)} x "
+            f"{printable(n2, 'pack2 num_pts', conv=plain)} "
+            "bins do not fit the int64 combined index"
         )
     raw1, raw2 = np.asarray(pack1["partition"]), np.asarray(pack2["partition"])
     if raw1.shape != raw2.shape:
