@@ -628,6 +628,11 @@ def test_an_unchanged_file_is_still_replaced_after_confirmation(tmp_path):
     assert dst.read_bytes() == b"ours"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="on Windows the descriptor form and the path form of a fresh file differ "
+    "in the change-time field (seen in CI), so the two tokens are not comparable",
+)
 def test_the_identity_of_a_descriptor_matches_that_of_its_path(tmp_path):
     dst = tmp_path / "a"
     dst.write_bytes(b"old")

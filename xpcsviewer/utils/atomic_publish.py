@@ -61,6 +61,11 @@ def file_identity(path: str | os.PathLike[str] | int) -> FileIdentity | None:
     absent: ``FileIdentity``, (dev, ino, mtime_ns, size, ctime_ns). Symlinks are
     followed. Compared whole for a confirmed overwrite, so any change after the
     confirmation refuses it; the input-alias checks compare only (dev, ino).
+
+    Limit: on Windows the token of an open descriptor and the token of its path can
+    differ in the change-time field, so compare only tokens taken the same way. The
+    in-place fallback of a confirmed overwrite mixes them and refuses there (it fails
+    closed).
     """
     try:
         st = os.stat(path)
