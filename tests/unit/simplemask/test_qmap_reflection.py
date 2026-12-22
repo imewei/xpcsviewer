@@ -144,6 +144,15 @@ def test_phi_on_the_branch_cut_is_minus_180(xp, residual):
     assert float(phi[0, 0]) == -180.0
 
 
+@pytest.mark.parametrize("residual", [3e-17, -3e-17, -0.0])
+@pytest.mark.parametrize("xp", [np, jnp], ids=["numpy", "jax"])
+def test_tth_on_the_branch_cut_is_minus_180(xp, residual):
+    # a ray pointing backwards along x, with a rounding residue in h_off
+    v, h = xp.asarray([-100.0]), xp.asarray([0.0])
+    tth = _reflection_qmap_core_xp(xp, K0, v, h, 1.0, residual, 1.0, 45.0)[2]
+    assert float(tth[0, 0]) == -180.0
+
+
 def test_phi_is_positive_up_and_right():
     q, _ = compute_reflection_qmap(**reflection_args())
     assert q["phi"][90, 115] == pytest.approx(45.0)
@@ -191,6 +200,8 @@ def test_specular_on_center_rejected():
         {"shape": (10,)},
         {"shape": ((1, 2), 3)},
         {"shape": 5},
+        {"shape": {2: 99, 3: 99}},
+        {"shape": {2, 3}},
         {"energy": 10**400},
         {"pix_dim": 10**400},
         {"det_dist": 10**400},

@@ -637,6 +637,8 @@ def _reflection_qmap_core_xp(
     dist = xp.hypot(in_plane, z)
     alpha_f = xp.arctan2(z, in_plane)
     tth = xp.arctan2(h_off, x)
+    # the same cut as phi, reached where the ray points backwards along x
+    tth = xp.where(tth > xp.pi - 1e-11, -xp.pi, tth)
 
     qx = k0 * (x / dist - cos_i)
     qy = k0 * (h_off / dist)
@@ -715,7 +717,8 @@ def _compute_reflection_qmap_backend(
         result = _reflection_qmap_core_xp(np, *args)
     # Inputs near the float64 limit can overflow before they reach a ratio:
     # refuse such a geometry rather than hand out NaN.
-    if not all(np.isfinite(ensure_numpy(a)).all() for a in result):
+    result = [ensure_numpy(a) for a in result]
+    if not all(np.isfinite(a).all() for a in result):
         raise ValueError("reflection geometry overflows float64; check the inputs")
     phi, tth_full, tth, alpha_f, qx, qy, qz, qr, q = result
 
@@ -728,15 +731,15 @@ def _compute_reflection_qmap_backend(
     )
 
     qmap = {
-        "phi": ensure_numpy(phi),
-        "TTH": ensure_numpy(tth_full),
-        "tth": ensure_numpy(tth),
-        "alpha_f": ensure_numpy(alpha_f),
-        "qx": ensure_numpy(qx),
-        "qy": ensure_numpy(qy),
-        "qz": ensure_numpy(qz),
-        "qr": ensure_numpy(qr),
-        "q": ensure_numpy(q),
+        "phi": phi,
+        "TTH": tth_full,
+        "tth": tth,
+        "alpha_f": alpha_f,
+        "qx": qx,
+        "qy": qy,
+        "qz": qz,
+        "qr": qr,
+        "q": q,
         "x": pix_x,
         "y": pix_y,
     }
@@ -799,9 +802,14 @@ def _validate_reflection_geometry(
         {"energy": energy, "pix_dim": pix_dim, "det_dist": det_dist}
     )
     try:
-        shape_ok = len(shape) == 2 and all(
-            isinstance(n, (int, np.integer)) and not isinstance(n, bool) and n > 0
-            for n in shape
+        ordered = isinstance(shape, (tuple, list, np.ndarray))  # not a set or dict
+        shape_ok = (
+            ordered
+            and len(shape) == 2
+            and all(
+                isinstance(n, (int, np.integer)) and not isinstance(n, bool) and n > 0
+                for n in shape
+            )
         )
     except TypeError:  # not a sequence
         shape_ok = False
