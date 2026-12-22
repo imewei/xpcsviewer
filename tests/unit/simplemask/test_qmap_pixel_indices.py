@@ -117,7 +117,7 @@ class TestReflectionPixelIndices:
             "pix_dim": 0.075,
             "det_dist": 5000.0,
             "alpha_i_deg": 0.14,
-            "orientation": "north",
+            "specular": (14.0, 128.0),
         }
 
     def test_x_is_pixel_index(self, default_params):

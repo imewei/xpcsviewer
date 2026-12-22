@@ -362,6 +362,8 @@ class SimpleMaskKernel:
         mask = mask_kernel.get_mask()
         # Resolved before any state changes: nothing below may abort the install.
         source_real, source_ids = _snapshot_source(metadata["source_file"])
+        if qmap_result is None:
+            qmap_result = self._stage_geometry(metadata)
         self.clear_data()
         self._geometry_source = {
             k: "assumed" if placeholder or k in defaulted else "file"
@@ -373,10 +375,7 @@ class SimpleMaskKernel:
         self._source_real, self._source_ids = source_real, source_ids
         self.mask = mask
         self.seed_mask = None if base_mask is None else base_mask.copy()
-        if qmap_result is None:
-            self._apply_geometry(metadata)
-        else:
-            self.qmap, self.qmap_unit = qmap_result
+        self.qmap, self.qmap_unit = qmap_result
 
         self.mask_kernel = mask_kernel
         self.mask_kernel.update_qmap(self.qmap)
@@ -404,7 +403,7 @@ class SimpleMaskKernel:
     ) -> tuple[dict[str, np.ndarray], dict[str, str]]:
         """Compute the Q-map for ``metadata`` without changing any state."""
         stype = metadata.get("stype", "Transmission")
-        logger.debug(f"compute_qmap: stype={stype}, shape={self.shape}")
+        logger.debug(f"compute_qmap: stype={stype}, shape={metadata.get('shape')}")
         return compute_qmap(stype, metadata)
 
     def _commit_geometry(

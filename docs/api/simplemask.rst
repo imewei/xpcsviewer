@@ -124,18 +124,16 @@ Q-map computation from detector geometry.
 
    **Key Functions**
 
-   .. py:function:: compute_qmap(shape, bcx, bcy, det_dist, pix_dim, energy, orientation='N')
+   .. py:function:: compute_qmap(stype, metadata)
 
       Compute Q-map for detector geometry.
 
-      :param shape: Detector shape (rows, cols)
-      :param bcx: Beam center X (column)
-      :param bcy: Beam center Y (row)
-      :param det_dist: Sample-to-detector distance (mm)
-      :param pix_dim: Pixel dimension (mm)
-      :param energy: X-ray energy (keV)
-      :param orientation: Detector orientation ('N', 'E', 'S', 'W')
-      :returns: Dictionary with 'q', 'phi', 'r' arrays
+      :param stype: ``"Transmission"`` or ``"Reflection"``
+      :param metadata: ``energy`` (keV), ``bcx``, ``bcy`` (beam center column
+          and row, pixels), ``shape`` (rows, cols), ``pix_dim`` (mm) and
+          ``det_dist`` (mm). Reflection also requires ``alpha_i_deg`` and
+          ``specular_x``, ``specular_y`` (specular spot column and row, pixels).
+      :returns: Tuple of (qmap, units) dictionaries
 
 Area Mask Module
 ================

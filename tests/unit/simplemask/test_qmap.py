@@ -145,7 +145,13 @@ class TestComputeReflectionQmap:
         det_dist = 5000.0
 
         qmap, _ = compute_reflection_qmap(
-            energy, center, shape, pix_dim, det_dist, alpha_i_deg=0.14
+            energy=energy,
+            center=center,
+            specular=(206.0, 512.0),
+            shape=shape,
+            pix_dim=pix_dim,
+            det_dist=det_dist,
+            alpha_i_deg=0.14,
         )
 
         assert qmap["q"].shape == shape
@@ -155,24 +161,19 @@ class TestComputeReflectionQmap:
     def test_reflection_has_qz(self):
         """Reflection mode should have qz component."""
         qmap, units = compute_reflection_qmap(
-            10.0, (256, 512), (512, 1024), 0.075, 5000.0, alpha_i_deg=0.14
+            energy=10.0,
+            center=(256, 512),
+            specular=(206.0, 512.0),
+            shape=(512, 1024),
+            pix_dim=0.075,
+            det_dist=5000.0,
+            alpha_i_deg=0.14,
         )
 
         assert "qz" in qmap
         assert "qr" in qmap
         assert units["qz"] == "Å⁻¹"
         assert units["qr"] == "Å⁻¹"
-
-    def test_orientation_north(self):
-        """North orientation should be default."""
-        qmap_north, _ = compute_reflection_qmap(
-            10.0, (256, 512), (512, 1024), 0.075, 5000.0, orientation="north"
-        )
-        qmap_default, _ = compute_reflection_qmap(
-            10.0, (256, 512), (512, 1024), 0.075, 5000.0
-        )
-
-        np.testing.assert_array_equal(qmap_north["q"], qmap_default["q"])
 
 
 class TestComputeQmap:
@@ -205,7 +206,8 @@ class TestComputeQmap:
             "pix_dim": 0.075,
             "det_dist": 5000.0,
             "alpha_i_deg": 0.14,
-            "orientation": "north",
+            "specular_x": 512,
+            "specular_y": 206,
         }
 
         qmap, units = compute_qmap("Reflection", metadata)
@@ -213,6 +215,22 @@ class TestComputeQmap:
         assert "q" in qmap
         assert "qz" in qmap
         assert qmap["q"].shape == (512, 1024)
+
+    def test_reflection_mode_requires_specular(self):
+        """Reflection has no default specular spot."""
+        metadata = {
+            "energy": 10.0,
+            "bcx": 512,
+            "bcy": 256,
+            "shape": (512, 1024),
+            "pix_dim": 0.075,
+            "det_dist": 5000.0,
+            "alpha_i_deg": 0.14,
+            "specular_y": 206,
+        }
+
+        with pytest.raises(ValueError, match="specular_x"):
+            compute_qmap("Reflection", metadata)
 
     def test_invalid_mode_raises(self):
         """Invalid scattering type should raise ValueError."""
