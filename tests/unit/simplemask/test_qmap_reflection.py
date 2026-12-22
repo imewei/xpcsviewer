@@ -320,6 +320,19 @@ def test_ray_near_the_float64_limit_is_finite(backend):
     assert q["alpha_f"][0, 0] == pytest.approx(0.0, abs=1e-12)
 
 
+def test_overflowing_geometry_is_refused_rather_than_nan():
+    with pytest.raises(ValueError, match="overflows float64"):
+        compute_reflection_qmap(
+            **reflection_args(
+                center=(1.5e308, 1.5e308),
+                specular=(1e308, 1e308),
+                shape=(1, 1),
+                det_dist=1.5e308,
+                alpha_i_deg=45.0,
+            )
+        )
+
+
 def test_direct_beam_has_no_momentum_transfer_near_normal_incidence():
     q, _ = compute_reflection_qmap(**reflection_args(alpha_i_deg=89.9999999))
     direct = (100, 105)

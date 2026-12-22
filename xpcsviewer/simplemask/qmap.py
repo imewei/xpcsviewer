@@ -713,6 +713,10 @@ def _compute_reflection_qmap_backend(
         result = jit_fn(*args)
     else:
         result = _reflection_qmap_core_xp(np, *args)
+    # Inputs near the float64 limit can overflow before they reach a ratio:
+    # refuse such a geometry rather than hand out NaN.
+    if not all(np.isfinite(ensure_numpy(a)).all() for a in result):
+        raise ValueError("reflection geometry overflows float64; check the inputs")
     phi, tth_full, tth, alpha_f, qx, qy, qz, qr, q = result
 
     # Create absolute pixel-index meshgrids (0..N-1) for status bar display.
