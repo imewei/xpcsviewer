@@ -297,6 +297,29 @@ def test_geometry_beyond_float64_is_rejected(override, name):
         compute_reflection_qmap(**reflection_args(**override))
 
 
+@pytest.mark.parametrize("backend", ["numpy", "jax"])
+def test_ray_near_the_float64_limit_is_finite(backend):
+    previous = get_backend().name
+    set_backend(backend)
+    compute_reflection_qmap.cache_clear()
+    try:
+        q, _ = compute_reflection_qmap(
+            **reflection_args(
+                center=(1.5e308, 0.0),
+                specular=(1.4e308, 0.0),
+                shape=(1, 1),
+                det_dist=1.5e308,
+                alpha_i_deg=45.0,
+            )
+        )
+    finally:
+        set_backend(previous)
+        compute_reflection_qmap.cache_clear()
+    # the pixel sees the ray at 45 degrees, parallel to the tilted surface
+    assert q["qx"][0, 0] == pytest.approx(K0 * (1 - np.cos(np.pi / 4)), rel=1e-12)
+    assert q["alpha_f"][0, 0] == pytest.approx(0.0, abs=1e-12)
+
+
 def test_direct_beam_has_no_momentum_transfer_near_normal_incidence():
     q, _ = compute_reflection_qmap(**reflection_args(alpha_i_deg=89.9999999))
     direct = (100, 105)

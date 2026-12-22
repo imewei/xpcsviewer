@@ -618,6 +618,10 @@ def _reflection_qmap_core_xp(
     # NumPy and XLA) picks +180 or -180.
     phi = xp.rad2deg(xp.arctan2(v_off, h_off))
     phi = xp.where(phi > 180.0 - 1e-9, -180.0, phi)
+    # Only ratios matter from here, so scale each ray by its largest component:
+    # the rotation below then cannot overflow.
+    scale = xp.maximum(xp.maximum(xp.abs(v_off), xp.abs(h_off)), distance)
+    v_off, h_off, distance = v_off / scale, h_off / scale, distance / scale
     tth_full = xp.arctan2(xp.hypot(v_off, h_off), distance)
 
     # The ray (distance, h_off, v_off) rotated by alpha_i about y into the surface

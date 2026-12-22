@@ -250,8 +250,9 @@ def test_a_refused_reflection_load_leaves_no_old_dataset(partition_window):
     assert not w.btn_compute_partition.isEnabled()
     assert w.combo_axis0.count() == w.combo_axis1.count() == 0
     assert "alpha_i_deg" in w.status_bar.currentMessage()
-    assert "Reload" in w.info_label.text()
-    assert "Generate Q-Map" not in w.info_label.text()
+    # neither image is left: no pixels, ROIs, dirty flag or generate advice
+    assert w.kernel.detector_image is None and w._detector_image is None
+    assert "No data loaded" in w.info_label.text()
     assert not w.image_view.roi_items
     assert not w.has_unsaved_changes()
 

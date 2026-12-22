@@ -2272,20 +2272,14 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         except ValueError as e:
             if qmap_result is not None:
                 raise
+            if metadata.get("stype") == "Reflection":
+                # read_data kept the previous dataset, and a refused image installs
+                # nothing: empty the editor rather than show one beside the other
+                self.load_from_viewer(None, None)
+                self.status_bar.showMessage(f"Image not loaded: {e}")
+                return
             # Handle missing geometry parameters gracefully
             logger.warning(f"Failed to initialize Q-map: {e}")
-
-            # read_data keeps the old dataset when it refuses a reflection map,
-            # but this image replaces it on screen, so drop it
-            reflection = metadata.get("stype") == "Reflection"
-            if reflection:
-                self.kernel.clear_data()
-                # as on a successful load, nothing of the old image may remain
-                self._reset_image_controls()
-                self.image_view.remove_rois()
-                self.btn_outlier_region.setChecked(False)
-                self.btn_compute_partition.setEnabled(False)
-                self._refresh_partition_controls()
 
             # Display the image anyway
             self._detector_image = detector_image
@@ -2293,20 +2287,14 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
             # Show info about missing parameters
             shape = detector_image.shape
-            advice = (
-                f"Q-map refused: {e}\nReload with valid reflection metadata."
-                if reflection
-                else "Warning: Missing geometry parameters.\n"
-                "Set values in Geometry panel,\n"
-                "then click 'Generate Q-Map'."
-            )
             self.info_label.setText(
-                f"Image: {shape[1]} x {shape[0]} pixels\n\n{advice}"
+                f"Image: {shape[1]} x {shape[0]} pixels\n\n"
+                f"Warning: Missing geometry parameters.\n"
+                f"Set values in Geometry panel,\n"
+                f"then click 'Generate Q-Map'."
             )
             self.status_bar.showMessage(
-                f"Loaded image without Q-map: {e}"
-                if reflection
-                else "Loaded image - set geometry parameters manually"
+                "Loaded image - set geometry parameters manually"
             )
 
             # Populate spinboxes with any available values
@@ -2317,8 +2305,6 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 f"Loaded detector image {shape} without Q-map (missing geometry)"
             )
             self._refresh_axis_combos()  # read_data already dropped the old map
-            if reflection:
-                self.mark_saved()  # the discarded edits went with the old image
             return
 
         if success:
