@@ -618,10 +618,6 @@ def _reflection_qmap_core_xp(
     # NumPy and XLA) picks +180 or -180.
     phi = xp.rad2deg(xp.arctan2(v_off, h_off))
     phi = xp.where(phi > 180.0 - 1e-9, -180.0, phi)
-    # Only ratios matter from here, so scale each ray by its largest component:
-    # the rotation below then cannot overflow.
-    scale = xp.maximum(xp.maximum(xp.abs(v_off), xp.abs(h_off)), distance)
-    v_off, h_off, distance = v_off / scale, h_off / scale, distance / scale
     tth_full = xp.arctan2(xp.hypot(v_off, h_off), distance)
 
     # The ray (distance, h_off, v_off) rotated by alpha_i about y into the surface
@@ -715,8 +711,7 @@ def _compute_reflection_qmap_backend(
         result = jit_fn(*args)
     else:
         result = _reflection_qmap_core_xp(np, *args)
-    # Inputs near the float64 limit can overflow before they reach a ratio:
-    # refuse such a geometry rather than hand out NaN.
+    # Backstop: the validated domain cannot produce a non-finite value.
     result = [ensure_numpy(a) for a in result]
     if not all(np.isfinite(a).all() for a in result):
         raise ValueError("reflection geometry overflows float64; check the inputs")
@@ -776,6 +771,17 @@ def _compute_reflection_qmap_cached(
     )
 
 
+# Supported reflection domain: about the square root of the float64 range, so no
+# product, square or quotient of the inputs overflows or turns subnormal (XLA
+# flushes subnormals to zero, NumPy does not). Far beyond any detector.
+_REFLECTION_MIN = float(np.sqrt(np.finfo(np.float64).tiny))  # ~1.5e-154
+_REFLECTION_MAX = float(np.sqrt(np.finfo(np.float64).max))  # ~1.3e154
+
+
+def _in_reflection_range(value: float) -> bool:
+    return _REFLECTION_MIN <= value <= _REFLECTION_MAX
+
+
 def _is_finite_real(value: Any, shape: tuple[int, ...]) -> bool:
     try:
         array = np.asarray(value)
@@ -815,28 +821,31 @@ def _validate_reflection_geometry(
         shape_ok = False
     if not shape_ok:
         raise ValueError(f"shape must be two positive integers, got {shape!r}")
+    if not _in_reflection_range(float(energy)):
+        raise ValueError(f"energy is outside the supported range: {energy!r}")
     for name, point in (("center", center), ("specular", specular)):
         if not _is_finite_real(point, (2,)):
             raise ValueError(f"{name} must be two finite numbers, got {point!r}")
+        if np.abs(np.asarray(point, dtype=np.float64)).max() > _REFLECTION_MAX:
+            raise ValueError(f"{name} is outside the supported range: {point!r}")
     if not (_is_finite_real(alpha_i_deg, ()) and 0 < alpha_i_deg < 90):
         raise ValueError(
             f"alpha_i_deg must be between 0 and 90 (exclusive), got {alpha_i_deg!r}"
         )
-    with np.errstate(over="ignore"):
-        length = np.hypot(*np.subtract(center, specular, dtype=np.float64))
+    length = np.hypot(*np.subtract(center, specular, dtype=np.float64))
     if length < 1e-6:
         raise ValueError(
             f"specular {specular} coincides with the beam center {center}; "
             "the sample normal is undefined"
         )
-    if not np.isfinite(length):
+    if length > _REFLECTION_MAX:
         raise ValueError(
             f"specular {specular} is too far from the beam center {center}"
         )
-    ratio = float(det_dist) / float(pix_dim)
-    if not (np.isfinite(ratio) and ratio > 0):
+    if not _in_reflection_range(float(det_dist) / float(pix_dim)):
         raise ValueError(
-            f"det_dist / pix_dim is out of range: {det_dist!r} / {pix_dim!r}"
+            "det_dist / pix_dim is outside the supported range: "
+            f"{det_dist!r} / {pix_dim!r}"
         )
 
 
@@ -879,7 +888,9 @@ def compute_reflection_qmap(
 
     Raises:
         ValueError: If an argument is outside its domain, or the specular spot
-            coincides with the beam center.
+            coincides with the beam center. Besides being finite, ``energy`` and
+            ``det_dist / pix_dim`` lie in about [1.5e-154, 1.3e154], and
+            ``center``, ``specular`` and their separation within 1.3e154 px.
     """
     _validate_reflection_geometry(
         energy, center, specular, shape, pix_dim, det_dist, alpha_i_deg

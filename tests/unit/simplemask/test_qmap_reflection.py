@@ -278,7 +278,11 @@ def test_float32_scalar_is_evaluated_in_float64(key):
         np.testing.assert_array_equal(got[name], want[name], err_msg=name)
 
 
-@pytest.mark.parametrize("scale", [1e-200, 1e308])
+LOW = float(np.sqrt(np.finfo(np.float64).tiny))  # the supported domain
+HIGH = float(np.sqrt(np.finfo(np.float64).max))
+
+
+@pytest.mark.parametrize("scale", [1e-150, 1e150])
 def test_common_length_scale_does_not_change_the_map(scale):
     args = reflection_args(center=(0.0, 0.0), specular=(-1.0, 0.0), shape=(3, 2))
     want, _ = compute_reflection_qmap(**args | {"pix_dim": 1.0, "det_dist": 1.0})
@@ -290,58 +294,88 @@ def test_common_length_scale_does_not_change_the_map(scale):
 def test_only_the_direction_to_a_far_specular_spot_matters():
     args = reflection_args(center=(0.0, 0.0), specular=(-1.0, 0.0), shape=(3, 2))
     want, _ = compute_reflection_qmap(**args)
-    got, _ = compute_reflection_qmap(**args | {"specular": (-1e155, 0.0)})
+    got, _ = compute_reflection_qmap(**args | {"specular": (-1e150, 0.0)})
     for name in want:
         np.testing.assert_allclose(got[name], want[name], rtol=1e-12, atol=1e-12)
 
 
-@pytest.mark.parametrize(
-    "override, name",
-    [
-        ({"pix_dim": 1e-308, "det_dist": 1e308}, "det_dist"),
-        ({"pix_dim": 1e308, "det_dist": 1e-308}, "det_dist"),
-        ({"center": (1e308, 0.0), "specular": (-1e308, 0.0)}, "specular"),
-    ],
-)
-def test_geometry_beyond_float64_is_rejected(override, name):
-    with pytest.raises(ValueError, match=name):
-        compute_reflection_qmap(**reflection_args(**override))
-
-
-@pytest.mark.parametrize("backend", ["numpy", "jax"])
-def test_ray_near_the_float64_limit_is_finite(backend):
+def _maps_on_both_backends(args):
     previous = get_backend().name
-    set_backend(backend)
-    compute_reflection_qmap.cache_clear()
+    maps = []
     try:
-        q, _ = compute_reflection_qmap(
-            **reflection_args(
-                center=(1.5e308, 0.0),
-                specular=(1.4e308, 0.0),
-                shape=(1, 1),
-                det_dist=1.5e308,
-                alpha_i_deg=45.0,
-            )
-        )
+        for backend in ("numpy", "jax"):
+            set_backend(backend)
+            compute_reflection_qmap.cache_clear()
+            with np.errstate(over="raise", invalid="raise", divide="raise"):
+                maps.append(compute_reflection_qmap(**args)[0])
     finally:
         set_backend(previous)
         compute_reflection_qmap.cache_clear()
-    # the pixel sees the ray at 45 degrees, parallel to the tilted surface
-    assert q["qx"][0, 0] == pytest.approx(K0 * (1 - np.cos(np.pi / 4)), rel=1e-12)
-    assert q["alpha_f"][0, 0] == pytest.approx(0.0, abs=1e-12)
+    return maps
 
 
-def test_overflowing_geometry_is_refused_rather_than_nan():
-    with pytest.raises(ValueError, match="overflows float64"):
-        compute_reflection_qmap(
-            **reflection_args(
-                center=(1.5e308, 1.5e308),
-                specular=(1e308, 1e308),
-                shape=(1, 1),
-                det_dist=1.5e308,
-                alpha_i_deg=45.0,
-            )
+@pytest.mark.parametrize("alpha_i_deg", [1e-3, 89.999])
+@pytest.mark.parametrize(
+    "center, specular",
+    [
+        ((0.0, 0.0), (-1e-6, 0.0)),
+        ((0.0, 0.0), (-0.2 * HIGH, 0.0)),
+        ((0.5 * HIGH, 0.5 * HIGH), (-0.2 * HIGH, 0.0)),
+    ],
+    ids=["near", "far-spot", "far-center"],
+)
+@pytest.mark.parametrize(
+    "pix_dim, det_dist",
+    [(1.0, LOW), (1.0, HIGH), (LOW, LOW), (HIGH, HIGH)],
+    ids=["short", "long", "tiny-units", "huge-units"],
+)
+@pytest.mark.parametrize("energy", [LOW, HIGH], ids=["low-energy", "high-energy"])
+def test_corners_of_the_domain_are_finite_and_agree(
+    energy, pix_dim, det_dist, center, specular, alpha_i_deg
+):
+    args = reflection_args(
+        energy=energy,
+        pix_dim=pix_dim,
+        det_dist=det_dist,
+        center=center,
+        specular=specular,
+        shape=(3, 2),
+        alpha_i_deg=alpha_i_deg,
+    )
+    numpy_map, jax_map = _maps_on_both_backends(args)
+    k0 = 2 * np.pi / (E2KCONST / energy)
+    for name, want in numpy_map.items():
+        assert np.isfinite(want).all(), name
+        # q has an absolute rounding floor of about k0 * eps; angles are in deg
+        atol = 1e-10 * k0 if name.startswith("q") else 1e-10
+        np.testing.assert_allclose(
+            jax_map[name], want, rtol=1e-10, atol=atol, err_msg=name
         )
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax"])
+@pytest.mark.parametrize(
+    "override, name",
+    [
+        ({"energy": LOW / 2}, "energy"),
+        ({"energy": HIGH * 2}, "energy"),
+        ({"pix_dim": 1.0, "det_dist": LOW / 2}, "det_dist"),
+        ({"pix_dim": 1.0, "det_dist": HIGH * 2}, "det_dist"),
+        ({"pix_dim": 1e-308, "det_dist": 1e308}, "det_dist"),
+        ({"pix_dim": 1e308, "det_dist": 1e-308}, "det_dist"),
+        ({"center": (HIGH * 2, 0.0)}, "center"),
+        ({"specular": (-HIGH * 2, 0.0)}, "specular"),
+        ({"center": (HIGH, 0.0), "specular": (-HIGH, 0.0)}, "specular"),
+    ],
+)
+def test_outside_the_domain_is_refused_by_both_backends(backend, override, name):
+    previous = get_backend().name
+    set_backend(backend)
+    try:
+        with pytest.raises(ValueError, match=f"^{name}"):
+            compute_reflection_qmap(**reflection_args(**override))
+    finally:
+        set_backend(previous)
 
 
 def test_direct_beam_has_no_momentum_transfer_near_normal_incidence():
