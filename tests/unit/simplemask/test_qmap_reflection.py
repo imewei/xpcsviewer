@@ -140,7 +140,7 @@ def test_tilted_qmap_numpy_jax_equivalence():
 def test_phi_on_the_branch_cut_is_minus_180(xp, residual):
     # one pixel left of the beam center, with a rounding residue in v_off
     v, h = xp.asarray([-0.0]), xp.asarray([25.0])
-    phi = _reflection_qmap_core_xp(xp, K0, v, h, 1.0, residual, PIX, DIST, ALPHA_I)[0]
+    phi = _reflection_qmap_core_xp(xp, K0, v, h, 1.0, residual, DIST / PIX, ALPHA_I)[0]
     assert float(phi[0, 0]) == -180.0
 
 
@@ -191,6 +191,9 @@ def test_specular_on_center_rejected():
         {"shape": (10,)},
         {"shape": ((1, 2), 3)},
         {"shape": 5},
+        {"energy": 10**400},
+        {"pix_dim": 10**400},
+        {"det_dist": 10**400},
         {"center": (float("nan"), 1.0)},
         {"center": (1.0,)},
         {"center": ((1.0, 2.0), 3.0)},
@@ -264,12 +267,34 @@ def test_float32_scalar_is_evaluated_in_float64(key):
         np.testing.assert_array_equal(got[name], want[name], err_msg=name)
 
 
-def test_common_length_scale_does_not_change_the_map():
-    args = reflection_args(center=(0.0, 0.0), specular=(-1.0, 0.0), shape=(2, 2))
+@pytest.mark.parametrize("scale", [1e-200, 1e308])
+def test_common_length_scale_does_not_change_the_map(scale):
+    args = reflection_args(center=(0.0, 0.0), specular=(-1.0, 0.0), shape=(3, 2))
     want, _ = compute_reflection_qmap(**args | {"pix_dim": 1.0, "det_dist": 1.0})
-    got, _ = compute_reflection_qmap(**args | {"pix_dim": 1e-200, "det_dist": 1e-200})
+    got, _ = compute_reflection_qmap(**args | {"pix_dim": scale, "det_dist": scale})
     for name in want:
         np.testing.assert_allclose(got[name], want[name], rtol=1e-12, atol=1e-12)
+
+
+def test_only_the_direction_to_a_far_specular_spot_matters():
+    args = reflection_args(center=(0.0, 0.0), specular=(-1.0, 0.0), shape=(3, 2))
+    want, _ = compute_reflection_qmap(**args)
+    got, _ = compute_reflection_qmap(**args | {"specular": (-1e155, 0.0)})
+    for name in want:
+        np.testing.assert_allclose(got[name], want[name], rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "override, name",
+    [
+        ({"pix_dim": 1e-308, "det_dist": 1e308}, "det_dist"),
+        ({"pix_dim": 1e308, "det_dist": 1e-308}, "det_dist"),
+        ({"center": (1e308, 0.0), "specular": (-1e308, 0.0)}, "specular"),
+    ],
+)
+def test_geometry_beyond_float64_is_rejected(override, name):
+    with pytest.raises(ValueError, match=name):
+        compute_reflection_qmap(**reflection_args(**override))
 
 
 def test_direct_beam_has_no_momentum_transfer_near_normal_incidence():

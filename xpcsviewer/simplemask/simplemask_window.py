@@ -2280,6 +2280,10 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             reflection = metadata.get("stype") == "Reflection"
             if reflection:
                 self.kernel.clear_data()
+                # as on a successful load, nothing of the old image may remain
+                self._reset_image_controls()
+                self.image_view.remove_rois()
+                self.btn_outlier_region.setChecked(False)
                 self.btn_compute_partition.setEnabled(False)
                 self._refresh_partition_controls()
 
@@ -2313,6 +2317,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 f"Loaded detector image {shape} without Q-map (missing geometry)"
             )
             self._refresh_axis_combos()  # read_data already dropped the old map
+            if reflection:
+                self.mark_saved()  # the discarded edits went with the old image
             return
 
         if success:

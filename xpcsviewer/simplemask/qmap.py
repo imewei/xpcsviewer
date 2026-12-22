@@ -88,7 +88,10 @@ def validate_geometry_values(values: dict) -> None:
             value, (int, float, np.integer, np.floating)
         ):
             raise ValueError(f"{key} must be a number, got {value!r}")
-        number = float(value)
+        try:
+            number = float(value)
+        except OverflowError:  # an integer beyond float64
+            number = np.inf
         if not np.isfinite(number) or (key in _POSITIVE_GEOMETRY and number <= 0):
             need = "finite and positive" if key in _POSITIVE_GEOMETRY else "finite"
             raise ValueError(f"{key} must be {need}, got {value!r}")
@@ -592,41 +595,40 @@ def _reflection_qmap_core_xp(
     h: Any,
     normal_row: Any,
     normal_col: Any,
-    pix_dim: Any,
-    det_dist: Any,
+    distance: Any,
     alpha_i_deg: Any,
 ) -> tuple[Any, ...]:
     """Reflection Q-map core for ``xp`` = numpy or jax.numpy.
 
     Adapted from pySimpleMask 56245b4 `core/qmap.py`. ``v``/``h`` are
     ``center - pixel`` offsets in pixels; ``(normal_row, normal_col)`` is the
-    unit vector from the specular spot to the beam center. Returns
+    unit vector from the specular spot to the beam center; ``distance`` is the
+    sample-to-detector distance in pixels. Returns
     ``(phi_deg, TTH_deg, tth_deg, alpha_f_deg, qx, qy, qz, qr, q)``.
     """
     dv, dh = xp.meshgrid(v, h, indexing="ij")
-    # Offsets from the beam center in the sample frame (mm): v_off along the
-    # surface normal, h_off along the horizon.
-    v_pix = dv * normal_row + dh * normal_col
-    h_pix = dv * normal_col - dh * normal_row
-    v_off = v_pix * pix_dim
-    h_off = h_pix * pix_dim
+    # Offsets from the beam center in the sample frame, in pixels: v_off along
+    # the surface normal, h_off along the horizon. Every angle depends on length
+    # ratios only, so working in pixels cannot overflow where the map exists.
+    v_off = dv * normal_row + dh * normal_col
+    h_off = dv * normal_col - dh * normal_row
 
     # phi in [-180, 180), as in the transmission map. On the far horizon v_off
     # is zero up to rounding, and the sign of that residue (it differs between
     # NumPy and XLA) picks +180 or -180.
-    phi = xp.rad2deg(xp.arctan2(v_pix, h_pix))  # unscaled: no pix_dim rounding
+    phi = xp.rad2deg(xp.arctan2(v_off, h_off))
     phi = xp.where(phi > 180.0 - 1e-9, -180.0, phi)
-    tth_full = xp.arctan2(xp.hypot(v_off, h_off), det_dist)
+    tth_full = xp.arctan2(xp.hypot(v_off, h_off), distance)
 
-    # The ray (D, h_off, v_off) rotated by alpha_i about y into the surface
+    # The ray (distance, h_off, v_off) rotated by alpha_i about y into the surface
     # frame: x along the surface, z along its normal. arctan2 and hypot keep the
     # small components and do not underflow, unlike arcsin of z / |ray|. The
     # small-angle form atan(v_off / D) - alpha_i ignores h_off and overestimates
     # |q| at wide angles.
     alpha_i = xp.deg2rad(alpha_i_deg)
     cos_i, sin_i = xp.cos(alpha_i), xp.sin(alpha_i)
-    x = det_dist * cos_i + v_off * sin_i
-    z = v_off * cos_i - det_dist * sin_i
+    x = distance * cos_i + v_off * sin_i
+    z = v_off * cos_i - distance * sin_i
     in_plane = xp.hypot(x, h_off)
     dist = xp.hypot(in_plane, z)
     alpha_f = xp.arctan2(z, in_plane)
@@ -699,9 +701,9 @@ def _compute_reflection_qmap_backend(
 
     # Sample normal projected on the detector, (row, col)
     normal = np.subtract(center, specular, dtype=np.float64)
-    normal /= np.linalg.norm(normal)
+    normal /= np.hypot(*normal)  # norm() squares, and overflows for a far spot
 
-    args = (k0, v, h, normal[0], normal[1], pix_dim, det_dist, alpha_i_deg)
+    args = (k0, v, h, normal[0], normal[1], det_dist / pix_dim, alpha_i_deg)
     jit_fn = _get_reflection_qmap_jit()
     if jit_fn is not None:
         result = jit_fn(*args)
@@ -804,10 +806,21 @@ def _validate_reflection_geometry(
         raise ValueError(
             f"alpha_i_deg must be between 0 and 90 (exclusive), got {alpha_i_deg!r}"
         )
-    if np.linalg.norm(np.subtract(center, specular, dtype=np.float64)) < 1e-6:
+    with np.errstate(over="ignore"):
+        length = np.hypot(*np.subtract(center, specular, dtype=np.float64))
+    if length < 1e-6:
         raise ValueError(
             f"specular {specular} coincides with the beam center {center}; "
             "the sample normal is undefined"
+        )
+    if not np.isfinite(length):
+        raise ValueError(
+            f"specular {specular} is too far from the beam center {center}"
+        )
+    ratio = float(det_dist) / float(pix_dim)
+    if not (np.isfinite(ratio) and ratio > 0):
+        raise ValueError(
+            f"det_dist / pix_dim is out of range: {det_dist!r} / {pix_dim!r}"
         )
 
 

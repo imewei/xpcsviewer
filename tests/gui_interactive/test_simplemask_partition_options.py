@@ -2,6 +2,7 @@
 import re
 
 import numpy as np
+import pyqtgraph as pg
 import pytest
 
 from xpcsviewer.simplemask import SimpleMaskWindow, simplemask_kernel
@@ -239,6 +240,8 @@ def test_a_failed_reload_empties_the_axis_combos(partition_window, monkeypatch):
 
 def test_a_refused_reflection_load_leaves_no_old_dataset(partition_window):
     w = partition_window
+    w.image_view.add_item(pg.CircleROI((1, 1), (2, 2)), label="roi_old")
+    w.mark_unsaved()
     w.load_from_viewer(
         np.full((9, 9), 10.0),
         {"stype": "Reflection", "bcx": 4.0, "bcy": 4.0, "det_dist": 5000.0},
@@ -249,6 +252,8 @@ def test_a_refused_reflection_load_leaves_no_old_dataset(partition_window):
     assert "alpha_i_deg" in w.status_bar.currentMessage()
     assert "Reload" in w.info_label.text()
     assert "Generate Q-Map" not in w.info_label.text()
+    assert not w.image_view.roi_items
+    assert not w.has_unsaved_changes()
 
 
 def test_clearing_the_viewer_image_empties_and_disables_axis_combos(partition_window):
