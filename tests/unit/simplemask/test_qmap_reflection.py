@@ -189,6 +189,8 @@ def test_specular_on_center_rejected():
         {"shape": (10.5, 10)},
         {"shape": (True, 10)},
         {"shape": (10,)},
+        {"shape": ((1, 2), 3)},
+        {"shape": 5},
         {"center": (float("nan"), 1.0)},
         {"center": (1.0,)},
         {"center": ((1.0, 2.0), 3.0)},
@@ -238,3 +240,41 @@ def test_sequence_inputs_equal_tuple_inputs():
     )
     want, _ = compute_reflection_qmap(**reflection_args())
     np.testing.assert_array_equal(got["q"], want["q"])
+
+
+@pytest.mark.parametrize("key", ["energy", "bcx", "bcy", "det_dist", "pix_dim"])
+def test_reflection_read_data_takes_no_geometry_default(key):
+    kernel = SimpleMaskKernel()
+    md = reflection_metadata() | {"stype": "Reflection"}
+    del md[key]
+    with pytest.raises(ValueError, match=key):
+        kernel.read_data(np.ones(SHAPE), md)
+    assert kernel.qmap is None
+
+
+@pytest.mark.parametrize("key", ["energy", "det_dist", "alpha_i_deg"])
+def test_float32_scalar_is_evaluated_in_float64(key):
+    value = np.float32(reflection_args()[key] + 0.1)
+    # float32 and float hash alike, so the cache would hide a difference
+    compute_reflection_qmap.cache_clear()
+    want, _ = compute_reflection_qmap(**reflection_args(**{key: float(value)}))
+    compute_reflection_qmap.cache_clear()
+    got, _ = compute_reflection_qmap(**reflection_args(**{key: value}))
+    for name in want:
+        np.testing.assert_array_equal(got[name], want[name], err_msg=name)
+
+
+def test_common_length_scale_does_not_change_the_map():
+    args = reflection_args(center=(0.0, 0.0), specular=(-1.0, 0.0), shape=(2, 2))
+    want, _ = compute_reflection_qmap(**args | {"pix_dim": 1.0, "det_dist": 1.0})
+    got, _ = compute_reflection_qmap(**args | {"pix_dim": 1e-200, "det_dist": 1e-200})
+    for name in want:
+        np.testing.assert_allclose(got[name], want[name], rtol=1e-12, atol=1e-12)
+
+
+def test_direct_beam_has_no_momentum_transfer_near_normal_incidence():
+    q, _ = compute_reflection_qmap(**reflection_args(alpha_i_deg=89.9999999))
+    direct = (100, 105)
+    for name in ("qx", "qy", "qz", "qr", "q"):
+        assert q[name][direct] == pytest.approx(0.0, abs=1e-12), name
+    assert q["alpha_f"][direct] == pytest.approx(-89.9999999, abs=1e-9)

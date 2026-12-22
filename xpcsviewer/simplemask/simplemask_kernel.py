@@ -350,6 +350,9 @@ class SimpleMaskKernel:
         }
         defaulted = {k for k in GEOMETRY_KEYS if metadata.get(k) is None}
         placeholder = bool(metadata.pop("geometry_is_placeholder", False))
+        # Reflection takes no default: compute_qmap names what is missing.
+        if metadata.get("stype") == "Reflection":
+            _geometry_defaults = {}
         for key, default in _geometry_defaults.items():
             if metadata.get(key) is None:
                 logger.info(

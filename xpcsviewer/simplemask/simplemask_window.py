@@ -2289,11 +2289,15 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
             # Show info about missing parameters
             shape = detector_image.shape
+            advice = (
+                f"Q-map refused: {e}\nReload with valid reflection metadata."
+                if reflection
+                else "Warning: Missing geometry parameters.\n"
+                "Set values in Geometry panel,\n"
+                "then click 'Generate Q-Map'."
+            )
             self.info_label.setText(
-                f"Image: {shape[1]} x {shape[0]} pixels\n\n"
-                f"Warning: Missing geometry parameters.\n"
-                f"Set values in Geometry panel,\n"
-                f"then click 'Generate Q-Map'."
+                f"Image: {shape[1]} x {shape[0]} pixels\n\n{advice}"
             )
             self.status_bar.showMessage(
                 f"Loaded image without Q-map: {e}"

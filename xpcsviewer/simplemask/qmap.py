@@ -618,19 +618,23 @@ def _reflection_qmap_core_xp(
     phi = xp.where(phi > 180.0 - 1e-9, -180.0, phi)
     tth_full = xp.arctan2(xp.hypot(v_off, h_off), det_dist)
 
-    # Exact exit angles. Lab frame: x along the incident beam, z along v_off,
-    # y along h_off; the ray to a pixel is s = (D, h_off, v_off) / |s|. The
-    # surface is tilted by alpha_i about y. The small-angle form
-    # atan(v_off / D) - alpha_i ignores h_off and overestimates |q| at wide angles.
+    # The ray (D, h_off, v_off) rotated by alpha_i about y into the surface
+    # frame: x along the surface, z along its normal. arctan2 and hypot keep the
+    # small components and do not underflow, unlike arcsin of z / |ray|. The
+    # small-angle form atan(v_off / D) - alpha_i ignores h_off and overestimates
+    # |q| at wide angles.
     alpha_i = xp.deg2rad(alpha_i_deg)
-    dist = xp.sqrt(v_off**2 + h_off**2 + det_dist**2)
-    sin_af = (v_off * xp.cos(alpha_i) - det_dist * xp.sin(alpha_i)) / dist
-    alpha_f = xp.arcsin(xp.clip(sin_af, -1.0, 1.0))
-    tth = xp.arctan2(h_off, det_dist * xp.cos(alpha_i) + v_off * xp.sin(alpha_i))
+    cos_i, sin_i = xp.cos(alpha_i), xp.sin(alpha_i)
+    x = det_dist * cos_i + v_off * sin_i
+    z = v_off * cos_i - det_dist * sin_i
+    in_plane = xp.hypot(x, h_off)
+    dist = xp.hypot(in_plane, z)
+    alpha_f = xp.arctan2(z, in_plane)
+    tth = xp.arctan2(h_off, x)
 
-    qx = k0 * (xp.cos(alpha_f) * xp.cos(tth) - xp.cos(alpha_i))
-    qy = k0 * (xp.cos(alpha_f) * xp.sin(tth))
-    qz = k0 * (xp.sin(alpha_i) + xp.sin(alpha_f))
+    qx = k0 * (x / dist - cos_i)
+    qy = k0 * (h_off / dist)
+    qz = k0 * (sin_i + z / dist)
     qr = xp.hypot(qx, qy)
     q = xp.hypot(qr, qz)
 
@@ -784,10 +788,14 @@ def _validate_reflection_geometry(
     validate_geometry_values(
         {"energy": energy, "pix_dim": pix_dim, "det_dist": det_dist}
     )
-    if np.shape(shape) != (2,) or not all(
-        isinstance(n, (int, np.integer)) and not isinstance(n, bool) and n > 0
-        for n in shape
-    ):
+    try:
+        shape_ok = len(shape) == 2 and all(
+            isinstance(n, (int, np.integer)) and not isinstance(n, bool) and n > 0
+            for n in shape
+        )
+    except TypeError:  # not a sequence
+        shape_ok = False
+    if not shape_ok:
         raise ValueError(f"shape must be two positive integers, got {shape!r}")
     for name, point in (("center", center), ("specular", specular)):
         if not _is_finite_real(point, (2,)):
@@ -849,15 +857,16 @@ def compute_reflection_qmap(
     )
     # Return the cached dict directly -- no deep copy needed (BUG-055).
     # Arrays are NumPy arrays produced once and never mutated in place.
-    # The cache needs hashable arguments; validation accepts any sequence.
+    # The cache needs hashable arguments; validation accepts any sequence. A
+    # narrower scalar would be evaluated in its own precision, so widen first.
     qmap, qmap_unit = _compute_reflection_qmap_cached(
-        energy,
-        tuple(center),
-        tuple(specular),
-        tuple(shape),
-        pix_dim,
-        det_dist,
-        alpha_i_deg,
+        float(energy),
+        tuple(map(float, center)),
+        tuple(map(float, specular)),
+        tuple(map(int, shape)),
+        float(pix_dim),
+        float(det_dist),
+        float(alpha_i_deg),
     )
     return qmap, qmap_unit
 
