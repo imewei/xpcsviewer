@@ -611,8 +611,9 @@ def _reflection_qmap_core_xp(
     v_off = v_pix * pix_dim
     h_off = h_pix * pix_dim
 
-    # phi in [-180, 180), as in the transmission map. On the far horizon v_off is zero up to rounding, and the
-    # sign of that residue (it differs between NumPy and XLA) picks +180 or -180.
+    # phi in [-180, 180), as in the transmission map. On the far horizon v_off
+    # is zero up to rounding, and the sign of that residue (it differs between
+    # NumPy and XLA) picks +180 or -180.
     phi = xp.rad2deg(xp.arctan2(v_pix, h_pix))  # unscaled: no pix_dim rounding
     phi = xp.where(phi > 180.0 - 1e-9, -180.0, phi)
     tth_full = xp.arctan2(xp.hypot(v_off, h_off), det_dist)
@@ -759,7 +760,10 @@ def _compute_reflection_qmap_cached(
 
 
 def _is_finite_real(value: Any, shape: tuple[int, ...]) -> bool:
-    array = np.asarray(value)
+    try:
+        array = np.asarray(value)
+    except ValueError:  # ragged input such as ((1, 2), 3)
+        return False
     return (
         array.shape == shape
         and array.dtype.kind in "iuf"
@@ -845,8 +849,15 @@ def compute_reflection_qmap(
     )
     # Return the cached dict directly -- no deep copy needed (BUG-055).
     # Arrays are NumPy arrays produced once and never mutated in place.
+    # The cache needs hashable arguments; validation accepts any sequence.
     qmap, qmap_unit = _compute_reflection_qmap_cached(
-        energy, center, specular, shape, pix_dim, det_dist, alpha_i_deg
+        energy,
+        tuple(center),
+        tuple(specular),
+        tuple(shape),
+        pix_dim,
+        det_dist,
+        alpha_i_deg,
     )
     return qmap, qmap_unit
 

@@ -13,7 +13,6 @@ from xpcsviewer.simplemask.qmap import (
     compute_qmap,
     compute_reflection_qmap,
 )
-from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 
 ENERGY, PIX, DIST = 10.0, 1.0, 200.0  # keV, mm, mm
 SHAPE, CENTER, SPEC = (201, 211), (100.0, 105.0), 50
@@ -191,6 +190,7 @@ def test_specular_on_center_rejected():
         {"shape": (10,)},
         {"center": (float("nan"), 1.0)},
         {"center": (1.0,)},
+        {"center": ((1.0, 2.0), 3.0)},
         {"specular": (float("inf"), 1.0)},
         {"specular": (1.0, 2.0, 3.0)},
     ],
@@ -217,3 +217,23 @@ def test_failed_reflection_read_data_keeps_previous_dataset():
 
     after = (kernel.detector_image, kernel.metadata, kernel.qmap, kernel.mask)
     assert all(a is b for a, b in zip(after, before, strict=True))
+
+
+def test_compute_qmap_passes_reflection_keys_through():
+    # an off-axis spot, so a swapped row/column or a fixed alpha_i changes values
+    md = reflection_metadata() | {"specular_x": 145.0, "specular_y": 70.0}
+    got, _ = compute_qmap("Reflection", md)
+    want, _ = compute_reflection_qmap(**reflection_args(specular=(70.0, 145.0)))
+    assert got.keys() == want.keys()
+    for key in want:
+        np.testing.assert_array_equal(got[key], want[key], err_msg=key)
+
+
+def test_sequence_inputs_equal_tuple_inputs():
+    got, _ = compute_reflection_qmap(
+        **reflection_args(
+            center=list(CENTER), specular=[50.0, 105.0], shape=list(SHAPE)
+        )
+    )
+    want, _ = compute_reflection_qmap(**reflection_args())
+    np.testing.assert_array_equal(got["q"], want["q"])

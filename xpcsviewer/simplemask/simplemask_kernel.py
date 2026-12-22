@@ -362,7 +362,9 @@ class SimpleMaskKernel:
         mask = mask_kernel.get_mask()
         # Resolved before any state changes: nothing below may abort the install.
         source_real, source_ids = _snapshot_source(metadata["source_file"])
-        if qmap_result is None:
+        # A reflection map can be refused for its inputs, so compute it while the
+        # previous state is still whole. A transmission failure empties the editor.
+        if qmap_result is None and metadata.get("stype") == "Reflection":
             qmap_result = self._stage_geometry(metadata)
         self.clear_data()
         self._geometry_source = {
@@ -375,7 +377,10 @@ class SimpleMaskKernel:
         self._source_real, self._source_ids = source_real, source_ids
         self.mask = mask
         self.seed_mask = None if base_mask is None else base_mask.copy()
-        self.qmap, self.qmap_unit = qmap_result
+        if qmap_result is None:
+            self._apply_geometry(metadata)
+        else:
+            self.qmap, self.qmap_unit = qmap_result
 
         self.mask_kernel = mask_kernel
         self.mask_kernel.update_qmap(self.qmap)

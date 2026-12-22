@@ -2275,6 +2275,14 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             # Handle missing geometry parameters gracefully
             logger.warning(f"Failed to initialize Q-map: {e}")
 
+            # read_data keeps the old dataset when it refuses a reflection map,
+            # but this image replaces it on screen, so drop it
+            reflection = metadata.get("stype") == "Reflection"
+            if reflection:
+                self.kernel.clear_data()
+                self.btn_compute_partition.setEnabled(False)
+                self._refresh_partition_controls()
+
             # Display the image anyway
             self._detector_image = detector_image
             self._display_image(detector_image)
@@ -2288,7 +2296,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 f"then click 'Generate Q-Map'."
             )
             self.status_bar.showMessage(
-                "Loaded image - set geometry parameters manually"
+                f"Loaded image without Q-map: {e}"
+                if reflection
+                else "Loaded image - set geometry parameters manually"
             )
 
             # Populate spinboxes with any available values
