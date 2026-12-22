@@ -13,6 +13,7 @@ from xpcsviewer.simplemask.qmap import (
     compute_qmap,
     compute_reflection_qmap,
 )
+from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 
 ENERGY, PIX, DIST = 10.0, 1.0, 200.0  # keV, mm, mm
 SHAPE, CENTER, SPEC = (201, 211), (100.0, 105.0), 50
