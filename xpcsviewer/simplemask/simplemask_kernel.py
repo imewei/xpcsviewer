@@ -1033,6 +1033,8 @@ class SimpleMaskKernel:
                 )
                 if key in restored
             }
+            if "restored_unknown" in attrs:  # the only mutable one
+                attrs["restored_unknown"] = list(attrs["restored_unknown"])
         attrs["geometry_source"] = json.dumps(self.geometry_source(), sort_keys=True)
         if "source_frames" in self.metadata:
             attrs["source_frames"] = json.dumps(self.metadata["source_frames"])

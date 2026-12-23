@@ -368,3 +368,14 @@ def test_a_marker_the_file_already_lists_survives_restore_and_resave(tmp_path):
     kernel.save_partition(str(tmp_path / "p.h5"))
     back = read_partition_file(tmp_path / "p.h5")
     assert back.attrs["restored_unknown"] == ["partition_options", "another_marker"]
+
+
+def test_a_saved_record_does_not_share_the_marker_list(kernel_6x7, record_6x7):
+    attrs = {k: v for k, v in record_6x7.attrs.items() if k != "partition_options"}
+    kernel_6x7.restore_partition(
+        dataclasses.replace(
+            record_6x7, attrs={**attrs, "restored_unknown": ["partition_options"]}
+        )
+    )
+    kernel_6x7.build_partition_record().attrs["restored_unknown"].append("mine")
+    assert kernel_6x7.restored_attrs["restored_unknown"] == ["partition_options"]
