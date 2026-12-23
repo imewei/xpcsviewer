@@ -42,3 +42,8 @@ def test_classify_reads_the_root_attribute_before_the_group(result_h5, raw_h5):
     with h5py.File(result_h5, "r+") as f:
         f.attrs["xpcsviewer_artifact"] = "g2_regroup"
     assert classify_hdf(result_h5) == "artifact"
+
+
+def test_raw_reader_options_do_not_reach_the_result_reader(result_h5):
+    handler = get_handler("APS_8IDI", result_h5, data_path="/entry/data/data")
+    assert isinstance(handler, XPCSResultReader)

@@ -29,6 +29,8 @@ def classify_hdf(fname: str) -> Literal["result", "artifact", "other"]:
 def get_handler(beamline: str, fname: str, **kwargs: Any) -> FileReader:
     """Construct the reader for ``fname``: a result file's own, else the beamline's.
 
+    ``kwargs`` configure the beamline's reader; a result file takes none.
+
     Raises:
         ValueError: A derived artifact, a result file under a reflection beamline,
             or an unsupported beamline.
@@ -39,5 +41,5 @@ def get_handler(beamline: str, fname: str, **kwargs: Any) -> FileReader:
     if kind == "result":
         if beamline == "APS_9IDD":
             raise ValueError("result files carry no reflection geometry")
-        return XPCSResultReader(fname, **kwargs)
+        return XPCSResultReader(fname)  # the options are the raw reader's
     return get_reader(beamline, fname, **kwargs)
