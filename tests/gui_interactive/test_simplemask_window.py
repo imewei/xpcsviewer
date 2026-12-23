@@ -2330,9 +2330,12 @@ def test_goto_max_refused_in_reflection(reflection_window, monkeypatch):
 def test_editing_a_reflection_field_is_pending_until_generated(reflection_window, name):
     w = reflection_window
     field = getattr(w, name)
+    assert w.spin_swing_h.isHidden() and w.spin_swing_v.isHidden()
     assert w.btn_compute_partition.isEnabled()
     field.setValue(field.value() + 0.1)
     assert not w.btn_compute_partition.isEnabled()
+    with pytest.raises(ValueError, match="Generate Q-map"):  # the kernel knows
+        w.kernel.set_display_center(100.0, 100.0, source="user")
     w._on_generate_qmap()
     assert w.btn_compute_partition.isEnabled()
 
