@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import abc
 import logging
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 
@@ -66,6 +66,9 @@ class FileReader(abc.ABC):
     schema by :mod:`xpcsviewer.simplemask.reader.adapter` (Task 6), not
     here.
     """
+
+    #: False makes :meth:`get_metadata` raise instead of using placeholder geometry.
+    allow_placeholder: ClassVar[bool] = True
 
     def __init__(self, fname: str) -> None:
         self.fname = fname
@@ -155,6 +158,8 @@ class FileReader(abc.ABC):
     def get_metadata(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         """Read real metadata, falling back to a placeholder on any failure.
 
+        A reader with :attr:`allow_placeholder` False re-raises instead.
+
         Sets :attr:`metadata_is_placeholder` so callers can warn the user
         instead of silently proceeding with fabricated geometry.
         """
@@ -162,6 +167,9 @@ class FileReader(abc.ABC):
             metadata = self._get_metadata(*args, **kwargs)
             self.metadata_is_placeholder = False
         except Exception:
+            if not self.allow_placeholder:
+                self.metadata_is_placeholder = False
+                raise
             logger.warning(
                 "failed to get the real metadata, using default values instead",
                 exc_info=True,

@@ -113,3 +113,16 @@ def test_subclass_missing_get_metadata_cannot_be_instantiated():
 
     with pytest.raises(TypeError):
         _MissingGetMetadata("dummy.h5")
+
+
+def test_reader_without_placeholder_reraises():
+    class Strict(_FakeGoodReader):
+        allow_placeholder = False
+
+        def _get_metadata(self, **kwargs):
+            raise KeyError("/entry/sample/rotation_x")
+
+    reader = Strict("f.h5")
+    with pytest.raises(KeyError, match="rotation_x"):
+        reader.get_metadata()
+    assert reader.metadata_is_placeholder is False
