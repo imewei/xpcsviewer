@@ -494,7 +494,9 @@ def test_picker_refilters_when_the_source_changes(qtbot, monkeypatch, tmp_path):
             qtbot.waitUntil(lambda: shown(h5))
             assert not shown(synth)
             combo = dialog.findChild(QtWidgets.QComboBox, "fileTypeCombo")
-            qtbot.keyClick(combo, QtCore.Qt.Key.Key_Down)  # the user picks "Second"
+            combo.setCurrentIndex(1)  # the two signals a user's choice emits,
+            combo.activated.emit(1)  # without platform-specific key handling
+            combo.textActivated.emit(combo.itemText(1))
         qtbot.waitUntil(lambda: shown(synth) and not shown(h5))
         opened.append(dialog.selectedNameFilter())
         return QtWidgets.QDialog.DialogCode.Rejected
