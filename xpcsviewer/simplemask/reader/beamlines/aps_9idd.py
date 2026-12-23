@@ -5,11 +5,13 @@ from __future__ import annotations
 import math
 from typing import Any
 
+import h5py
 import numpy as np
 
 from ..base_reader import LoaderReader
 from ..exceptions import InvalidMetadataError
 from ..formats import HdfDataset
+from ..io_utils import has_stored_value
 from ..metadata import read_nexus_metadata
 
 # Metadata key -> NeXus HDF5 path. Keys prefixed with "_" are intermediate.
@@ -34,14 +36,15 @@ METADATA_KEYMAPS: dict[str, str] = {
 
 # rotation_z within this many degrees of 0 or +-180 counts as that orientation
 ORIENTATION_TOL_DEG = 0.1
+_ROUNDING = 1e-9  # 180.0 - 179.9 is 0.1000000000000227
 
 
 def get_stage_sign(orientation: float) -> int:
     """Image shift per stage shift: +1 upright (0 deg), -1 rotated 180 deg."""
     angle = (float(orientation) + 180.0) % 360.0 - 180.0  # wrap into [-180, 180)
-    if abs(angle) <= ORIENTATION_TOL_DEG:
+    if abs(angle) <= ORIENTATION_TOL_DEG + _ROUNDING:
         return 1
-    if 180.0 - abs(angle) <= ORIENTATION_TOL_DEG:
+    if 180.0 - abs(angle) <= ORIENTATION_TOL_DEG + _ROUNDING:
         return -1
     raise InvalidMetadataError(
         f"detector orientation {orientation} deg "
@@ -94,6 +97,13 @@ def get_nexus_metadata(
         inspected=inspected,
         unverified=unverified,
     )
+    with h5py.File(str(meta_fname), "r") as f:
+        for key, path in METADATA_KEYMAPS.items():
+            if not has_stored_value(f[path]):
+                raise InvalidMetadataError(
+                    f"{key} ({path}) in {meta_fname} holds no stored value; "
+                    "HDF5 would answer with a fill value"
+                )
     meta: dict[str, Any] = {
         key: _real_scalar(raw[key], key, meta_fname) for key in METADATA_KEYMAPS
     }

@@ -254,3 +254,29 @@ def test_truncated_sidecar_is_named(tmp_path):
     sidecar.write_bytes(sidecar.read_bytes()[:600])
     with pytest.raises(OSError, match="scan_metadata"):
         get_nexus_metadata(path)
+
+
+@pytest.mark.parametrize(
+    "rot,sign",
+    [(0.1, 1), (-0.1, 1), (179.9, -1), (-179.9, -1), (180.1, -1), (-180.1, -1)],
+)
+def test_stage_sign_includes_the_tolerance_bounds(rot, sign):
+    assert get_stage_sign(rot) == sign
+
+
+@pytest.mark.parametrize("kind", ["unwritten", "virtual-no-source", "external-no-file"])
+def test_a_field_without_a_stored_value_is_refused(tmp_path, kind):
+    # HDF5 answers such a read with a fill value: 0 would pass as "upright"
+    path = write_9idd(tmp_path, drop=("orientation",))
+    hdf = METADATA_KEYMAPS["orientation"]
+    with h5py.File(tmp_path / "scan_metadata.hdf", "a") as f:
+        if kind == "unwritten":
+            f.create_dataset(hdf, shape=(1,), dtype="f8")
+        elif kind == "virtual-no-source":
+            layout = h5py.VirtualLayout(shape=(1,), dtype="f8")
+            layout[...] = h5py.VirtualSource("gone.h5", "/rot", shape=(1,))
+            f.create_virtual_dataset(hdf, layout, fillvalue=0.0)
+        else:
+            f.create_dataset(hdf, shape=(1,), dtype="f8", external=[("gone.raw", 0, 8)])
+    with pytest.raises((InvalidMetadataError, OSError), match="orientation|rotation"):
+        get_nexus_metadata(path)
