@@ -1,7 +1,9 @@
 """Specular-spot reflection geometry (ported from pySimpleMask 56245b4)."""
 
 import inspect
+from functools import partial
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -135,21 +137,31 @@ def test_tilted_qmap_numpy_jax_equivalence():
         )
 
 
+def _core(mode, v, h, *rest):
+    """The kernel on NumPy, on eager JAX, or compiled as the engine runs it."""
+    if mode == "numpy":
+        return _reflection_qmap_core_xp(np, K0, v, h, *rest)
+    core = partial(_reflection_qmap_core_xp, jnp, K0)
+    return (jax.jit(core) if mode == "jit" else core)(
+        jnp.asarray(v), jnp.asarray(h), *rest
+    )
+
+
 @pytest.mark.parametrize("residual", [3e-17, -3e-17, -0.0])
-@pytest.mark.parametrize("xp", [np, jnp], ids=["numpy", "jax"])
-def test_phi_on_the_branch_cut_is_minus_180(xp, residual):
+@pytest.mark.parametrize("mode", ["numpy", "jax", "jit"])
+def test_phi_on_the_branch_cut_is_minus_180(mode, residual):
     # one pixel left of the beam center, with a rounding residue in v_off
-    v, h = xp.asarray([-0.0]), xp.asarray([25.0])
-    phi = _reflection_qmap_core_xp(xp, K0, v, h, 1.0, residual, DIST / PIX, ALPHA_I)[0]
+    v, h = np.array([-0.0]), np.array([25.0])
+    phi = _core(mode, v, h, 1.0, residual, DIST / PIX, ALPHA_I)[0]
     assert float(phi[0, 0]) == -180.0
 
 
 @pytest.mark.parametrize("residual", [3e-17, -3e-17, -0.0])
-@pytest.mark.parametrize("xp", [np, jnp], ids=["numpy", "jax"])
-def test_tth_on_the_branch_cut_is_minus_180(xp, residual):
+@pytest.mark.parametrize("mode", ["numpy", "jax", "jit"])
+def test_tth_on_the_branch_cut_is_minus_180(mode, residual):
     # a ray pointing backwards along x, with a rounding residue in h_off
-    v, h = xp.asarray([-100.0]), xp.asarray([0.0])
-    tth = _reflection_qmap_core_xp(xp, K0, v, h, 1.0, residual, 1.0, 45.0)[2]
+    v, h = np.array([-100.0]), np.array([0.0])
+    tth = _core(mode, v, h, 1.0, residual, 1.0, 45.0)[2]
     assert float(tth[0, 0]) == -180.0
 
 
@@ -209,6 +221,8 @@ def test_specular_on_center_rejected():
         {"center": (1.0,)},
         {"center": (100.0, True)},
         {"specular": (np.False_, 105.0)},
+        {"center": (100.0, np.array(True))},
+        {"center": np.ma.array([100.0, 105.0], mask=[False, True])},
         {"center": ((1.0, 2.0), 3.0)},
         {"specular": (float("inf"), 1.0)},
         {"specular": (1.0, 2.0, 3.0)},

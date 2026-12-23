@@ -15,6 +15,8 @@ Ported from pySimpleMask with backend abstraction for JAX support.
 from __future__ import annotations
 
 import logging
+import math
+import numbers
 from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
@@ -783,19 +785,22 @@ def _in_reflection_range(value: float) -> bool:
     return _REFLECTION_MIN <= value <= _REFLECTION_MAX
 
 
-def _is_finite_real(value: Any, shape: tuple[int, ...]) -> bool:
-    try:
-        array = np.asarray(value)
-    except ValueError:  # ragged input such as ((1, 2), 3)
+def _is_finite_real(value: Any) -> bool:
+    """A finite real scalar; booleans, arrays and masked entries are not."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
         return False
-    # asarray turns (1.0, True) into two floats, so look for booleans first
-    items = np.asarray(value, dtype=object).flat
-    return (
-        not any(isinstance(item, (bool, np.bool_)) for item in items)
-        and array.shape == shape
-        and array.dtype.kind in "iuf"
-        and bool(np.isfinite(array).all())
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an integer beyond float64
+        return False
+
+
+def _is_point(value: Any) -> bool:
+    """Two finite reals, each checked before NumPy can promote or unmask it."""
+    ordered = isinstance(value, (tuple, list)) or (
+        isinstance(value, np.ndarray) and value.ndim == 1
     )
+    return ordered and len(value) == 2 and all(_is_finite_real(v) for v in value)
 
 
 def _validate_reflection_geometry(
@@ -828,11 +833,11 @@ def _validate_reflection_geometry(
     if not _in_reflection_range(float(energy)):
         raise ValueError(f"energy is outside the supported range: {energy!r}")
     for name, point in (("center", center), ("specular", specular)):
-        if not _is_finite_real(point, (2,)):
+        if not _is_point(point):
             raise ValueError(f"{name} must be two finite numbers, got {point!r}")
         if np.abs(np.asarray(point, dtype=np.float64)).max() > _REFLECTION_MAX:
             raise ValueError(f"{name} is outside the supported range: {point!r}")
-    if not (_is_finite_real(alpha_i_deg, ()) and 0 < alpha_i_deg < 90):
+    if not (_is_finite_real(alpha_i_deg) and 0 < alpha_i_deg < 90):
         raise ValueError(
             f"alpha_i_deg must be between 0 and 90 (exclusive), got {alpha_i_deg!r}"
         )
