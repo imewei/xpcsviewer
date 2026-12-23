@@ -234,6 +234,15 @@ def test_restore_refuses_restored_unknown_that_is_not_a_list_of_strings(
     assert kernel_6x7.restored_attrs is attrs
 
 
+def test_a_bytes_restored_unknown_restores_and_saves(kernel_6x7, record_6x7, tmp_path):
+    attrs = {k: v for k, v in record_6x7.attrs.items() if k != "partition_options"}
+    attrs["restored_unknown"] = np.array([b"partition_options", b"blemish"])
+    kernel_6x7.restore_partition(dataclasses.replace(record_6x7, attrs=attrs))
+    kernel_6x7.save_partition(str(tmp_path / "p.h5"))
+    back = read_partition_file(tmp_path / "p.h5")
+    assert back.attrs["restored_unknown"] == ["partition_options", "blemish"]
+
+
 def test_restored_partition_saves_round_trip(kernel_6x7, record_6x7, tmp_path):
     kernel_6x7.restore_partition(record_6x7)
     kernel_6x7.save_partition(str(tmp_path / "p.h5"))

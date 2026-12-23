@@ -2279,6 +2279,8 @@ def test_ring_tools_disabled_in_reflection_and_stay_disabled_after_edits(
 def test_empty_window_ring_tools_are_safe(window):
     w = window  # kernel is None: nothing loaded
     assert w._ring_tools_allowed() is True
+    assert not w.btn_find_beam_center.isEnabled()  # as after a failed open
+    assert not w.btn_goto_max.isEnabled()
     w._refresh_ring_tool_buttons()  # must not dereference kernel.qmap
     assert not w.btn_find_beam_center.isEnabled()
     assert not w.btn_goto_max.isEnabled()
@@ -2289,7 +2291,7 @@ def test_source_change_switches_field_set_and_button(reflection_window):
     deliver(w, transmission_stub_result())  # reflection -> transmission
     assert "alpha_i_deg" not in w._active_geometry_fields()
     assert w.btn_find_beam_center.isEnabled() and w.btn_goto_max.isEnabled()
-    assert set(w._committed_geometry) >= set(w._active_geometry_fields())
+    assert set(w._committed_geometry) == set(w._active_geometry_fields())
     deliver(w, reflection_stub_result())  # transmission -> reflection
     assert "alpha_i_deg" in w._active_geometry_fields()
     assert not w.btn_find_beam_center.isEnabled()

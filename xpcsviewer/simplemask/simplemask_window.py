@@ -304,6 +304,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         # Connect signals
         self._connect_signals()
         self._refresh_partition_controls()
+        self._refresh_ring_tool_buttons()
 
     def _connect_signals(self) -> None:
         """Connect UI signals to handlers."""

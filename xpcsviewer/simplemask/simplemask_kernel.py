@@ -280,6 +280,8 @@ class SimpleMaskKernel:
         validate_partition(record)
         attrs = dict(record.attrs)
         unknown = _string_list(attrs.get("restored_unknown", []), "restored_unknown")
+        if "restored_unknown" in attrs:
+            attrs["restored_unknown"] = unknown  # keep the decoded form we checked
         if self.mask_kernel is None or self.mask is None or self.qmap is None:
             raise ValueError("no data loaded")
         if self._geometry_pending:
