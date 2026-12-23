@@ -742,3 +742,26 @@ def test_an_image_never_written_is_refused(tmp_path):
         XPCSResultReader(path).get_scattering()
     with pytest.raises(RawDataReadError, match="scattering_2d"):
         load_raw_average(path, "APS_8IDI")
+
+
+# --- the partition and mask are optional: a failure never costs the image ---
+
+
+@pytest.mark.parametrize("name", ["static_roi_map", "mask", "restored_unknown"])
+def test_an_unreadable_optional_item_still_opens_the_file(tmp_path, name):
+    path = make_result_h5(tmp_path)
+    if name == "restored_unknown":  # not a list of names
+        with h5py.File(path, "r+") as f:
+            f["/xpcs/qmap"].attrs[name] = 1
+    else:  # external raw storage whose backing file is gone
+        _replace(
+            path,
+            f"/xpcs/qmap/{name}",
+            shape=(6, 7),
+            dtype="u1",
+            external=[(str(tmp_path / "gone.raw"), 0, 42)],
+        )
+    reader = XPCSResultReader(path)
+    assert reader.partition_status == "invalid" and reader.partition_problem
+    assert reader.get_metadata()["energy"] == 10.0
+    assert reader.get_scattering().shape == (6, 7)

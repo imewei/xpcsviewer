@@ -8,6 +8,7 @@ defaulted. A partition saved in ``/xpcs/qmap`` is parsed by
 from __future__ import annotations
 
 import dataclasses
+import logging
 import math
 import uuid
 from collections.abc import Callable
@@ -57,6 +58,8 @@ _UNCONFIRMED = "geometry: the partition's own geometry is unconfirmed"
 _STAGE = (("ccdx", "ccdx0"), ("ccdy", "ccdy0"))
 _SWING = ("swing_angle_horizontal", "swing_angle_vertical")
 _MOTION = tuple(_8IDI_KEYMAPS[key] for key in (*_STAGE[0], *_STAGE[1], *_SWING))
+
+logger = logging.getLogger(__name__)
 
 PartitionStatus = Literal["absent", "invalid", "complete"]
 
@@ -299,6 +302,14 @@ def _has_partition(f: h5py.File) -> bool:
     )
 
 
+def _problem(exc: Exception, fname: str) -> str:
+    """Why the partition is not restored; a named refusal speaks for itself."""
+    if isinstance(exc, ValueError):
+        return str(exc)
+    logger.warning("cannot restore the partition of %s", fname, exc_info=exc)
+    return f"cannot read the partition or mask of {fname}: {exc}"
+
+
 def read_result_partition(
     fname: str, image_shape: tuple[int, int]
 ) -> tuple[PartitionStatus, str | None, PartitionFile | None]:
@@ -308,8 +319,8 @@ def read_result_partition(
             return "absent", None, None
         try:
             record = _parse_result_group(f[_QMAP], image_shape)
-        except PartitionValidationError as exc:
-            return "invalid", str(exc), None
+        except Exception as exc:  # optional restore: never lose the image
+            return "invalid", _problem(exc, fname), None
     return "complete", None, record
 
 
@@ -389,8 +400,8 @@ class XPCSResultReader(FileReader):
                     if _has_partition(f):
                         return "invalid", _UNCONFIRMED, None
                 _read_mask(f, shape)
-            except ValueError as exc:
-                return "invalid", str(exc), None
+            except Exception as exc:  # optional restore: never lose the image
+                return "invalid", _problem(exc, self.fname), None
         return read_result_partition(self.fname, shape)
 
     def get_scattering(
@@ -428,7 +439,7 @@ class XPCSResultReader(FileReader):
                 swing = _swing_attrs(f[_QMAP])
             try:
                 mask = _read_mask(f, _image_dataset(f)[1])
-            except ValueError:  # already the partition's problem; never passed on
+            except Exception:  # already the partition's problem; never passed on
                 mask = None
         pixel_size = values["pixel_size"] / divisor
         distance = values["detector_distance"] / divisor
