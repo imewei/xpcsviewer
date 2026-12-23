@@ -53,7 +53,10 @@ def corrupt(rec, bad):
         "energy": ("energy_kev", rec.geometry["energy_kev"] + 1.0),
         "stype": ("stype", "Reflection"),
     }[bad]
-    return dataclasses.replace(rec, geometry={**rec.geometry, key: value})
+    geometry = {**rec.geometry, key: value}
+    if bad == "stype":  # valid as a Reflection record, so the stype check refuses it
+        geometry |= {"alpha_i_deg": 0.2, "specular_x": 3.0, "specular_y": 1.0}
+    return dataclasses.replace(rec, geometry=geometry)
 
 
 def mask_one_pixel(kernel):
@@ -95,7 +98,7 @@ def test_ordinary_record_has_no_restored_unknown_and_restores(kernel_6x7, record
         ("pixel_size", "pixel_size"),
         ("detector_distance", "detector_distance"),
         ("energy", "energy"),
-        ("stype", "stype"),
+        ("stype", "stype: saved 'Reflection', loaded 'Transmission'"),
         ("unknown_map_name", "map_names"),
         ("blemish_differs", "blemish"),
     ],
@@ -403,3 +406,17 @@ def test_a_saved_record_does_not_share_the_marker_list(kernel_6x7, record_6x7):
     )
     kernel_6x7.build_partition_record().attrs["restored_unknown"].append("mine")
     assert kernel_6x7.restored_attrs["restored_unknown"] == ["partition_options"]
+
+
+def test_restoring_a_reflection_partition_is_refused():
+    kernel = SimpleMaskKernel()
+    kernel.read_data(
+        np.full((120, 140), 10.0),
+        dict(GEOM_6X7, stype="Reflection", bcx=100.0, bcy=100.0)
+        | {"alpha_i_deg": 0.2, "specular_x": 105.0, "specular_y": 50.0},
+    )
+    kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    record, partition = kernel.build_partition_record(), kernel.new_partition
+    with pytest.raises(ValueError, match="stype: restoring a Reflection partition"):
+        kernel.restore_partition(record)
+    assert kernel.new_partition is partition and kernel.restored_attrs is None

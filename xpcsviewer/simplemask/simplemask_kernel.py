@@ -347,9 +347,7 @@ class SimpleMaskKernel:
         if saved != stype:
             raise ValueError(f"stype: saved {saved!r}, loaded {stype!r}")
         if stype != "Transmission":
-            raise ValueError(
-                f"stype: a saved partition records no {stype} geometry to compare"
-            )
+            raise ValueError(f"stype: restoring a {stype} partition is not supported")
         x, y = self.display_center()
         metadata = self.metadata
         # field, saved, loaded, rtol, atol
@@ -1042,20 +1040,22 @@ class SimpleMaskKernel:
         attrs["geometry_source"] = json.dumps(self.geometry_source(), sort_keys=True)
         if "source_frames" in self.metadata:
             attrs["source_frames"] = json.dumps(self.metadata["source_frames"])
+        stype = str(self.metadata.get("stype", "Transmission"))
+        reflection = stype == "Reflection"
         geometry = {
             "beam_center_x": float(partition["beam_center_x"]),
             "beam_center_y": float(partition["beam_center_y"]),
             "pixel_size_m": float(partition["pixel_size"]) / 1000.0,
             "detector_distance_m": float(partition["detector_distance"]) / 1000.0,
             "energy_kev": float(partition["energy"]),
-            "stype": str(self.metadata.get("stype", "Transmission")),
-            "swing_angle_horizontal": float(
-                self.metadata.get("swing_angle_horizontal") or 0.0
-            ),
-            "swing_angle_vertical": float(
-                self.metadata.get("swing_angle_vertical") or 0.0
-            ),
+            "stype": stype,
         }
+        # The reflection Q-map has no swing, so the centre above is the stored one.
+        for key in ("swing_angle_horizontal", "swing_angle_vertical"):
+            geometry[key] = 0.0 if reflection else float(self.metadata.get(key) or 0.0)
+        if reflection:
+            for key in ("alpha_i_deg", "specular_x", "specular_y"):
+                geometry[key] = float(self.metadata[key])
         return PartitionFile(
             mask=np.asarray(partition["mask"]).astype(np.uint8),
             blemish=np.asarray(partition["blemish"]).astype(np.uint8),

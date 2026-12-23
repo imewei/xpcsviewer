@@ -19,6 +19,7 @@ import numpy as np
 
 from ...partition_file import (
     _PARTITION_DATASETS,
+    _REFLECTION_DATASETS,
     PartitionFile,
     _length_conversion,
     parse_partition_group,
@@ -219,7 +220,7 @@ def _parse_result_group(
 ) -> PartitionFile:
     """Parse ``/xpcs/qmap``, adding only what a result file may lack."""
     # On the file's own group: a copy could turn an unreadable source into fill.
-    for name in _PARTITION_DATASETS:
+    for name in (*_PARTITION_DATASETS, *_REFLECTION_DATASETS):
         if group.get(name, getlink=True) is None:
             continue
         what = f"{name} ({group.name}/{name}) in {group.file.filename}"

@@ -31,11 +31,11 @@ from matplotlib.font_manager import FontProperties
 
 from xpcsviewer.simplemask.partition_file import (
     _GEOMETRY_KEYS,
-    LAYOUT_VERSION,
     PartitionFile,
     _decode,
     _is_text,
     _loads_unique,
+    layout_version_of,
     partition_digest,
     validate_partition,
 )
@@ -198,7 +198,8 @@ def describe_frames(
 def for_report(record: PartitionFile) -> PartitionFile:
     """A copy of an unsaved record with the layout version the writer would store."""
     return dataclasses.replace(
-        record, attrs={**record.attrs, "layout_version": LAYOUT_VERSION}
+        record,
+        attrs={**record.attrs, "layout_version": layout_version_of(record)},
     )
 
 

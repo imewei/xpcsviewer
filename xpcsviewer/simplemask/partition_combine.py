@@ -215,6 +215,10 @@ def _check_pair(
         va, vb = tuple(getattr(a, field)), tuple(getattr(b, field))
         if va != vb:
             raise _fail(f"{field} differ: {va} in {na} vs {vb} in {nb}")
+    # Before layout_version and the other keys, which only follow from it.
+    sa, sb = a.geometry["stype"], b.geometry["stype"]
+    if sa != sb:
+        raise _fail(f"stype: {sa} in {na} vs {sb} in {nb}")
     la, lb = a.attrs.get("layout_version"), b.attrs.get("layout_version")
     if la is not None and lb is not None and la != lb:
         raise _fail(f"layout_version: {la} in {na} vs {lb} in {nb}")

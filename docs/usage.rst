@@ -339,7 +339,9 @@ Combine two or more partition files whose masks do not overlap (for example the
 regions of one detector built separately) into one file. The inputs must share
 the detector shape, the map names and units, the ``phi_offset`` and
 ``symmetry_fold``, and every geometry field (text and swing angles exactly, other
-numbers within a relative tolerance of 1e-9). ``layout_version`` must match only
+numbers within a relative tolerance of 1e-9). That includes ``alpha_i_deg``,
+``specular_x`` and ``specular_y`` of reflection partitions, and a reflection
+partition cannot be combined with a transmission one. ``layout_version`` must match only
 where both inputs state one; an input without it (an upstream file) is accepted
 next to a versioned one. The second axis is judged on the stored data: the number
 of its bins and its stored bin-centre table (within the same tolerance: the
