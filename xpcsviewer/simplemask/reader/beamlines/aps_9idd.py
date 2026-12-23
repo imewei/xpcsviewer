@@ -80,7 +80,7 @@ def get_nexus_metadata(
 
     Returns:
         SI-unit metadata with ``beam_center_x``/``beam_center_y`` and
-        ``specular_x``/``specular_y`` in pixels (3 decimals).
+        ``specular_x``/``specular_y`` in pixels.
 
     Raises:
         FileNotFoundError: No metadata source holds every field.
@@ -114,7 +114,7 @@ def get_nexus_metadata(
         ("specular_y", "_spy", "detector_y", "_sp_det_y0"),
     ):
         shift = sign * (meta[stage] - meta[origin]) / pixel_size
-        meta[name] = round(meta[image] + shift, 3)
+        meta[name] = meta[image] + shift  # not rounded: float64 as computed
 
     return {key: value for key, value in meta.items() if not key.startswith("_")}
 

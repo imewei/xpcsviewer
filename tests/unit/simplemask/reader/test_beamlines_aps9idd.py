@@ -223,3 +223,8 @@ def test_reader_output_feeds_the_reflection_qmap(tmp_path, monkeypatch):
     assert kernel["swing_angle_horizontal"] == kernel["swing_angle_vertical"] == 0.0
     qmaps, _ = compute_qmap("Reflection", kernel)
     assert all(np.isfinite(q).all() and q.shape == (8, 10) for q in qmaps.values())
+
+
+def test_positions_keep_float64_precision(tmp_path):
+    md = get_nexus_metadata(write_9idd(tmp_path, _bcx=100.0000123))
+    assert md["beam_center_x"] == pytest.approx(100.0000123, rel=1e-12)
