@@ -19,8 +19,8 @@ def get_reader(beamline: str, fname: str, **kwargs: Any) -> FileReader:
     """Construct the reader registered for a beamline.
 
     Args:
-        beamline: A key of :data:`READERS` (``"APS_9IDD"`` and ``"NativeFiles"``
-            land in PR2/PR3).
+        beamline: A key of :data:`READERS`. The CLI offers only
+            :data:`SUPPORTED_BEAMLINES`.
         fname: Path to the data file.
         **kwargs: Additional arguments forwarded to the reader constructor
             (e.g., custom data_path for the format loader).

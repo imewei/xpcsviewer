@@ -43,7 +43,9 @@ def add_build_qmap_parser(
     )
     p.add_argument("raw", help="raw detector file (HDF5 image or frame stack)")
     p.add_argument("-o", "--output", required=True, help="partition file to write")
-    p.add_argument("--beamline", choices=tuple(beamlines.READERS), default="APS_8IDI")
+    p.add_argument(
+        "--beamline", choices=beamlines.SUPPORTED_BEAMLINES, default="APS_8IDI"
+    )
     p.add_argument("--begin-idx", type=int, default=0, help="first frame to average")
     p.add_argument(
         "--num-frames",

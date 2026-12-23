@@ -462,11 +462,10 @@ def test_raw_backed_save_keeps_an_absolute_alias_spelling(tmp_path):
     assert read_partition_file(out).source_file == via_alias
 
 
-def test_parser_choices_follow_the_live_registry(monkeypatch):
+def test_parser_choices_follow_the_supported_list(monkeypatch):
     from xpcsviewer.constants import beamlines
 
-    monkeypatch.setitem(beamlines.READERS, "FAKE", beamlines.READERS["APS_8IDI"])
-    monkeypatch.delitem(beamlines.READERS, "APS_8IDI")
+    monkeypatch.setattr(beamlines, "SUPPORTED_BEAMLINES", ("FAKE",))
     p = argparse.ArgumentParser()
     add_build_qmap_parser(p.add_subparsers(dest="cmd"))
     with pytest.raises(SystemExit):

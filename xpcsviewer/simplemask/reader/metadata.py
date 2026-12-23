@@ -29,17 +29,19 @@ def has_nexus_fields(
     fname: str, keymap: dict[str, str], optional_fields: list[str] | None = None
 ) -> bool:
     """Return True if ``fname`` is an HDF5 file containing every required field."""
-    if not h5py.is_hdf5(fname):
-        return False
+    return h5py.is_hdf5(fname) and not _missing_fields(fname, keymap, optional_fields)
 
+
+def _missing_fields(
+    fname: str, keymap: dict[str, str], optional_fields: list[str] | None = None
+) -> list[str]:
+    """``key (path)`` of each required field that ``fname`` does not hold."""
     optional_set: set[str] = set(optional_fields or ())
-    with h5py.File(fname, "r") as f:
-        for key, hdf_path in keymap.items():
-            if key in optional_set:
-                continue
-            if hdf_path not in f:
-                return False
-    return True
+    required = {k: p for k, p in keymap.items() if k not in optional_set}
+    if h5py.is_hdf5(fname):
+        with h5py.File(fname, "r") as f:
+            required = {k: p for k, p in required.items() if p not in f}
+    return [f"{key} ({path})" for key, path in required.items()]
 
 
 def read_keymap(
@@ -115,7 +117,8 @@ def read_nexus_metadata(
         tuple: ``(metadata_dict, meta_fname)``.
 
     Raises:
-        FileNotFoundError: If no source has all required fields.
+        FileNotFoundError: If no source has all required fields; the message
+            names the missing ones.
     """
     if metadata_fname and inspected is not None:
         inspected.append(metadata_fname)
@@ -130,11 +133,20 @@ def read_nexus_metadata(
                 "falling back to automatic discovery",
                 metadata_fname,
             )
-        meta_fname = find_metadata_file(fname)
+        try:
+            meta_fname = find_metadata_file(fname)
+        except FileNotFoundError as exc:
+            missing = ", ".join(_missing_fields(fname, keymap, optional_fields))
+            raise FileNotFoundError(
+                f"no valid metadata: {fname} is missing {missing}, and {exc}"
+            ) from exc
         if inspected is not None:
             inspected.append(meta_fname)
         if not has_nexus_fields(meta_fname, keymap, optional_fields):
-            raise FileNotFoundError(f"No valid metadata found in {meta_fname}")
+            missing = ", ".join(_missing_fields(meta_fname, keymap, optional_fields))
+            raise FileNotFoundError(
+                f"No valid metadata found in {meta_fname}: missing {missing}"
+            )
 
     logger.info("using metadata file: %s", meta_fname)
     metadata = read_keymap(

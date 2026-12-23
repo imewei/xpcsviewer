@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-# beamline -> (module, class) of its FileReader; the one place a beamline is added.
+# beamline -> (module, class) of its FileReader; where a reader is registered.
 READERS: dict[str, tuple[str, str]] = {
     "APS_8IDI": ("xpcsviewer.simplemask.reader.beamlines.aps_8idi", "APS8IDIReader"),
+    "APS_9IDD": ("xpcsviewer.simplemask.reader.beamlines.aps_9idd", "APS9IDDReader"),
 }
 
-SUPPORTED_BEAMLINES: tuple[str, ...] = tuple(READERS)
+# Beamlines the CLI offers. Listed by hand: a reader can be registered before it
+# is exposed (9-ID-D waits for validation against a real file).
+SUPPORTED_BEAMLINES: tuple[str, ...] = ("APS_8IDI",)

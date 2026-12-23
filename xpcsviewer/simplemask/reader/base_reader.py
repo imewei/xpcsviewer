@@ -13,6 +13,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
+from .formats import HdfDataset, ScatteringDataset
 from .io_utils import file_ids, with_real_paths
 
 logger = logging.getLogger(__name__)
@@ -181,3 +182,49 @@ class FileReader(abc.ABC):
     @abc.abstractmethod
     def _get_metadata(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         raise NotImplementedError
+
+
+class LoaderReader(FileReader):
+    """A :class:`FileReader` whose image comes from a format loader."""
+
+    def __init__(self, fname: str, loader: ScatteringDataset) -> None:
+        super().__init__(fname)
+        self.loader = loader
+        # Detector shape from the format loader's inspected dataset shape
+        # (not NeXus metadata). Provisional: FileReader.prepare_data()
+        # overwrites this with the actual decoded scattering-image shape
+        # once get_scattering() runs, so this value only matters if
+        # something reads .shape before prepare_data() is called.
+        self.shape = tuple(loader.det_size)  # type: ignore[assignment]
+
+    @property
+    def frame_count(self) -> int | None:
+        """Return the number of frames in an HDF5 stack."""
+        return self.loader.frame_count if isinstance(self.loader, HdfDataset) else None
+
+    @property
+    def _data_inputs(self) -> tuple[str, ...]:
+        """External-link targets and virtual-dataset sources, as last read."""
+        return self.loader.backing_files
+
+    @property
+    def inputs_complete(self) -> bool:
+        """False when data or metadata come from virtual datasets or unresolved
+        links (best effort)."""
+        return self.loader.inputs_complete and super().inputs_complete
+
+    @property
+    def averaged_frames(self) -> tuple[int, int, int] | None:
+        """Range of the stack average as the averaging read itself saw it."""
+        return self.loader.read_range if isinstance(self.loader, HdfDataset) else None
+
+    def get_scattering(self, **kwargs: Any) -> Any:
+        """Get scattering data from the loader.
+
+        Args:
+            **kwargs: Additional arguments passed to the loader.
+
+        Returns:
+            Scattering data array.
+        """
+        return self.loader.get_scattering(**kwargs)

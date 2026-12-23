@@ -5,8 +5,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from ..base_reader import FileReader
-from ..formats import HdfDataset, get_format_loader
+from ..base_reader import LoaderReader
+from ..formats import get_format_loader
 from ..metadata import read_nexus_metadata
 
 logger = logging.getLogger(__name__)
@@ -92,7 +92,7 @@ def get_nexus_metadata(
     return meta
 
 
-class APS8IDIReader(FileReader):
+class APS8IDIReader(LoaderReader):
     """Reader for APS 8-ID-I beamline transmission SAXS/XPCS data."""
 
     def __init__(self, fname: str, **kwargs: Any) -> None:
@@ -103,51 +103,12 @@ class APS8IDIReader(FileReader):
             **kwargs: Additional arguments forwarded to the format loader
                 (e.g., custom data_path).
         """
-        super().__init__(fname)
-        self.ftype: str = "APS_8IDI"
-        self.stype: str = "Transmission"
         # **kwargs forwarded to the format loader (e.g. a future custom
         # data_path override) -- get_reader() passes **kwargs through here,
         # so this constructor must accept and forward them, not swallow them.
-        self.loader = get_format_loader(fname, **kwargs)
-        # Detector shape from the format loader's inspected dataset shape
-        # (not NeXus metadata). Provisional: FileReader.prepare_data()
-        # overwrites this with the actual decoded scattering-image shape
-        # once get_scattering() runs, so this value only matters if
-        # something reads .shape before prepare_data() is called.
-        self.shape = tuple(self.loader.det_size)  # type: ignore[assignment]
-
-    @property
-    def frame_count(self) -> int | None:
-        """Return the number of frames in an HDF5 stack."""
-        return self.loader.frame_count if isinstance(self.loader, HdfDataset) else None
-
-    @property
-    def _data_inputs(self) -> tuple[str, ...]:
-        """External-link targets and virtual-dataset sources, as last read."""
-        return self.loader.backing_files
-
-    @property
-    def inputs_complete(self) -> bool:
-        """False when data or metadata come from virtual datasets or unresolved
-        links (best effort)."""
-        return self.loader.inputs_complete and super().inputs_complete
-
-    @property
-    def averaged_frames(self) -> tuple[int, int, int] | None:
-        """Range of the stack average as the averaging read itself saw it."""
-        return self.loader.read_range if isinstance(self.loader, HdfDataset) else None
-
-    def get_scattering(self, **kwargs: Any) -> Any:
-        """Get scattering data from the loader.
-
-        Args:
-            **kwargs: Additional arguments passed to the loader.
-
-        Returns:
-            Scattering data array.
-        """
-        return self.loader.get_scattering(**kwargs)
+        super().__init__(fname, get_format_loader(fname, **kwargs))
+        self.ftype: str = "APS_8IDI"
+        self.stype: str = "Transmission"
 
     def _get_metadata(self, metadata_fname: str | None = None) -> dict[str, Any]:
         """Get metadata for this file.

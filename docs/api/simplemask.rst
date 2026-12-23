@@ -225,8 +225,10 @@ Raw File Reader
 ================
 
 Qt-free reader stack for loading raw detector files directly (bypassing
-pre-processed XPCS HDF5 output), dispatched by beamline. Only ``APS_8IDI``
-is wired up; ``APS_9IDD`` and native-format readers are planned follow-ups.
+pre-processed XPCS HDF5 output), dispatched by beamline. The GUI and CLI offer
+``APS_8IDI``. The ``APS_9IDD`` (reflection) reader is registered but not yet
+offered: its geometry awaits validation against a real file. Native-format
+readers are a planned follow-up.
 
 .. automodule:: xpcsviewer.simplemask.reader
    :members:
@@ -236,7 +238,15 @@ is wired up; ``APS_9IDD`` and native-format readers are planned follow-ups.
    :members:
    :no-index:
 
+.. autoclass:: xpcsviewer.simplemask.reader.base_reader.LoaderReader
+   :members:
+   :no-index:
+
 .. autoclass:: xpcsviewer.simplemask.reader.beamlines.aps_8idi.APS8IDIReader
+   :members:
+   :no-index:
+
+.. autoclass:: xpcsviewer.simplemask.reader.beamlines.aps_9idd.APS9IDDReader
    :members:
    :no-index:
 
