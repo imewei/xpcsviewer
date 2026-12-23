@@ -6,7 +6,7 @@ import pytest
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 
 
-def _reflection_kernel():
+def _reflection_kernel(**extra):
     kernel = SimpleMaskKernel()
     kernel.read_data(
         np.ones((100, 120)),
@@ -20,6 +20,7 @@ def _reflection_kernel():
             "alpha_i_deg": 0.2,
             "specular_x": 60.0,
             "specular_y": 20.0,
+            **extra,
         },
     )
     return kernel
@@ -37,3 +38,11 @@ def test_manual_centre_stays_available_in_reflection():
     kernel = _reflection_kernel()
     kernel.set_display_center(61.0, 71.0, source="user")
     assert kernel.display_center() == pytest.approx((61.0, 71.0))
+
+
+def test_reflection_centre_has_no_swing_shift():
+    # the reflection Q-map ignores swing, so the centre must not be moved by it
+    kernel = _reflection_kernel(swing_angle_horizontal=0.1, swing_angle_vertical=0.1)
+    assert kernel.display_center() == (60.0, 70.0)
+    kernel.set_display_center(61.0, 71.0, source="user")
+    assert kernel.get_center() == (61.0, 71.0)

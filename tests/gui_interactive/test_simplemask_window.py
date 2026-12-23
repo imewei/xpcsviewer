@@ -2276,6 +2276,25 @@ def test_ring_tools_disabled_in_reflection_and_stay_disabled_after_edits(
     assert w.btn_swap_xy.isEnabled()  # an explicit user choice stays available
 
 
+@pytest.mark.parametrize("fixture", ["reflection_window", "transmission_window"])
+def test_generate_redraws_the_shown_qmap(request, fixture):
+    w = request.getfixturevalue(fixture)
+    w.action_toggle_qmap.trigger()
+    w.spin_energy.setValue(w.spin_energy.value() + 1.0)
+    w._on_generate_qmap()
+    expected = np.where(w.kernel.mask, w.kernel.qmap["q"], np.nan)
+    np.testing.assert_array_equal(w.image_view.imageItem.image, expected)
+
+
+def test_generate_moves_the_centre_marker(transmission_window):
+    w = transmission_window
+    w.action_show_center.setChecked(True)
+    before = w.image_view.roi_items["center"].getData()[0][0]
+    w.spin_bcx.setValue(w.spin_bcx.value() + 5.0)
+    w._on_generate_qmap()
+    assert w.image_view.roi_items["center"].getData()[0][0] == before + 5.0
+
+
 def test_empty_window_ring_tools_are_safe(window):
     w = window  # kernel is None: nothing loaded
     assert w._ring_tools_allowed() is True

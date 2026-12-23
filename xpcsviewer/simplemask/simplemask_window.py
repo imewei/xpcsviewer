@@ -1591,6 +1591,11 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 )
         else:
             self.status_bar.showMessage("Q-map generation failed")
+        # Both are drawn from the geometry just committed. The plain image is not,
+        # and redrawing it would reset its levels.
+        if self._show_qmap_overlay:
+            self._render_display()
+        self._draw_center_marker()
         if moved:
             self._note_beamstop_left_behind()
 

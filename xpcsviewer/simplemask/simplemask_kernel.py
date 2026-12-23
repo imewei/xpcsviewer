@@ -1808,6 +1808,8 @@ class SimpleMaskKernel:
 
     def _swing_shift(self) -> tuple[float, float]:
         """``D * tan(swing) / pixel`` per axis: display minus metadata centre."""
+        if self.metadata.get("stype") == "Reflection":
+            return (0.0, 0.0)  # the reflection Q-map has no swing
         swing_h = float(self.metadata.get("swing_angle_horizontal") or 0.0)
         swing_v = float(self.metadata.get("swing_angle_vertical") or 0.0)
         if swing_h == 0.0 and swing_v == 0.0:
