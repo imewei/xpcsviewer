@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import glob
 import logging
+import math
 import os
 
 import h5py
@@ -168,3 +169,40 @@ def read_nexus_metadata(
     )
     metadata["meta_fname"] = meta_fname
     return metadata, meta_fname
+
+
+def real_scalar(value: object, what: str) -> float:
+    """``value`` as a float64, refusing anything but a finite real number.
+
+    Args:
+        value: What was read.
+        what: The field and file, for the message.
+
+    Raises:
+        InvalidMetadataError: ``value`` is a boolean, text, an array or not finite.
+    """
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float, np.integer, np.floating))
+        or not math.isfinite(value)
+    ):
+        raise InvalidMetadataError(
+            f"{what} must be a finite real scalar, got {value!r}"
+        )
+    return float(value)
+
+
+def require_stored(dataset: h5py.Dataset, what: str) -> None:
+    """Refuse a dataset HDF5 may answer with a fill value.
+
+    That is one never written, and a virtual one whose source is missing or partly
+    written. External storage is left to HDF5, which fails on a missing raw file.
+
+    Raises:
+        InvalidMetadataError: The dataset is virtual or has no stored value.
+    """
+    stored = dataset.external or dataset.id.get_storage_size()
+    if dataset.is_virtual or not stored:
+        raise InvalidMetadataError(
+            f"{what} is virtual or was never written; HDF5 may answer with a fill value"
+        )

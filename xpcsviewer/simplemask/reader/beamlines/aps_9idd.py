@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 import h5py
-import numpy as np
 
 from ..base_reader import LoaderReader
 from ..exceptions import InvalidMetadataError
 from ..formats import HdfDataset
-from ..metadata import read_nexus_metadata
+from ..metadata import read_nexus_metadata, real_scalar, require_stored
 
 # Metadata key -> NeXus HDF5 path. Keys prefixed with "_" are intermediate.
 METADATA_KEYMAPS: dict[str, str] = {
@@ -52,20 +50,6 @@ def get_stage_sign(orientation: float) -> int:
     )
 
 
-def _real_scalar(value: object, key: str, meta_fname: object) -> float:
-    """``value`` as a float64, refusing anything but a finite real number."""
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float, np.integer, np.floating))
-        or not math.isfinite(value)
-    ):
-        raise InvalidMetadataError(
-            f"{key} ({METADATA_KEYMAPS[key]}) in {meta_fname} must be a finite "
-            f"real scalar, got {value!r}"
-        )
-    return float(value)
-
-
 def get_nexus_metadata(
     fname: str,
     metadata_fname: str | None = None,
@@ -98,18 +82,10 @@ def get_nexus_metadata(
     )
     with h5py.File(str(meta_fname), "r") as f:
         for key, path in METADATA_KEYMAPS.items():
-            dset = f[path]
-            # HDF5 answers with a fill value for a dataset never written, and for
-            # a virtual one whose source is missing or partly written. External
-            # storage is left to HDF5, which fails on a missing raw file.
-            stored = dset.external or dset.id.get_storage_size()
-            if dset.is_virtual or not stored:
-                raise InvalidMetadataError(
-                    f"{key} ({path}) in {meta_fname} is virtual or was never "
-                    "written; HDF5 may answer with a fill value"
-                )
+            require_stored(f[path], f"{key} ({path}) in {meta_fname}")
     meta: dict[str, Any] = {
-        key: _real_scalar(raw[key], key, meta_fname) for key in METADATA_KEYMAPS
+        key: real_scalar(raw[key], f"{key} ({path}) in {meta_fname}")
+        for key, path in METADATA_KEYMAPS.items()
     }
     meta["meta_fname"] = meta_fname
 

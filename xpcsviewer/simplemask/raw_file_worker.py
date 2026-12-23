@@ -10,14 +10,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, Literal, TypedDict
 
 import numpy as np
 
+from xpcsviewer.simplemask.partition_file import PartitionFile
 from xpcsviewer.simplemask.qmap import compute_qmap
-from xpcsviewer.simplemask.reader import get_reader
 from xpcsviewer.simplemask.reader.adapter import to_kernel_metadata
+from xpcsviewer.simplemask.reader.beamlines.xpcs_result import XPCSResultReader
 from xpcsviewer.simplemask.reader.exceptions import RawDataReadError
+from xpcsviewer.simplemask.reader.file_handler import get_handler
 from xpcsviewer.simplemask.reader.formats import HdfDataset, get_format_loader
 from xpcsviewer.threading.async_workers import BaseAsyncWorker
 
@@ -41,6 +43,12 @@ class RawLoad(TypedDict):
     # unresolved links).
     inputs_complete: bool
     qmap_result: tuple[dict[str, np.ndarray], dict[str, str]]
+    # The partition a result file carries; None, "absent", None, None otherwise.
+    saved_partition: PartitionFile | None
+    partition_status: Literal["absent", "invalid", "complete"]
+    partition_problem: str | None
+    # "/xpcs/qmap" or "/entry/instrument": where a result file's geometry came from.
+    geometry_group: str | None
 
 
 class RawFileLoadResult(RawLoad):
@@ -107,7 +115,7 @@ def load_raw_average(
     source_path = str(Path(path).absolute())
     try:
         cancelled()
-        reader = get_reader(beamline, source_path)
+        reader = get_handler(beamline, source_path)
         reader.prepare_data(
             begin_idx=begin_idx,
             num_frames=num_frames,
@@ -156,6 +164,14 @@ def load_raw_average(
         input_paths = reader.input_paths
         input_ids = reader.input_ids
         inputs_complete = reader.inputs_complete
+        saved_partition, partition_problem = None, None
+        partition_status: Literal["absent", "invalid", "complete"] = "absent"
+        geometry_group = None
+        if isinstance(reader, XPCSResultReader):
+            saved_partition = reader.saved_partition
+            partition_status = reader.partition_status
+            partition_problem = reader.partition_problem
+            geometry_group = reader.metadata["geometry_group"]
     except InterruptedError:
         raise
     except Exception as exc:
@@ -173,6 +189,10 @@ def load_raw_average(
         "input_ids": input_ids,
         "inputs_complete": inputs_complete,
         "qmap_result": qmap_result,
+        "saved_partition": saved_partition,
+        "partition_status": partition_status,
+        "partition_problem": partition_problem,
+        "geometry_group": geometry_group,
     }
 
 

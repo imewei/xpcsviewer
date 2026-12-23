@@ -95,4 +95,6 @@ def to_kernel_metadata(reader_metadata: dict[str, Any], stype: str) -> dict[str,
         ),
         "swing_angle_vertical": _swing_degrees(reader_metadata, "swing_angle_vertical"),
         **reflection,
+        # The file's own mask (result files); the kernel takes it as its base layer.
+        **({"mask": reader_metadata["mask"]} if "mask" in reader_metadata else {}),
     }

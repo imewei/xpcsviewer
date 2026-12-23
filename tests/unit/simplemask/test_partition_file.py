@@ -8,6 +8,7 @@ import h5py
 import numpy as np
 import pytest
 
+from tests.unit.simplemask._result_files import embedded
 from tests.unit.simplemask.conftest import FULL, symlink_or_skip
 from xpcsviewer.fileIO.g2_regroup import read_g2_regroup
 from xpcsviewer.simplemask.partition_file import (
@@ -412,14 +413,6 @@ def test_non_string_frame_note_is_refused(partitioned, tmp_path):
         f["/qmap"].attrs["source_frame_note"] = 7
     with pytest.raises(PartitionValidationError, match="source_frame_note"):
         read_partition_file(tmp_path / "p.h5")
-
-
-def embedded(src, tmp_path, name="result.h5"):
-    """Copy the /qmap group of a partition file to /xpcs/qmap of a result-like file."""
-    out = tmp_path / name
-    with h5py.File(src, "r") as f, h5py.File(out, "w") as g:
-        f.copy("qmap", g.create_group("xpcs"), name="qmap")
-    return out
 
 
 def parse_embedded(path, **kw):
