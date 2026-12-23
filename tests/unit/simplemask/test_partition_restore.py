@@ -7,7 +7,11 @@ import h5py
 import numpy as np
 import pytest
 
-from tests.unit.simplemask._result_files import GEOM_6X7, make_result_h5
+from tests.unit.simplemask._result_files import (
+    GEOM_6X7,
+    embed_partition_as_result,
+    make_result_h5,
+)
 from xpcsviewer.simplemask.partition_file import (
     read_partition_file,
     write_partition_file,
@@ -326,3 +330,28 @@ def test_rejected_mask_is_named_when_the_geometry_is_unconfirmed(tmp_path):
     assert "mask" not in res["metadata"]  # it was not applied
     assert res["partition_status"] == "invalid"
     assert "mask: /xpcs/qmap/mask" in res["partition_problem"]
+
+
+def test_unknown_provenance_survives_a_second_restore_from_a_result(tmp_path):
+    first = SimpleMaskKernel()
+    res = load_raw_average(make_result_h5(tmp_path), "APS_8IDI")  # versionless
+    first.read_data(res["scattering"], res["metadata"])
+    first.restore_partition(res["saved_partition"])
+    path, _ = embed_partition_as_result(first, tmp_path)
+    again = load_raw_average(path, "APS_8IDI")
+    assert again["partition_status"] == "complete", again["partition_problem"]
+    second = SimpleMaskKernel()
+    second.read_data(again["scattering"], again["metadata"])
+    second.restore_partition(again["saved_partition"])
+    assert second.restored_attrs["restored_unknown"] == ["partition_options"]
+    assert "partition_options" not in second.restored_attrs
+
+
+def test_a_restored_unknown_that_is_not_a_list_is_not_published(record_6x7, tmp_path):
+    attrs = {k: v for k, v in record_6x7.attrs.items() if k != "partition_options"}
+    bad = dataclasses.replace(
+        record_6x7, attrs={**attrs, "restored_unknown": "partition_options"}
+    )
+    with pytest.raises(PartitionValidationError, match="restored_unknown"):
+        write_partition_file(bad, tmp_path / "p.h5")
+    assert not (tmp_path / "p.h5").exists()

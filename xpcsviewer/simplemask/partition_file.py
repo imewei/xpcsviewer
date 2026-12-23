@@ -553,6 +553,8 @@ def _string_list(value: Any, name: str) -> list[str]:
 def _require_provenance(record: PartitionFile) -> None:
     """A new file always carries the layout's provenance (reading stays lenient,
     except about ``partition_options``)."""
+    if "restored_unknown" in record.attrs:  # a bare str would be split into letters
+        _string_list(record.attrs["restored_unknown"], "restored_unknown")
     for key in _REQUIRED_ATTRS:
         if _unknown_options(record.attrs, key):
             continue
