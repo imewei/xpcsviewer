@@ -27,6 +27,7 @@ from ..base_reader import FileReader
 from ..exceptions import InvalidMetadataError
 from ..io_utils import hdf5_inputs, link_files
 from ..metadata import real_scalar, require_stored
+from .aps_8idi import METADATA_KEYMAPS as _8IDI_KEYMAPS
 
 UNKNOWN_FRAMES_NOTE = "averaged image from an unknown number of frames"
 
@@ -52,6 +53,10 @@ _GEOMETRY = {
     },
 }
 _UNCONFIRMED = "geometry: the partition's own geometry is unconfirmed"
+# What the 8-ID-I reader corrects the recorded beam centre with: (position, reference)
+_STAGE = (("ccdx", "ccdx0"), ("ccdy", "ccdy0"))
+_SWING = ("swing_angle_horizontal", "swing_angle_vertical")
+_MOTION = tuple(_8IDI_KEYMAPS[key] for key in (*_STAGE[0], *_STAGE[1], *_SWING))
 
 PartitionStatus = Literal["absent", "invalid", "complete"]
 
@@ -76,7 +81,7 @@ def _swing_attrs(group: h5py.Group) -> tuple[float, float]:
         real_scalar(
             group.attrs.get(key, 0.0), f"{key} ({group.name}) in {group.file.filename}"
         )
-        for key in ("swing_angle_horizontal", "swing_angle_vertical")
+        for key in _SWING
     )
     return horizontal, vertical
 
@@ -86,6 +91,8 @@ def _image_dataset(f: h5py.File) -> tuple[h5py.Dataset, tuple[int, int]]:
     dataset = f.get(_IMAGE)
     if not isinstance(dataset, h5py.Dataset) or dataset.shape is None:
         raise ValueError(f"{_IMAGE} is missing from {f.filename}")
+    if not dataset.is_virtual:  # a virtual image only flags the inputs incomplete
+        require_stored(dataset, f"{_IMAGE} in {f.filename}")
     shape = dataset.shape
     if len(shape) == 2:
         return dataset, (shape[0], shape[1])
@@ -108,16 +115,56 @@ def _geometry_group(f: h5py.File) -> str:
     )
 
 
+def _read_number(f: h5py.File, path: str, what: str) -> float:
+    """The finite real scalar stored at ``path``."""
+    dataset = f.get(path)
+    if not isinstance(dataset, h5py.Dataset):
+        raise InvalidMetadataError(f"{what} is not a dataset or its link dangles")
+    require_stored(dataset, what)
+    return real_scalar(dataset[()], what)
+
+
+def _refuse_moved_detector(f: h5py.File) -> None:
+    """The ``/entry/instrument`` fallback takes the recorded beam centre as final and
+    no swing: refuse a file whose datasets show a moved or swung detector.
+
+    Raises:
+        InvalidMetadataError: A position differs from its reference, a flight-path
+            swing is not zero, or one of those values cannot be read.
+    """
+    values = {}
+    for key in (*_STAGE[0], *_STAGE[1], *_SWING):
+        path = _8IDI_KEYMAPS[key]
+        if path in f:
+            values[key] = _read_number(f, path, f"{key}: {path} in {f.filename}")
+    moved = [
+        f"{_8IDI_KEYMAPS[position]} = {values[position]!r} differs from "
+        f"{_8IDI_KEYMAPS[reference]} = {values[reference]!r}"
+        for position, reference in _STAGE
+        if position in values
+        and reference in values
+        and values[position] != values[reference]
+    ]
+    moved += [
+        f"{_8IDI_KEYMAPS[key]} = {values[key]!r} is not zero"
+        for key in _SWING
+        if values.get(key, 0.0) != 0.0
+    ]
+    if moved:
+        raise InvalidMetadataError(
+            f"{'; '.join(moved)} in {f.filename}: the {_ENTRY} fallback does not "
+            "correct the beam centre for a moved or swung detector"
+        )
+
+
 def _read_geometry(f: h5py.File, group: str) -> dict[str, float]:
     """The five scalars of ``group`` as stored (no unit conversion)."""
+    if group == _ENTRY:
+        _refuse_moved_detector(f)
     values = {}
     for key, path in _GEOMETRY[group].items():
         what = f"{key} ({path}) in {f.filename}"
-        dataset = f.get(path)
-        if not isinstance(dataset, h5py.Dataset):
-            raise InvalidMetadataError(f"{what} is not a dataset or its link dangles")
-        require_stored(dataset, what)
-        values[key] = real_scalar(dataset[()], what)
+        values[key] = _read_number(f, path, what)
         if key in ("energy", "detector_distance", "pixel_size") and values[key] <= 0:
             raise InvalidMetadataError(f"{what} must be positive, got {values[key]}")
     return values
@@ -146,6 +193,22 @@ def _read_mask(f: h5py.File, shape: tuple[int, int]) -> np.ndarray | None:
     if not np.isin(mask, (0, 1)).all():
         raise InvalidMetadataError(f"{what} must hold only 0 and 1")
     return mask
+
+
+def _squeeze_scalars(group: h5py.Group) -> None:
+    """One-element geometry scalars and swing attributes become true scalars, as
+    the geometry reader takes them; the parser wants shape ``()``."""
+    for name in _SCALARS:
+        dataset = group.get(name)
+        if isinstance(dataset, h5py.Dataset) and dataset.size == 1 and dataset.shape:
+            value, attrs = np.asarray(dataset[()]).reshape(()), dict(dataset.attrs)
+            del group[name]
+            group[name] = value
+            group[name].attrs.update(attrs)
+    for key in _SWING:
+        value = np.asarray(group.attrs.get(key))  # absent: shape ()
+        if value.size == 1 and value.ndim:
+            group.attrs[key] = value.reshape(())[()]
 
 
 def _parse_result_group(
@@ -180,6 +243,7 @@ def _parse_result_group(
                 group, mem, name="qmap", expand_soft=True, expand_external=True
             )
             copy = mem["qmap"]
+            _squeeze_scalars(copy)
             if "blemish" not in copy:
                 copy["blemish"] = np.ones(image_shape, np.uint8)
                 blemish_absent = True
@@ -226,19 +290,24 @@ def _parse_result_group(
     return dataclasses.replace(rec, attrs=attrs)
 
 
+def _has_partition(f: h5py.File) -> bool:
+    """Whether ``/xpcs/qmap`` holds a saved partition: either ROI map."""
+    group = f.get(_QMAP)
+    return isinstance(group, h5py.Group) and any(
+        group.get(name, getlink=True) is not None
+        for name in ("dynamic_roi_map", "static_roi_map")
+    )
+
+
 def read_result_partition(
     fname: str, image_shape: tuple[int, int]
 ) -> tuple[PartitionStatus, str | None, PartitionFile | None]:
     """Status, problem and record of the partition in ``fname``'s ``/xpcs/qmap``."""
     with h5py.File(fname, "r") as f:
-        group = f.get(_QMAP)
-        if not isinstance(group, h5py.Group) or not any(
-            group.get(name, getlink=True) is not None
-            for name in ("dynamic_roi_map", "static_roi_map")
-        ):
+        if not _has_partition(f):
             return "absent", None, None
         try:
-            record = _parse_result_group(group, image_shape)
+            record = _parse_result_group(f[_QMAP], image_shape)
         except PartitionValidationError as exc:
             return "invalid", str(exc), None
     return "complete", None, record
@@ -310,12 +379,15 @@ class XPCSResultReader(FileReader):
                     self._note(f, f"{_QMAP}/{name}")
             try:
                 shape = _image_dataset(f)[1]
-                if _geometry_group(f) != _QMAP:
-                    for path in _GEOMETRY[_ENTRY].values():
-                        self._note(f, path)
-                    return "invalid", _UNCONFIRMED, None
-                _read_geometry(f, _QMAP)
-                _swing_attrs(f[_QMAP])
+                if _geometry_group(f) == _QMAP:
+                    _read_geometry(f, _QMAP)
+                    _swing_attrs(f[_QMAP])
+                else:
+                    for path in (*_GEOMETRY[_ENTRY].values(), *_MOTION):
+                        if path in f:
+                            self._note(f, path)
+                    if _has_partition(f):
+                        return "invalid", _UNCONFIRMED, None
                 _read_mask(f, shape)
             except ValueError as exc:
                 return "invalid", str(exc), None

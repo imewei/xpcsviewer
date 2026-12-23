@@ -16,12 +16,15 @@ from xpcsviewer.simplemask.reader.beamlines.xpcs_result import (
     UNKNOWN_FRAMES_NOTE,
     XPCSResultReader,
 )
-from xpcsviewer.simplemask.reader.exceptions import InvalidMetadataError
+from xpcsviewer.simplemask.reader.exceptions import (
+    InvalidMetadataError,
+    RawDataReadError,
+)
 from xpcsviewer.simplemask.simplemask_kernel import GEOMETRY_KEYS, SimpleMaskKernel
 from xpcsviewer.simplemask.utils import PartitionValidationError
 from xpcsviewer.utils.export_guard import ExportCollisionError
 
-from .._result_files import embed_partition_as_result, make_result_h5
+from .._result_files import ENTRY_PATHS, embed_partition_as_result, make_result_h5
 
 BASE_READER_METADATA = {
     "energy": 11.0,
@@ -44,17 +47,32 @@ def test_reader_stype_is_instance_attribute(result_h5):
 def test_image_rank(tmp_path, shape, ok):
     path = make_result_h5(tmp_path, image_shape=shape)
     if ok:
-        assert XPCSResultReader(path).get_scattering().shape == (6, 7)
+        image = np.arange(42.0).reshape(6, 7)  # no flip or transpose leaves it alone
+        with h5py.File(path, "r+") as f:
+            f["/xpcs/temporal_mean/scattering_2d"][...] = image.reshape(shape)
+        np.testing.assert_array_equal(XPCSResultReader(path).get_scattering(), image)
+        res = load_raw_average(path, "APS_8IDI")
+        np.testing.assert_array_equal(res["scattering"], image)
     else:
         with pytest.raises(ValueError):
             XPCSResultReader(path).get_scattering()
 
 
 def test_partial_xpcs_qmap_scalars_fall_back_whole(tmp_path):
-    meta = XPCSResultReader(
-        make_result_h5(tmp_path, drop="energy", fallback=True)
-    ).get_metadata()
+    path = make_result_h5(tmp_path, drop="energy", fallback=True)
+    entry = {  # every value differs from the one under /xpcs/qmap
+        "beam_center_x": 4.0,
+        "beam_center_y": 1.5,
+        "energy": 11.0,
+        "detector_distance": 6.0,
+        "pixel_size": 80e-6,
+    }
+    with h5py.File(path, "r+") as f:
+        for key, value in entry.items():
+            f[ENTRY_PATHS[key]][()] = value
+    meta = XPCSResultReader(path).get_metadata()
     assert meta["geometry_group"] == "/entry/instrument"
+    assert {key: meta[key] for key in entry} == entry
 
 
 def test_no_geometry_anywhere_refuses(tmp_path):
@@ -81,6 +99,8 @@ def test_length_units(tmp_path, units, ok):
         assert XPCSResultReader(path).get_metadata()["pixel_size"] == pytest.approx(
             75e-6
         )
+        meta = XPCSResultReader(path).get_metadata()
+        assert meta["detector_distance"] == pytest.approx(5.0)
     else:
         with pytest.raises(ValueError, match="unit"):
             XPCSResultReader(path).get_metadata()
@@ -243,9 +263,14 @@ def test_result_geometry_is_all_file_provenance(result_h5):
     assert kernel.geometry_source() == {k: "file" for k in GEOMETRY_KEYS}
 
 
-def test_result_file_mask_reaches_kernel_metadata(result_h5):
-    res = load_raw_average(result_h5, "APS_8IDI")
-    np.testing.assert_array_equal(res["metadata"]["mask"], np.ones((6, 7)))
+def test_result_file_mask_reaches_kernel_metadata(tmp_path):
+    mask = np.ones((6, 7), np.uint8)
+    mask[1, 2] = 0
+    res = load_raw_average(make_result_h5(tmp_path, mask=mask), "APS_8IDI")
+    np.testing.assert_array_equal(res["metadata"]["mask"], mask)
+    kernel = SimpleMaskKernel()
+    kernel.read_data(res["scattering"], res["metadata"], qmap_result=res["qmap_result"])
+    np.testing.assert_array_equal(kernel.mask, mask.astype(bool))
 
 
 def test_adapter_passes_mask_through():
@@ -588,4 +613,132 @@ def test_a_one_element_geometry_array_is_a_scalar(tmp_path, shape):
     with h5py.File(path, "r+") as f:
         del f["/xpcs/qmap/energy"]
         f["/xpcs/qmap/energy"] = np.full(shape, 10.0)
-    assert XPCSResultReader(path).get_metadata()["energy"] == 10.0
+    reader = XPCSResultReader(path)
+    assert reader.get_metadata()["energy"] == 10.0
+    assert reader.partition_status == "complete", reader.partition_problem
+
+
+@pytest.mark.parametrize("shape", [(1,), (1, 1)])
+def test_one_element_scalars_and_swing_restore_the_partition(tmp_path, shape):
+    path = make_result_h5(tmp_path, units=("mm", "mm"), pixel_size=0.075)
+    with h5py.File(path, "r+") as f:
+        q = f["/xpcs/qmap"]
+        for key in SCALARS:
+            value, attrs = q[key][()], dict(q[key].attrs)
+            del q[key]
+            q[key] = np.full(shape, value)
+            q[key].attrs.update(attrs)
+        q.attrs["swing_angle_horizontal"] = np.full(shape, 0.5)
+    reader = XPCSResultReader(path)
+    assert reader.partition_status == "complete", reader.partition_problem
+    geometry = reader.saved_partition.geometry
+    assert geometry["pixel_size_m"] == pytest.approx(75e-6)
+    assert geometry["detector_distance_m"] == pytest.approx(5.0)
+    assert geometry["swing_angle_horizontal"] == 0.5
+
+
+# --- no saved partition is "absent", whatever group gave the geometry ---
+
+
+def test_fallback_geometry_without_a_saved_partition_is_absent(tmp_path):
+    reader = XPCSResultReader(make_result_h5(tmp_path, geometry="entry", maps=False))
+    assert (reader.partition_status, reader.partition_problem) == ("absent", None)
+
+
+def test_a_rejected_mask_is_reported_without_a_saved_partition(tmp_path):
+    path = make_result_h5(tmp_path, maps=False)
+    with h5py.File(path, "r+") as f:
+        f["/xpcs/qmap/mask"] = np.ones((6, 7), np.float32)
+    reader = XPCSResultReader(path)
+    assert reader.partition_status == "invalid" and "mask" in reader.partition_problem
+
+
+# --- the fallback takes the recorded centre as final: a moved detector is refused ---
+
+MOTION = {
+    "position_x": "/entry/instrument/detector_1/position_x",
+    "position_y": "/entry/instrument/detector_1/position_y",
+    "beam_center_position_x": "/entry/instrument/detector_1/beam_center_position_x",
+    "beam_center_position_y": "/entry/instrument/detector_1/beam_center_position_y",
+    "flightpath_swing": "/entry/instrument/detector_1/flightpath_swing",
+    "flightpath_swing_vertical": "/entry/instrument/detector_1/flightpath_swing_vertical",
+}
+AT_REFERENCE = {
+    "position_x": 0.12,
+    "position_y": -0.03,
+    "beam_center_position_x": 0.12,
+    "beam_center_position_y": -0.03,
+    "flightpath_swing": 0.0,
+    "flightpath_swing_vertical": 0.0,
+}
+
+
+def _fallback_with(tmp_path, values):
+    path = make_result_h5(tmp_path, geometry="entry", maps=False)
+    with h5py.File(path, "r+") as f:
+        for name, value in values.items():
+            f[MOTION[name]] = value
+    return path
+
+
+@pytest.mark.parametrize("values", [{}, AT_REFERENCE], ids=["absent", "at-reference"])
+def test_fallback_loads_when_nothing_moved(tmp_path, values):
+    res = load_raw_average(_fallback_with(tmp_path, values), "APS_8IDI")
+    assert res["geometry_group"] == "/entry/instrument"
+    assert (res["metadata"]["bcx"], res["metadata"]["bcy"]) == (3.0, 2.5)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["position_x", "position_y", "flightpath_swing", "flightpath_swing_vertical"],
+)
+def test_fallback_refuses_a_moved_or_swung_detector(tmp_path, name):
+    moved = AT_REFERENCE[name] + 0.001
+    path = _fallback_with(tmp_path, {**AT_REFERENCE, name: moved})
+    with pytest.raises(InvalidMetadataError) as info:
+        XPCSResultReader(path).get_metadata()
+    message = str(info.value)
+    for part in (MOTION[name], repr(moved), os.path.basename(path)):
+        assert part in message
+    if name.startswith("position"):
+        reference = f"beam_center_{name}"
+        assert MOTION[reference] in message
+        assert repr(AT_REFERENCE[reference]) in message
+
+
+@pytest.mark.parametrize("name", list(MOTION))
+@pytest.mark.parametrize(
+    "bad",
+    [float("nan"), "0", [0.0, 0.0], None],
+    ids=["nan", "text", "vector", "dangling"],
+)
+def test_fallback_refuses_unreadable_motion_values(tmp_path, name, bad):
+    path = _fallback_with(tmp_path, AT_REFERENCE)
+    with h5py.File(path, "r+") as f:
+        del f[MOTION[name]]
+        f[MOTION[name]] = h5py.ExternalLink("gone.h5", "/v") if bad is None else bad
+    with pytest.raises(InvalidMetadataError, match=name):
+        XPCSResultReader(path).get_metadata()
+
+
+def test_motion_datasets_read_by_the_fallback_are_inputs(tmp_path):
+    path = _fallback_with(tmp_path, AT_REFERENCE)
+    with h5py.File(tmp_path / "stage.h5", "w") as other:
+        other["v"] = AT_REFERENCE["position_x"]
+    with h5py.File(path, "r+") as f:
+        del f[MOTION["position_x"]]
+        f[MOTION["position_x"]] = h5py.ExternalLink("stage.h5", "/v")
+    res = load_raw_average(path, "APS_8IDI")
+    assert str(tmp_path / "stage.h5") in res["input_paths"]
+
+
+# --- an image HDF5 would fill in ---
+
+
+def test_an_image_never_written_is_refused(tmp_path):
+    path = make_result_h5(tmp_path, maps=False)
+    _replace(path, "/xpcs/temporal_mean/scattering_2d", shape=(1, 6, 7), dtype="f8")
+    with pytest.raises(ValueError, match="scattering_2d.*never written"):
+        XPCSResultReader(path).get_scattering()
+    with pytest.raises(RawDataReadError, match="scattering_2d"):
+        load_raw_average(path, "APS_8IDI")

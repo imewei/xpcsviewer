@@ -1,4 +1,5 @@
-# tests/unit/simplemask/reader/test_file_handler.py (header)
+"""Content dispatch of the mask editor's raw files."""
+
 import h5py
 import pytest
 
