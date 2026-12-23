@@ -355,3 +355,16 @@ def test_a_restored_unknown_that_is_not_a_list_is_not_published(record_6x7, tmp_
     with pytest.raises(PartitionValidationError, match="restored_unknown"):
         write_partition_file(bad, tmp_path / "p.h5")
     assert not (tmp_path / "p.h5").exists()
+
+
+def test_a_marker_the_file_already_lists_survives_restore_and_resave(tmp_path):
+    path = make_result_h5(tmp_path)  # versionless, so it also lacks the options
+    with h5py.File(path, "r+") as f:
+        f["/xpcs/qmap"].attrs["restored_unknown"] = ["another_marker"]
+    res = load_raw_average(path, "APS_8IDI")
+    kernel = SimpleMaskKernel()
+    kernel.read_data(res["scattering"], res["metadata"])
+    kernel.restore_partition(res["saved_partition"])
+    kernel.save_partition(str(tmp_path / "p.h5"))
+    back = read_partition_file(tmp_path / "p.h5")
+    assert back.attrs["restored_unknown"] == ["partition_options", "another_marker"]

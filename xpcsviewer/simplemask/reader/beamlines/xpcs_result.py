@@ -289,7 +289,10 @@ def _parse_result_group(
     # A re-saved restore of unknown provenance already lists what it never had.
     listed = rec.attrs.get("restored_unknown", [])
     attrs = {k: v for k, v in rec.attrs.items() if k != "content_sha256"}
-    attrs["restored_unknown"] = [n for n in absent if absent[n] or n in listed]
+    attrs["restored_unknown"] = [
+        *(n for n in absent if absent[n] or n in listed),
+        *(n for n in listed if n not in absent),  # never drop a marker
+    ]
     return dataclasses.replace(rec, attrs=attrs)
 
 
