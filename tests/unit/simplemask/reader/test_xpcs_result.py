@@ -433,7 +433,7 @@ def _virtual(path, name, source, shape, dtype):
         {"data": float("nan")},
         {"data": float("inf")},
         {"data": True},
-        {"data": [1.0]},
+        {"data": [1.0, 2.0]},
         {"data": "5"},
         {"shape": (), "dtype": "f8"},  # never written: HDF5 would answer 0.0
     ],
@@ -579,3 +579,13 @@ def test_dangling_extra_links_in_a_versionless_group_are_ignored(tmp_path):
     reader = XPCSResultReader(path)
     assert reader.partition_status == "complete", reader.partition_problem
     assert reader.inputs_complete is False  # a link leads nowhere
+
+
+@pytest.mark.parametrize("shape", [(1,), (1, 1)])
+def test_a_one_element_geometry_array_is_a_scalar(tmp_path, shape):
+    # as 8-ID-I and upstream read it
+    path = make_result_h5(tmp_path)
+    with h5py.File(path, "r+") as f:
+        del f["/xpcs/qmap/energy"]
+        f["/xpcs/qmap/energy"] = np.full(shape, 10.0)
+    assert XPCSResultReader(path).get_metadata()["energy"] == 10.0

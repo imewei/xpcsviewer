@@ -179,8 +179,11 @@ def real_scalar(value: object, what: str) -> float:
         what: The field and file, for the message.
 
     Raises:
-        InvalidMetadataError: ``value`` is a boolean, text, an array or not finite.
+        InvalidMetadataError: ``value`` is a boolean, text, an array of more than
+            one element or not finite.
     """
+    if isinstance(value, np.ndarray) and value.size == 1:  # (1,) is a scalar too
+        value = value.reshape(-1)[0]
     if (
         isinstance(value, bool)
         or not isinstance(value, (int, float, np.integer, np.floating))
