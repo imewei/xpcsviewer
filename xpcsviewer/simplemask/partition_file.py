@@ -716,13 +716,11 @@ def _read_strings(group: h5py.Group, name: str, shape: tuple[int, ...]) -> Any:
 
 
 def _check_unit(group: h5py.Group, name: str, expected: str) -> None:
-    """A versioned file stores exactly ``expected`` as the unit of ``name``."""
+    """Refuse any unit of ``name`` but exactly ``expected``."""
     found = _unit_text(group[name].attrs)
     if found != expected:
         shown = "no unit attribute" if found is None else f'"{found}"'
-        raise _fail(
-            f'{name}: versioned file must store unit "{expected}", found {shown}'
-        )
+        raise _fail(f'{name}: must store unit "{expected}", found {shown}')
 
 
 def _length_conversion(
@@ -843,14 +841,16 @@ def parse_partition_group(
         scattering = None
 
     stype = _decode(attrs.get("stype"))
-    if versioned and _is_reflection(stype):
-        if int(attrs["layout_version"]) < REFLECTION_LAYOUT_VERSION:
+    if _is_reflection(stype):
+        if versioned and int(attrs["layout_version"]) < REFLECTION_LAYOUT_VERSION:
             raise _fail(
                 f"layout_version {LAYOUT_VERSION} cannot hold a Reflection "
                 f"partition, which needs layout_version {REFLECTION_LAYOUT_VERSION}"
             )
         for name in reflection:
-            _check_unit(group, name, _REFLECTION_DATASETS[name])
+            # A versionless file may state no unit, but not a different one.
+            if versioned or _unit_text(group[name].attrs) is not None:
+                _check_unit(group, name, _REFLECTION_DATASETS[name])
 
     divisor, length_unit_source = _length_conversion(group, versioned, length_unit)
 

@@ -205,7 +205,7 @@ def _check_pair(
     options: tuple[tuple[float, int], tuple[float, int]],
 ) -> None:
     """Pairwise rules, in this order: detector shape, map names and units,
-    layout version, geometry, phi_offset and symmetry_fold, dim-1 bins, overlapping
+    stype, layout version, geometry, phi_offset and symmetry_fold, dim-1 bins, overlapping
     valid pixels, blemish conflicts (both directions)."""
     if a.mask.shape != b.mask.shape:
         raise _fail(

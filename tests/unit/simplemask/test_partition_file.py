@@ -2238,6 +2238,28 @@ def test_versioned_reflection_units_are_strict(reflection_file, key, unit):
         read_partition_file(reflection_file)
 
 
+def _make_versionless(q):
+    del q.attrs["layout_version"], q.attrs["content_sha256"]
+
+
+@pytest.mark.parametrize("key", REFLECTION_KEYS)
+def test_versionless_reflection_refuses_a_different_unit(reflection_file, key):
+    with h5py.File(reflection_file, "r+") as f:
+        _make_versionless(f["/qmap"])
+        f["/qmap"][key].attrs["unit"] = "rad"  # combine would relabel the number
+    with pytest.raises(PartitionValidationError, match=rf"{key}.*unit"):
+        read_partition_file(reflection_file)
+
+
+def test_versionless_reflection_without_units_is_read(reflection_file):
+    with h5py.File(reflection_file, "r+") as f:
+        _make_versionless(f["/qmap"])
+        for key in REFLECTION_KEYS:
+            del f["/qmap"][key].attrs["unit"]
+    back = read_partition_file(reflection_file)
+    assert back.geometry["alpha_i_deg"] == 0.2
+
+
 @pytest.mark.parametrize("key", REFLECTION_KEYS)
 def test_digest_changes_with_each_reflection_key(reflection_kernel, key):
     rec = reflection_kernel.build_partition_record()
