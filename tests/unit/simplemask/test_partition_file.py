@@ -2238,6 +2238,14 @@ def test_versioned_reflection_units_are_strict(reflection_file, key, unit):
         read_partition_file(reflection_file)
 
 
+def test_a_missing_reflection_dataset_is_named_before_a_bad_unit(reflection_file):
+    with h5py.File(reflection_file, "r+") as f:
+        del f["/qmap"]["specular_x"]
+        f["/qmap"]["alpha_i_deg"].attrs["unit"] = "rad"
+    with pytest.raises(PartitionValidationError, match="specular_x"):
+        read_partition_file(reflection_file)
+
+
 def _make_versionless(q):
     del q.attrs["layout_version"], q.attrs["content_sha256"]
 

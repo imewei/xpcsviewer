@@ -825,11 +825,15 @@ def parse_partition_group(
     map_names = tuple(_read_strings(group, "map_names", (2,)))
     map_units = tuple(_read_strings(group, "map_units", (2,)))
     scalars = {n: _read(group, n, "iuf", shape=()) for n in _SCALAR_UNITS}
-    # Read whenever present: validation refuses them on a non-Reflection record.
+    # Required here, ahead of the unit checks, of a Reflection file that can hold
+    # them (version 1 is refused for its version instead). Read whenever present.
+    needed = _is_reflection(_decode(attrs.get("stype"))) and (
+        not versioned or int(attrs["layout_version"]) >= REFLECTION_LAYOUT_VERSION
+    )
     reflection = {
         n: _read(group, n, "iuf", shape=())
         for n in _REFLECTION_DATASETS
-        if _link_exists(group, n)
+        if needed or _link_exists(group, n)
     }
     if versioned or _link_exists(group, "source_file"):
         source_file = _read_strings(group, "source_file", ())
