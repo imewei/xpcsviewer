@@ -219,6 +219,21 @@ def test_unknown_blemish_is_not_compared(kernel_6x7, record_6x7):
     assert kernel_6x7.new_partition["blemish"].all()  # the placeholder is not kept
 
 
+@pytest.mark.parametrize("value", ["blemish", 3, None, [1], [["blemish"]]])
+def test_restore_refuses_restored_unknown_that_is_not_a_list_of_strings(
+    kernel_6x7, record_6x7, value
+):
+    kernel_6x7.restore_partition(record_6x7)
+    partition, attrs = kernel_6x7.new_partition, kernel_6x7.restored_attrs
+    bad = dataclasses.replace(
+        record_6x7, attrs={**record_6x7.attrs, "restored_unknown": value}
+    )
+    with pytest.raises(PartitionValidationError, match="restored_unknown"):
+        kernel_6x7.restore_partition(bad)
+    assert kernel_6x7.new_partition is partition
+    assert kernel_6x7.restored_attrs is attrs
+
+
 def test_restored_partition_saves_round_trip(kernel_6x7, record_6x7, tmp_path):
     kernel_6x7.restore_partition(record_6x7)
     kernel_6x7.save_partition(str(tmp_path / "p.h5"))

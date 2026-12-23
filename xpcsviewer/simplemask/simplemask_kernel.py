@@ -44,6 +44,7 @@ from xpcsviewer.simplemask.outlier_removal import (
 from xpcsviewer.simplemask.partition_file import (
     PartitionFile,
     PartitionUnavailableError,
+    _string_list,
     is_windows_rooted,
     validate_partition,
     write_partition_file,
@@ -277,6 +278,8 @@ class SimpleMaskKernel:
                 naming what differs. Nothing is changed.
         """
         validate_partition(record)
+        attrs = dict(record.attrs)
+        unknown = _string_list(attrs.get("restored_unknown", []), "restored_unknown")
         if self.mask_kernel is None or self.mask is None or self.qmap is None:
             raise ValueError("no data loaded")
         if self._geometry_pending:
@@ -293,9 +296,8 @@ class SimpleMaskKernel:
         names = tuple(record.map_names)
         if names != ("eq", "ephi") and not set(names) <= set(self.qmap):
             raise ValueError(f"map_names {names} are not maps of this Q-map")
-        attrs = dict(record.attrs)
         blemish = self.mask_kernel.blemish
-        if "blemish" not in attrs.get("restored_unknown", []) and not np.array_equal(
+        if "blemish" not in unknown and not np.array_equal(
             record.blemish != 0, blemish
         ):
             raise ValueError(
