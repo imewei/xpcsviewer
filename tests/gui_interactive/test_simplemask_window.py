@@ -29,7 +29,7 @@ from xpcsviewer.simplemask.partition_file import (
     PartitionUnavailableError,
     read_partition_file,
 )
-from xpcsviewer.simplemask.qmap import compute_qmap
+from xpcsviewer.simplemask.qmap import compute_qmap, compute_reflection_qmap
 from xpcsviewer.simplemask.raw_file_worker import load_raw_average
 from xpcsviewer.simplemask.reader.beamlines.xpcs_result import UNKNOWN_FRAMES_NOTE
 from xpcsviewer.simplemask.utils import PartitionValidationError
@@ -2138,7 +2138,7 @@ def test_geometry_warning_does_not_replace_the_result_message(
 
 def _stub(metadata):
     return {
-        "scattering": np.full(metadata["shape"], 10.0, np.float32),
+        "scattering": np.full(metadata["shape"], 10.0, np.float64),
         "metadata": metadata,
         "qmap_result": compute_qmap(metadata["stype"], metadata),
         "metadata_is_placeholder": False,
@@ -2228,6 +2228,47 @@ def test_editing_alpha_i_recomputes_and_clears_partition(reflection_window):
     w._on_generate_qmap()
     assert not np.allclose(w.kernel.qmap["alpha_f"], before)
     assert w.kernel.new_partition is None
+
+
+def test_generate_applies_a_specular_edit_to_the_qmap(reflection_window):
+    w = reflection_window
+    w.spin_spec_x.setValue(107.5)
+    w.spin_spec_y.setValue(48.25)
+    w._on_generate_qmap()
+    assert w.kernel.metadata["specular_x"] == 107.5
+    assert w.kernel.metadata["specular_y"] == 48.25
+    # the stub's geometry by hand, points as (row, column)
+    expected, _ = compute_reflection_qmap(
+        10.0, (100.0, 100.0), (48.25, 107.5), (100, 120), 0.075, 5000.0, 0.2
+    )
+    assert set(w.kernel.qmap) == set(expected)
+    for key, values in expected.items():
+        np.testing.assert_array_equal(w.kernel.qmap[key], values, err_msg=key)
+
+
+def test_rejected_specular_edit_keeps_the_committed_geometry(
+    reflection_window, monkeypatch
+):
+    w = reflection_window
+    shown = []
+    monkeypatch.setattr(
+        window_module.QMessageBox, "warning", lambda *args: shown.append(args[2])
+    )
+    before = {key: values.copy() for key, values in w.kernel.qmap.items()}
+    w.spin_spec_x.setValue(100.0)  # the direct beam
+    w.spin_spec_y.setValue(100.0)
+    w._on_generate_qmap()
+    assert len(shown) == 1 and "coincides with the beam center" in shown[0]
+    assert "Q-map failed" in w.status_bar.currentMessage()
+    assert w.kernel.metadata["specular_x"] == 105.0
+    assert w.kernel.metadata["specular_y"] == 50.0
+    for key, values in before.items():
+        np.testing.assert_array_equal(w.kernel.qmap[key], values, err_msg=key)
+    # still pending, with the typed values in the fields
+    assert (w.spin_spec_x.value(), w.spin_spec_y.value()) == (100.0, 100.0)
+    assert not w.btn_compute_partition.isEnabled()
+    with pytest.raises(ValueError, match="Generate Q-map"):
+        w.kernel.set_display_center(100.0, 100.0, source="user")
 
 
 def test_transmission_hides_reflection_fields_and_omits_keys(transmission_window):
