@@ -11,7 +11,6 @@ import numpy as np
 from ..base_reader import LoaderReader
 from ..exceptions import InvalidMetadataError
 from ..formats import HdfDataset
-from ..io_utils import has_stored_value
 from ..metadata import read_nexus_metadata
 
 # Metadata key -> NeXus HDF5 path. Keys prefixed with "_" are intermediate.
@@ -99,10 +98,15 @@ def get_nexus_metadata(
     )
     with h5py.File(str(meta_fname), "r") as f:
         for key, path in METADATA_KEYMAPS.items():
-            if not has_stored_value(f[path]):
+            dset = f[path]
+            # HDF5 answers with a fill value for a dataset never written, and for
+            # a virtual one whose source is missing or partly written. External
+            # storage is left to HDF5, which fails on a missing raw file.
+            stored = dset.external or dset.id.get_storage_size()
+            if dset.is_virtual or not stored:
                 raise InvalidMetadataError(
-                    f"{key} ({path}) in {meta_fname} holds no stored value; "
-                    "HDF5 would answer with a fill value"
+                    f"{key} ({path}) in {meta_fname} is virtual or was never "
+                    "written; HDF5 may answer with a fill value"
                 )
     meta: dict[str, Any] = {
         key: _real_scalar(raw[key], key, meta_fname) for key in METADATA_KEYMAPS

@@ -200,7 +200,8 @@ def test_a_linked_metadata_field_is_listed_as_an_input(tmp_path):
     assert str(tmp_path / "angles.h5") in reader.input_paths
 
 
-def test_a_virtual_metadata_field_makes_the_inputs_incomplete(tmp_path):
+def test_a_virtual_metadata_field_is_refused(tmp_path):
+    # even with its source present: completeness of a virtual source is unprovable
     data = write_9idd(tmp_path)
     with h5py.File(tmp_path / "pieces.h5", "w") as f:
         f["energy"] = np.array([10.92])
@@ -210,9 +211,8 @@ def test_a_virtual_metadata_field_makes_the_inputs_incomplete(tmp_path):
         layout = h5py.VirtualLayout(shape=(1,), dtype="f8")
         layout[...] = h5py.VirtualSource("pieces.h5", "/energy", shape=(1,))
         f.create_virtual_dataset(path, layout)
-    reader = APS9IDDReader(data)
-    reader.prepare_data(num_processes=1)
-    assert not reader.inputs_complete
+    with pytest.raises(InvalidMetadataError, match="energy.*virtual"):
+        APS9IDDReader(data).prepare_data(num_processes=1)
 
 
 def test_reader_output_feeds_the_reflection_qmap(tmp_path, monkeypatch):

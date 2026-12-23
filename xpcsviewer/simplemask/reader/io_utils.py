@@ -14,7 +14,7 @@ import logging
 import os
 import posixpath
 from collections.abc import Callable, Iterable
-from typing import Any, cast
+from typing import cast
 
 import h5py
 import hdf5plugin  # noqa: F401  # registers HDF5 compression plugins
@@ -308,35 +308,6 @@ def _walk_links(
         logger.warning("could not follow the links of %s", path, exc_info=True)
         return out, False
     return out, True
-
-
-def has_stored_value(dataset: h5py.Dataset, depth: int = 0) -> bool:
-    """False if HDF5 would answer a read of ``dataset`` with its fill value.
-
-    That is a dataset never written, or a virtual one whose source is gone.
-    External storage counts as stored: HDF5 itself fails on a missing raw file.
-    """
-    if not dataset.is_virtual:
-        return bool(dataset.external) or dataset.id.get_storage_size() > 0
-    if depth > _VDS_DEPTH_CAP:
-        return False
-
-    def readable(source: Any) -> bool:
-        own = dataset.file.filename
-        names = (
-            [own]
-            if source.file_name == "."
-            else _vds_candidates(source.file_name, own, "HDF5_VDS_PREFIX")
-        )
-        for name in filter(os.path.isfile, names):
-            with h5py.File(name, "r") as f:
-                obj = f.get(source.dset_name)
-                if isinstance(obj, h5py.Dataset):
-                    return has_stored_value(obj, depth + 1)
-        return False
-
-    sources = dataset.virtual_sources()
-    return bool(sources) and all(map(readable, sources))
 
 
 def hdf5_inputs(f: h5py.File, path: str) -> tuple[list[str], bool]:
