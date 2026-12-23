@@ -87,6 +87,7 @@ from xpcsviewer.simplemask.reader import (
     name_filter,
     source_for_filter,
 )
+from xpcsviewer.simplemask.reader.file_handler import classify_hdf
 from xpcsviewer.simplemask.roi_geometry import pixel_centre, pixel_index_at
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 from xpcsviewer.simplemask.ui.simplemask_ui import (
@@ -1042,6 +1043,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             return
         self._raw_source_filter = name
 
+        if classify_hdf(selected[0]) == "result":  # a stored mean: no frames to pick
+            self.load_from_raw_file(selected[0], source.beamline)
+            return
         frame_range = self._choose_raw_frame_range()
         if frame_range is not None:
             begin_idx, num_frames = frame_range
@@ -1233,7 +1237,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 inputs_complete=result["inputs_complete"],
                 input_ids=result["input_ids"],
             )
-            if result["metadata_is_placeholder"]:
+            if result["geometry_group"] is not None:  # a result file
+                self._restore_result_partition(result)
+            elif result["metadata_is_placeholder"]:
                 self.status_bar.showMessage(
                     "Loaded with placeholder geometry — the file's metadata "
                     "could not be read; edit the geometry fields by hand.",
@@ -1252,6 +1258,38 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 self.load_from_viewer(*pending)
             if close_after_install:
                 self.close()
+
+    def _restore_result_partition(self, result: RawFileLoadResult) -> None:
+        """Restore a result file's partition and say what was, or was not, loaded."""
+        assert self.kernel is not None
+        status, problem = result["partition_status"], result["partition_problem"]
+        record = result["saved_partition"]
+        if status == "complete" and record is not None:
+            try:
+                self.kernel.restore_partition(record)
+            except ValueError as exc:
+                status, problem = "invalid", str(exc)
+        if status == "complete":
+            text = "Loaded; saved partition restored"
+            self._refresh_partition_controls()
+            if not self._show_partition_overlay:
+                self._on_toggle_partition()
+        elif status == "invalid":
+            logger.warning(f"Partition not restored: {problem}")
+            text = f"Loaded; partition not restored: {problem}"
+            if "mask" not in result["metadata"]:
+                text += " (no file mask applied)"
+        else:
+            text = "Loaded; file has no saved partition"
+        swing = "/".join(
+            f"{self.kernel.metadata.get(f'swing_angle_{axis}') or 0.0:g}"
+            for axis in ("horizontal", "vertical")
+        )
+        notes = [
+            f"{text} (geometry from {result['geometry_group']}, swing {swing} deg)",
+            self._geometry_warning(),
+        ]
+        self.status_bar.showMessage(". ".join(filter(None, notes)), 8000)
 
     @Slot(str, str, str, int)
     def _on_raw_file_error(
@@ -1998,15 +2036,19 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
     def _show_geometry_warning(self) -> None:
         """Name assumed and unshown geometry in the status bar, if any."""
+        if warning := self._geometry_warning():
+            self.status_bar.showMessage(warning)
+
+    def _geometry_warning(self) -> str:
+        """The assumed and unshown geometry as one line; "" if there is none."""
         if self.kernel is None:
-            return
+            return ""
         notes = []
         if refused := self._unshowable_geometry():
             notes.append(f"outside the field range, not shown: {', '.join(refused)}")
         if assumed := sorted(self.kernel.assumed_geometry()):
             notes.append(f"assumed: {', '.join(assumed)}")
-        if notes:
-            self.status_bar.showMessage("Geometry " + "; ".join(notes))
+        return "Geometry " + "; ".join(notes) if notes else ""
 
     def _refresh_mask_display(self) -> None:
         """Refresh display with optional mask overlay (legacy method)."""

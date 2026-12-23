@@ -2274,3 +2274,16 @@ def test_four_inputs_with_unequal_counts_match_a_hand_built_expectation(tmp_path
     np.testing.assert_array_equal(out.blemish, want_blemish)
     assert out.blemish[0, 0] == 0 and out.blemish[0, 2] == 1  # AND, not OR
     assert out.blemish[0, 4] == 0 and out.blemish[0, 6] == 1
+
+
+def test_combined_entry_keeps_that_an_input_never_had_its_options():
+    a, b = pair()
+    attrs = {k: v for k, v in b.attrs.items() if k != "partition_options"}
+    b = dataclasses.replace(
+        b, attrs={**attrs, "restored_unknown": ["partition_options"]}
+    )
+    first, second = json.loads(
+        combine_partition_records([a, b], SRC).attrs["combined_from"]
+    )
+    assert "restored_unknown" not in first
+    assert second["restored_unknown"] == ["partition_options"]

@@ -417,6 +417,8 @@ def combine_partition_records(
                 entry[attr] = _decode(record.attrs[attr])
         if record.frame_note:
             entry["source_frame_note"] = record.frame_note
+        if unknown := record.attrs.get("restored_unknown"):
+            entry["restored_unknown"] = list(unknown)
         entries.append(entry)
     attrs: dict[str, Any] = {
         "partition_options": json.dumps(

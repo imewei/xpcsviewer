@@ -464,8 +464,11 @@ def _write(record: PartitionFile, tmp: str) -> None:
         q = f.create_group("qmap")
         # Extension attrs first; the writer-owned ones below always win.
         for key, value in record.attrs.items():
-            if key not in _CONSUMED_ATTRS and key not in _WRITER_OWNED_ATTRS:
+            if key not in (*_CONSUMED_ATTRS, *_WRITER_OWNED_ATTRS, "restored_unknown"):
                 q.attrs[key] = value
+        # h5py stores no plain list of str; empty means nothing is unknown.
+        if unknown := list(record.attrs.get("restored_unknown", [])):
+            q.attrs["restored_unknown"] = np.array(unknown, dtype=string)
         for key in _GEOMETRY_ATTRS:
             if key in record.geometry:
                 q.attrs[key] = record.geometry[key]
@@ -529,9 +532,30 @@ def _write(record: PartitionFile, tmp: str) -> None:
         q.attrs["xpcsviewer_artifact"] = "partition"
 
 
+def _unknown_options(attrs: Mapping[str, Any], key: str) -> bool:
+    """``key`` is the options, and a restore recorded that it never had them."""
+    return (
+        key == "partition_options"
+        and key not in attrs
+        and key in attrs.get("restored_unknown", [])
+    )
+
+
+def _string_list(value: Any, name: str) -> list[str]:
+    """A 1-D string attribute as a list; anything else is refused naming ``name``."""
+    array = np.asarray(value, dtype=object)
+    items = [_decode(v) for v in array] if array.ndim == 1 else None
+    if items is None or not all(_is_text(v) for v in items):
+        raise _fail(f"{name}: must be a 1-D array of strings, got {value!r}")
+    return items
+
+
 def _require_provenance(record: PartitionFile) -> None:
-    """A new file always carries the layout's provenance (reading stays lenient)."""
+    """A new file always carries the layout's provenance (reading stays lenient,
+    except about ``partition_options``)."""
     for key in _REQUIRED_ATTRS:
+        if _unknown_options(record.attrs, key):
+            continue
         if not isinstance(record.attrs.get(key), str):
             raise _fail(f"{key}: required group attribute (a JSON string) is missing")
     source = _loads_unique(record.attrs["geometry_source"], "geometry_source")
@@ -781,6 +805,10 @@ def parse_partition_group(
             geometry[key] = attrs[key]
     frame_note = _decode(attrs.get("source_frame_note", ""))
     extra = {k: v for k, v in attrs.items() if k not in _CONSUMED_ATTRS}
+    if "restored_unknown" in extra:
+        extra["restored_unknown"] = _string_list(
+            extra["restored_unknown"], "restored_unknown"
+        )
 
     record = PartitionFile(
         mask=mask.astype(np.uint8) if mask.dtype.kind == "b" else mask,
@@ -805,6 +833,13 @@ def parse_partition_group(
     _validate(record, lambda: _check_v_list_attrs(group, record))
     if versioned:
         _check_source_file(record)
+        if "partition_options" not in extra and not _unknown_options(
+            extra, "partition_options"
+        ):
+            raise _fail(
+                "partition_options: required group attribute is missing, and "
+                "restored_unknown does not list it"
+            )
         stored = _decode(attrs.get("content_sha256"))
         if stored is None:
             raise _fail("content_sha256: attribute is missing from a versioned file")

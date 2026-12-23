@@ -400,9 +400,10 @@ class XPCSResultReader(FileReader):
                     for path in (*_GEOMETRY[_ENTRY].values(), *_MOTION):
                         if path in f:
                             self._note(f, path)
-                    if _has_partition(f):
-                        return "invalid", _UNCONFIRMED, None
+                # Before the partition: a rejected mask is not applied, so name it.
                 _read_mask(f, shape)
+                if _geometry_group(f) == _ENTRY and _has_partition(f):
+                    return "invalid", _UNCONFIRMED, None
             except Exception as exc:  # optional restore: never lose the image
                 return "invalid", _problem(exc, self.fname), None
         return read_result_partition(self.fname, shape)
@@ -416,7 +417,8 @@ class XPCSResultReader(FileReader):
         check_cancelled: Callable[[], None] | None = None,
     ) -> np.ndarray:
         """The temporal mean; there are no frames to choose from."""
-        if begin_idx != 0 or num_frames not in (-1, 0, 1):
+        # any negative count asks for a representative sample: here, the mean
+        if begin_idx != 0 or num_frames > 1:
             raise ValueError(
                 f"frame range (begin_idx={begin_idx}, num_frames={num_frames}) "
                 "is outside a single 2-D image"

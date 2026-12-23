@@ -188,6 +188,13 @@ def run_build_qmap(args: argparse.Namespace) -> int:
             begin_idx=args.begin_idx,
             num_frames=args.num_frames or 0,
         )
+        if load["partition_problem"]:  # a rejected mask is not applied: say so
+            applied = "applied" if "mask" in load["metadata"] else "not applied"
+            print(
+                f"build-qmap: {args.raw}: saved partition not used: "
+                f"{load['partition_problem']} (file mask {applied})",
+                file=sys.stderr,
+            )
         # the loader runs once; these are reused at the preflight and at the save, so
         # a one-shot iterable is not spent by the first use
         input_paths = tuple(load["input_paths"])

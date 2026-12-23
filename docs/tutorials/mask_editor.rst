@@ -322,6 +322,25 @@ that cannot be resolved, so that its source files cannot all be listed, an
 existing file is never replaced, even when the dialog offers its name. Geometry still at an assumed default is refused with a message naming
 the destination.
 
+Opening a Result File
+~~~~~~~~~~~~~~~~~~~~~~
+
+**Open Raw File** also accepts an XPCS result file. No frame range is asked:
+the image is the file's stored temporal mean, and its mask and geometry come
+from the file. A saved partition is restored as it was written, without being
+recomputed. The status bar names the geometry group and the swing angles used,
+and says either that the partition was restored, that the file has none, or why
+it was not restored. ``build-qmap`` computes its own partition and never
+restores one; it prints to stderr when the file's saved partition or mask
+cannot be read.
+
+A partition is restored only if it describes the loaded data: image shape,
+applied mask, geometry, map names and blemish. Only the file's **mask** is
+loaded, not its blemish, so a partition drawn with a blemish does not restore
+from its own result file; compute it again. Saving a restored partition writes
+back the options and provenance the file had. What the file never had is listed
+in the ``restored_unknown`` attribute and is not filled in.
+
 Saved Report
 ~~~~~~~~~~~~
 

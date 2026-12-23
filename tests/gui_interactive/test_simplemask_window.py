@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 import xpcsviewer.simplemask.reader as reader_pkg
 import xpcsviewer.simplemask.simplemask_window as window_module
+from tests.unit.simplemask._result_files import make_result_h5
 from tests.unit.simplemask.conftest import (
     _image_file,
     _vds_scan,
@@ -28,6 +29,8 @@ from xpcsviewer.simplemask.partition_file import (
     PartitionUnavailableError,
     read_partition_file,
 )
+from xpcsviewer.simplemask.raw_file_worker import load_raw_average
+from xpcsviewer.simplemask.reader.beamlines.xpcs_result import UNKNOWN_FRAMES_NOTE
 from xpcsviewer.simplemask.utils import PartitionValidationError
 from xpcsviewer.utils.atomic_publish import file_identity
 
@@ -2009,3 +2012,121 @@ def test_save_mask_may_replace_the_mask_file_it_was_loaded_from(
     assert mask.read_bytes() != before
     with h5py.File(mask) as f:
         assert f["mask"].shape == (4, 4) and "version" in f.attrs
+
+
+# --------------------------------------------------------------- result files
+
+
+@pytest.fixture
+def window(qtbot):
+    w = SimpleMaskWindow()
+    qtbot.addWidget(w)
+    return w
+
+
+def deliver(window, result):
+    window._raw_file_worker = SimpleNamespace(worker_id="stub")
+    window._on_raw_file_loaded({**result, "request_id": "stub"})
+
+
+def test_result_file_skips_frame_dialog(window, monkeypatch, tmp_path):
+    result_h5 = make_result_h5(tmp_path)
+    calls = []
+    monkeypatch.setattr(
+        QFileDialog, "exec", lambda self: QtWidgets.QDialog.DialogCode.Accepted
+    )
+    monkeypatch.setattr(QFileDialog, "selectedFiles", lambda self: [result_h5])
+    monkeypatch.setattr(
+        window,
+        "_choose_raw_frame_range",
+        lambda: pytest.fail("no frame dialog for a result file"),
+    )
+    monkeypatch.setattr(
+        window,
+        "load_from_raw_file",
+        lambda path, beamline, **kw: calls.append((path, beamline, kw)),
+    )
+    window._on_open_raw_file()
+    assert calls == [(result_h5, "APS_8IDI", {})]
+
+
+def test_complete_partition_is_restored(window, tmp_path):
+    deliver(window, load_raw_average(make_result_h5(tmp_path), "APS_8IDI"))
+    assert window.kernel.new_partition is not None
+    assert "/xpcs/qmap" in window.status_bar.currentMessage()
+    # the restored partition survives the controls' refresh and can be saved
+    assert window.kernel.restored_attrs is not None
+    assert window.btn_save_partition.isEnabled()
+    assert window.btn_toggle_partition.isChecked()
+
+
+def test_result_image_carries_its_frame_note_into_the_kernel_metadata(window, tmp_path):
+    deliver(window, load_raw_average(make_result_h5(tmp_path), "APS_8IDI"))
+    # a re-save records it
+    assert window.kernel.metadata["source_frame_note"] == UNKNOWN_FRAMES_NOTE
+    assert "source_frames" not in window.kernel.metadata
+
+
+def test_partition_absent_message(window, tmp_path):
+    deliver(window, load_raw_average(make_result_h5(tmp_path, maps=False), "APS_8IDI"))
+    msg = window.status_bar.currentMessage()
+    assert "no saved partition" in msg and "/xpcs/qmap" in msg
+    assert "swing 0/0 deg" in msg
+    assert window.kernel.new_partition is None
+
+
+def test_status_names_a_nonzero_swing(window, tmp_path):
+    path = make_result_h5(tmp_path, maps=False, swing=(0.5, -1.25))
+    deliver(window, load_raw_average(path, "APS_8IDI"))
+    assert "swing 0.5/-1.25 deg" in window.status_bar.currentMessage()
+
+
+def test_non_result_load_keeps_the_raw_message(window, tmp_path):
+    res = load_raw_average(make_result_h5(tmp_path, maps=False), "APS_8IDI")
+    deliver(window, {**res, "geometry_group": None})  # what every other reader delivers
+    msg = window.status_bar.currentMessage()
+    assert msg == "Raw file loaded" and "no saved partition" not in msg
+
+
+def test_partition_invalid_message(window, tmp_path):
+    deliver(
+        window,
+        load_raw_average(
+            make_result_h5(tmp_path, drop="static_index_mapping"), "APS_8IDI"
+        ),
+    )
+    msg = window.status_bar.currentMessage()
+    assert "partition not restored: " in msg and "static_index_mapping" in msg
+    assert "no file mask applied" not in msg  # this file's mask was applied
+    # image and geometry installed
+    assert window.kernel.new_partition is None
+    assert window.kernel.detector_image.shape == (6, 7)
+
+
+def test_rejected_result_mask_reaches_the_status_message(window, tmp_path):
+    path = make_result_h5(tmp_path, mask=np.full((6, 7), 2))
+    deliver(window, load_raw_average(path, "APS_8IDI"))
+    msg = window.status_bar.currentMessage()
+    assert "partition not restored: mask" in msg and "0 and 1" in msg
+    assert "no file mask applied" in msg
+
+
+def test_refused_restore_names_the_difference(window, tmp_path):
+    path = make_result_h5(tmp_path)
+    with h5py.File(path, "r+") as f:
+        f["/xpcs/qmap/blemish"][0, 0] = 0  # a result file's blemish is not loaded
+    deliver(window, load_raw_average(path, "APS_8IDI"))
+    msg = window.status_bar.currentMessage()
+    assert "partition not restored: blemish" in msg and "/xpcs/qmap" in msg
+    assert window.kernel.new_partition is None
+    assert not window.btn_save_partition.isEnabled()
+
+
+def test_geometry_warning_does_not_replace_the_result_message(
+    window, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(window, "_unshowable_geometry", lambda: ["energy"])
+    deliver(window, load_raw_average(make_result_h5(tmp_path), "APS_8IDI"))
+    msg = window.status_bar.currentMessage()
+    assert "saved partition restored" in msg
+    assert "outside the field range, not shown: energy" in msg
