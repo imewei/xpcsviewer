@@ -15,6 +15,8 @@ import pytest
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+import xpcsviewer.simplemask.reader as reader_pkg
+import xpcsviewer.simplemask.simplemask_window as window_module
 from tests.unit.simplemask.conftest import (
     _image_file,
     _vds_scan,
@@ -392,6 +394,163 @@ def test_open_raw_range_picker_and_sidecar_filter(
     submit.assert_called_once_with(
         supported, "APS_8IDI", begin_idx=expected[0], num_frames=expected[1]
     )
+
+
+def _source(label, beamline, *suffixes):
+    return SimpleNamespace(label=label, beamline=beamline, suffixes=suffixes)
+
+
+def _inject_sources(monkeypatch, *sources):
+    for module in (reader_pkg, window_module):
+        monkeypatch.setattr(module, "RAW_SOURCES", sources, raising=False)
+
+
+def _stub_picker(monkeypatch, window, path, selected_filter):
+    """Accept ``path`` under ``selected_filter``; return the load requests."""
+    monkeypatch.setattr(
+        QFileDialog, "exec", lambda self: QtWidgets.QDialog.DialogCode.Accepted
+    )
+    monkeypatch.setattr(QFileDialog, "selectedFiles", lambda self: [str(path)])
+    monkeypatch.setattr(QFileDialog, "selectedNameFilter", lambda self: selected_filter)
+    monkeypatch.setattr(window, "_choose_raw_frame_range", lambda: (0, 1))
+    loads = []
+    monkeypatch.setattr(
+        window, "load_from_raw_file", lambda *args, **kwargs: loads.append(args)
+    )
+    return loads
+
+
+def test_picker_passes_selected_source_beamline(qtbot, monkeypatch, tmp_path):
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    path = tmp_path / "scan.h5"
+    path.touch()
+    _inject_sources(monkeypatch, _source("Synthetic", "SYNTHETIC_BL", ".h5"))
+    loads = _stub_picker(monkeypatch, window, path, "Synthetic (*.h5)")
+
+    window._on_open_raw_file()
+    assert loads == [(str(path), "SYNTHETIC_BL")]
+
+    restored = []
+    monkeypatch.setattr(
+        QFileDialog, "selectNameFilter", lambda self, text: restored.append(text)
+    )
+    window._on_open_raw_file()
+    assert restored == ["Synthetic (*.h5)"]
+
+    restored.clear()
+    window._raw_source_filter = "Gone (*.h5)"
+    window._on_open_raw_file()
+    assert not restored
+
+
+def test_picker_passes_first_table_source_beamline(qtbot, monkeypatch, tmp_path):
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    path = tmp_path / "scan.h5"
+    path.touch()
+    first = reader_pkg.name_filter(reader_pkg.RAW_SOURCES[0])
+    loads = _stub_picker(monkeypatch, window, path, first)
+
+    window._on_open_raw_file()
+    assert loads == [(str(path), "APS_8IDI")]
+
+
+def test_picker_accepts_non_hdf_source_suffix(qtbot, monkeypatch, tmp_path):
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    path = tmp_path / "scan.synth"
+    path.touch()
+    _inject_sources(monkeypatch, _source("Synthetic", "SYNTHETIC_BL", ".synth"))
+    loads = _stub_picker(monkeypatch, window, path, "Synthetic (*.synth)")
+
+    window._on_open_raw_file()
+    assert loads == [(str(path), "SYNTHETIC_BL")]
+
+
+def test_picker_refilters_when_the_source_changes(qtbot, monkeypatch, tmp_path):
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    h5 = str(tmp_path / "scan.h5")
+    synth = str(tmp_path / "scan.synth")
+    Path(h5).touch()
+    Path(synth).touch()
+    _inject_sources(
+        monkeypatch,
+        _source("First", "FIRST_BL", ".h5"),
+        _source("Second", "SECOND_BL", ".synth"),
+    )
+    opened = []
+
+    def browse(dialog):
+        proxy = dialog.proxyModel()
+        model = proxy.sourceModel()
+        dialog.setDirectory(str(tmp_path))
+
+        def shown(path):
+            return proxy.mapFromSource(model.index(path)).isValid()
+
+        if not opened:
+            qtbot.waitUntil(lambda: shown(h5))
+            assert not shown(synth)
+            combo = dialog.findChild(QtWidgets.QComboBox, "fileTypeCombo")
+            qtbot.keyClick(combo, QtCore.Qt.Key.Key_Down)  # the user picks "Second"
+        qtbot.waitUntil(lambda: shown(synth) and not shown(h5))
+        opened.append(dialog.selectedNameFilter())
+        return QtWidgets.QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(QFileDialog, "exec", browse)
+    window._on_open_raw_file()
+    window._raw_source_filter = "Second (*.synth)"
+    window._on_open_raw_file()
+    assert opened == ["Second (*.synth)"] * 2
+
+
+def test_unknown_beamline_shows_message_and_starts_no_worker(qtbot, tmp_path):
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    workers = []
+    window.thread_pool = SimpleNamespace(start=workers.append)
+    path = tmp_path / "scan.h5"
+    path.touch()
+
+    window.load_from_raw_file(str(path), "NOT_A_BEAMLINE")
+
+    assert not workers
+    message = window.status_bar.currentMessage()
+    assert "Failed to load raw file:" in message and "NOT_A_BEAMLINE" in message
+
+
+def test_sidecar_is_rejected_for_every_source(qtbot, tmp_path):
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    workers = []
+    window.thread_pool = SimpleNamespace(start=workers.append)
+    sidecar = tmp_path / "scan_metadata.hdf"
+    sidecar.touch()
+
+    window.load_from_raw_file(str(sidecar), "APS_8IDI")
+
+    assert not workers
+    assert "Failed to load raw file:" in window.status_bar.currentMessage()
+
+
+def test_load_accepts_any_source_suffix_of_the_beamline(qtbot, monkeypatch, tmp_path):
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    workers = []
+    window.thread_pool = SimpleNamespace(start=workers.append)
+    path = tmp_path / "scan.synth"
+    path.touch()
+    _inject_sources(
+        monkeypatch,
+        _source("First", "APS_8IDI", ".h5"),
+        _source("Second", "APS_8IDI", ".synth"),
+    )
+
+    window.load_from_raw_file(str(path), "APS_8IDI")
+
+    assert len(workers) == 1
 
 
 def test_open_failure_or_decline_preserves_unsaved_mask(

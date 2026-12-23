@@ -4,15 +4,57 @@ from __future__ import annotations
 
 import importlib
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 from xpcsviewer.constants.beamlines import READERS, SUPPORTED_BEAMLINES
 
 from .base_reader import FileReader
+from .formats import HDF5_SUFFIXES
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["READERS", "SUPPORTED_BEAMLINES", "FileReader", "get_reader"]
+__all__ = [
+    "RAW_SOURCES",
+    "READERS",
+    "SUPPORTED_BEAMLINES",
+    "FileReader",
+    "RawSource",
+    "get_reader",
+    "name_filter",
+    "source_for_filter",
+]
+
+
+@dataclass(frozen=True)
+class RawSource:
+    """One entry of the mask editor's raw-file chooser."""
+
+    label: str
+    beamline: str  # a key of READERS
+    suffixes: tuple[str, ...]  # lower case, with the leading dot
+
+
+RAW_SOURCES: tuple[RawSource, ...] = (
+    RawSource("APS 8-ID-I HDF5", "APS_8IDI", HDF5_SUFFIXES),
+)
+
+
+def name_filter(src: RawSource) -> str:
+    """Return the file-dialog name filter of a source."""
+    return f"{src.label} ({' '.join('*' + s for s in src.suffixes)})"
+
+
+def source_for_filter(text: str) -> RawSource:
+    """Return the source whose :func:`name_filter` is ``text``.
+
+    Raises:
+        ValueError: If no source has that filter.
+    """
+    for src in RAW_SOURCES:
+        if name_filter(src) == text:
+            return src
+    raise ValueError(f"unknown raw-file filter: {text}")
 
 
 def get_reader(beamline: str, fname: str, **kwargs: Any) -> FileReader:

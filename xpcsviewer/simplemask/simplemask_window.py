@@ -81,7 +81,12 @@ from xpcsviewer.simplemask.raw_file_worker import (
     RawFramePreviewResult,
     RawFramePreviewWorker,
 )
-from xpcsviewer.simplemask.reader.formats import HDF5_SUFFIXES
+from xpcsviewer.simplemask.reader import (
+    RAW_SOURCES,
+    RawSource,
+    name_filter,
+    source_for_filter,
+)
 from xpcsviewer.simplemask.roi_geometry import pixel_centre, pixel_index_at
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 from xpcsviewer.simplemask.ui.simplemask_ui import (
@@ -102,12 +107,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _is_raw_file(filename: str) -> bool:
+def _is_raw_file(filename: str, source: RawSource) -> bool:
     name = Path(filename).name.casefold()
-    return name.endswith(HDF5_SUFFIXES) and not name.endswith("_metadata.hdf")
+    return name.endswith(source.suffixes) and not name.endswith("_metadata.hdf")
 
 
 class _RawFileFilter(QtCore.QSortFilterProxyModel):
+    def __init__(self, source: RawSource, parent: QtCore.QObject) -> None:
+        super().__init__(parent)
+        self._source = source
+
+    def select_filter(self, text: str) -> None:
+        """Show the files of the source behind the dialog's name filter."""
+        self._source = source_for_filter(text)
+        self.invalidate()
+
     def filterAcceptsRow(
         self, source_row: int, source_parent: QtCore.QModelIndex
     ) -> bool:
@@ -115,7 +129,7 @@ class _RawFileFilter(QtCore.QSortFilterProxyModel):
         if not isinstance(model, QtWidgets.QFileSystemModel):
             return False
         index = model.index(source_row, 0, source_parent)
-        return model.isDir(index) or _is_raw_file(model.fileName(index))
+        return model.isDir(index) or _is_raw_file(model.fileName(index), self._source)
 
 
 class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
@@ -238,6 +252,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         ) = None
         self._close_after_raw_open = False
         self._raw_source_path: str | None = None
+        self._raw_source_filter: str | None = None  # last accepted name filter
         self._raw_source_frame_count: int | None = None
         self._raw_input_paths: tuple[str, ...] = ()
         self._raw_input_ids: tuple[tuple[int, int], ...] = ()
@@ -993,7 +1008,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self._start_directory = path
 
     def _on_open_raw_file(self) -> None:
-        """Choose an HDF5 detector file and its averaging range."""
+        """Choose a detector file and its averaging range."""
         if not self._can_start_raw_open():
             return
 
@@ -1006,30 +1021,46 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         dialog = QFileDialog(self, "Open Raw File", str(start_path))
         dialog.setOption(QFileDialog.Option.DontUseNativeDialog)
         dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
-        dialog.setNameFilter(
-            f"HDF5 Files ({' '.join(f'*{suffix}' for suffix in HDF5_SUFFIXES)})"
-        )
-        dialog.setProxyModel(_RawFileFilter(dialog))
+        filters = [name_filter(source) for source in RAW_SOURCES]
+        dialog.setNameFilters(filters)
+        current = filters[0]
+        if self._raw_source_filter in filters:
+            current = self._raw_source_filter
+            dialog.selectNameFilter(current)
+        proxy = _RawFileFilter(source_for_filter(current), dialog)
+        dialog.filterSelected.connect(proxy.select_filter)
+        dialog.setProxyModel(proxy)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        name = dialog.selectedNameFilter()
         selected = dialog.selectedFiles()
         dialog.deleteLater()
-        if not accepted or not selected or not self._validate_raw_path(selected[0]):
+        if not accepted or not selected:
             return
+        source = source_for_filter(name)
+        if not self._validate_raw_path(selected[0], source.beamline):
+            return
+        self._raw_source_filter = name
 
         frame_range = self._choose_raw_frame_range()
         if frame_range is not None:
             begin_idx, num_frames = frame_range
             self.load_from_raw_file(
-                selected[0], "APS_8IDI", begin_idx=begin_idx, num_frames=num_frames
+                selected[0],
+                source.beamline,
+                begin_idx=begin_idx,
+                num_frames=num_frames,
             )
 
-    def _validate_raw_path(self, file_path: str) -> bool:
-        if _is_raw_file(file_path):
+    def _validate_raw_path(self, file_path: str, beamline: str) -> bool:
+        sources = [s for s in RAW_SOURCES if s.beamline == beamline]
+        if any(_is_raw_file(file_path, s) for s in sources):
             return True
-        self.status_bar.showMessage(
-            f"Failed to load raw file: select an HDF5 detector file ({Path(file_path).name})",
-            8000,
+        problem = (
+            f"select a detector file ({Path(file_path).name})"
+            if sources
+            else f"unsupported beamline: {beamline}"
         )
+        self.status_bar.showMessage(f"Failed to load raw file: {problem}", 8000)
         return False
 
     def _choose_raw_frame_range(self) -> tuple[int, int] | None:
@@ -1082,7 +1113,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self, file_path: str, beamline: str, *, begin_idx: int = 0, num_frames: int = -1
     ) -> None:
         """Read a candidate raw detector image on the thread pool."""
-        if not self._can_start_raw_open() or not self._validate_raw_path(file_path):
+        if not self._can_start_raw_open() or not self._validate_raw_path(
+            file_path, beamline
+        ):
             return
 
         if self.has_unsaved_changes():
