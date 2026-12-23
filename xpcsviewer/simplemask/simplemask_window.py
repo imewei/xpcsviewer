@@ -1024,8 +1024,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         filters = [name_filter(source) for source in RAW_SOURCES]
         dialog.setNameFilters(filters)
         current = filters[0]
-        if self._raw_source_filter in filters:
-            current = self._raw_source_filter
+        remembered = self._raw_source_filter
+        if remembered is not None and remembered in filters:
+            current = remembered
             dialog.selectNameFilter(current)
         proxy = _RawFileFilter(source_for_filter(current), dialog)
         dialog.filterSelected.connect(proxy.select_filter)

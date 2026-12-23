@@ -425,18 +425,22 @@ def test_picker_passes_selected_source_beamline(qtbot, monkeypatch, tmp_path):
     qtbot.addWidget(window)
     path = tmp_path / "scan.h5"
     path.touch()
-    _inject_sources(monkeypatch, _source("Synthetic", "SYNTHETIC_BL", ".h5"))
-    loads = _stub_picker(monkeypatch, window, path, "Synthetic (*.h5)")
+    _inject_sources(
+        monkeypatch,
+        _source("First", "FIRST_BL", ".h5"),
+        _source("Second", "SECOND_BL", ".h5"),
+    )
+    loads = _stub_picker(monkeypatch, window, path, "Second (*.h5)")
 
     window._on_open_raw_file()
-    assert loads == [(str(path), "SYNTHETIC_BL")]
+    assert loads == [(str(path), "SECOND_BL")]
 
     restored = []
     monkeypatch.setattr(
         QFileDialog, "selectNameFilter", lambda self, text: restored.append(text)
     )
     window._on_open_raw_file()
-    assert restored == ["Synthetic (*.h5)"]
+    assert restored == ["Second (*.h5)"]
 
     restored.clear()
     window._raw_source_filter = "Gone (*.h5)"
