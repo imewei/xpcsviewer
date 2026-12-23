@@ -350,7 +350,9 @@ class XPCSResultReader(FileReader):
             and record.frame_note
             and record.scattering is not None
             and np.array_equal(
-                record.scattering, self.get_scattering().astype(np.float32)
+                record.scattering,
+                self.get_scattering().astype(np.float32),
+                equal_nan=True,  # a NaN pixel is the same pixel in both
             )
         ):
             self._frame_note = record.frame_note

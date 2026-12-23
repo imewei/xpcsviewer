@@ -24,7 +24,12 @@ from xpcsviewer.simplemask.simplemask_kernel import GEOMETRY_KEYS, SimpleMaskKer
 from xpcsviewer.simplemask.utils import PartitionValidationError
 from xpcsviewer.utils.export_guard import ExportCollisionError
 
-from .._result_files import ENTRY_PATHS, embed_partition_as_result, make_result_h5
+from .._result_files import (
+    ENTRY_PATHS,
+    GEOM_6X7,
+    embed_partition_as_result,
+    make_result_h5,
+)
 
 BASE_READER_METADATA = {
     "energy": 11.0,
@@ -776,3 +781,15 @@ def test_a_versionless_note_is_not_trusted_even_with_a_matching_image(tmp_path):
     assert reader.partition_status == "complete", reader.partition_problem
     assert reader.saved_partition.frame_note == "frames 0-9"
     assert reader.frame_note == UNKNOWN_FRAMES_NOTE
+
+
+def test_a_nan_pixel_at_the_same_place_keeps_the_stored_note(tmp_path):
+    image = np.full((6, 7), 10.0)
+    image[0, 0] = np.nan
+    kernel = SimpleMaskKernel()
+    kernel.read_data(image, dict(GEOM_6X7))
+    path = embedded_with_note(kernel, tmp_path)
+    assert XPCSResultReader(path).frame_note == STORED_NOTE
+    with h5py.File(path, "r+") as f:  # a NaN elsewhere is a different image
+        f["/xpcs/temporal_mean/scattering_2d"][..., 1, 1] = np.nan
+    assert XPCSResultReader(path).frame_note == UNKNOWN_FRAMES_NOTE
