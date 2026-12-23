@@ -765,3 +765,14 @@ def test_an_unreadable_optional_item_still_opens_the_file(tmp_path, name):
     assert reader.partition_status == "invalid" and reader.partition_problem
     assert reader.get_metadata()["energy"] == 10.0
     assert reader.get_scattering().shape == (6, 7)
+
+
+def test_a_versionless_note_is_not_trusted_even_with_a_matching_image(tmp_path):
+    path = make_result_h5(tmp_path)  # versionless; its temporal mean is all 10
+    with h5py.File(path, "r+") as f:
+        f["/xpcs/qmap"].attrs["source_frame_note"] = "frames 0-9"
+        f["/xpcs/qmap/scattering"] = np.full((6, 7), 10.0, np.float32)
+    reader = XPCSResultReader(path)
+    assert reader.partition_status == "complete", reader.partition_problem
+    assert reader.saved_partition.frame_note == "frames 0-9"
+    assert reader.frame_note == UNKNOWN_FRAMES_NOTE

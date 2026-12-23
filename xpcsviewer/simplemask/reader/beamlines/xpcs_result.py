@@ -346,6 +346,7 @@ class XPCSResultReader(FileReader):
         self._frame_note = UNKNOWN_FRAMES_NOTE
         if (
             record is not None
+            and "layout_version" in record.attrs  # a versionless group has no note
             and record.frame_note
             and record.scattering is not None
             and np.array_equal(
