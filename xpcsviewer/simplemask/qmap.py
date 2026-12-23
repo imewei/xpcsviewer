@@ -58,8 +58,8 @@ def _validate_geometry_metadata(metadata: dict, required_keys: tuple[str, ...]) 
         missing_str = ", ".join(missing)
         raise ValueError(
             f"Cannot compute Q-map: missing required geometry parameter(s): {missing_str}. "
-            f"Please ensure HDF file contains detector geometry metadata or set values "
-            f"manually in the Mask Editor geometry panel."
+            f"Please ensure HDF file contains detector geometry metadata (for "
+            f"transmission, values can also be set in the Mask Editor geometry panel)."
         )
 
 
@@ -771,11 +771,12 @@ def _compute_reflection_qmap_cached(
     )
 
 
-# Supported reflection domain: about the square root of the float64 range, so no
-# product, square or quotient of the inputs overflows or turns subnormal (XLA
-# flushes subnormals to zero, NumPy does not). Far beyond any detector.
-_REFLECTION_MIN = float(np.sqrt(np.finfo(np.float64).tiny))  # ~1.5e-154
-_REFLECTION_MAX = float(np.sqrt(np.finfo(np.float64).max))  # ~1.3e154
+# Supported reflection domain, generous physical limits for energy (keV), the
+# distance in pixels (det_dist / pix_dim) and pixel coordinates. Inside them one
+# pixel stays resolved in float64 and no projection turns subnormal (XLA flushes
+# subnormals to zero, NumPy does not).
+_REFLECTION_MIN = 1e-6
+_REFLECTION_MAX = 1e9
 
 
 def _in_reflection_range(value: float) -> bool:
@@ -838,10 +839,6 @@ def _validate_reflection_geometry(
             f"specular {specular} coincides with the beam center {center}; "
             "the sample normal is undefined"
         )
-    if length > _REFLECTION_MAX:
-        raise ValueError(
-            f"specular {specular} is too far from the beam center {center}"
-        )
     if not _in_reflection_range(float(det_dist) / float(pix_dim)):
         raise ValueError(
             "det_dist / pix_dim is outside the supported range: "
@@ -889,8 +886,8 @@ def compute_reflection_qmap(
     Raises:
         ValueError: If an argument is outside its domain, or the specular spot
             coincides with the beam center. Besides being finite, ``energy`` and
-            ``det_dist / pix_dim`` lie in about [1.5e-154, 1.3e154], and
-            ``center``, ``specular`` and their separation within 1.3e154 px.
+            ``det_dist / pix_dim`` must lie in [1e-6, 1e9], and ``center`` and
+            ``specular`` within 1e9 px of the origin.
     """
     _validate_reflection_geometry(
         energy, center, specular, shape, pix_dim, det_dist, alpha_i_deg
