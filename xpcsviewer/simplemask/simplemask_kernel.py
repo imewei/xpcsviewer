@@ -1936,9 +1936,11 @@ class SimpleMaskKernel:
         Raises:
             RuntimeError: If no detector image is loaded, or the JAX
                 backend is unavailable.
-            ValueError: If the Q-map is not current, or insufficient ring
-                pixels are detected.
+            ValueError: For reflection data, if the Q-map is not current, or
+                if insufficient ring pixels are detected.
         """
+        if self.metadata.get("stype") == "Reflection":
+            raise ValueError("beam-centre fitting assumes a transmission ring pattern")
         if self.detector_image is None:
             raise RuntimeError("No detector image loaded.")
         self._require_current_qmap()

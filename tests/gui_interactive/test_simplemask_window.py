@@ -29,6 +29,7 @@ from xpcsviewer.simplemask.partition_file import (
     PartitionUnavailableError,
     read_partition_file,
 )
+from xpcsviewer.simplemask.qmap import compute_qmap
 from xpcsviewer.simplemask.raw_file_worker import load_raw_average
 from xpcsviewer.simplemask.reader.beamlines.xpcs_result import UNKNOWN_FRAMES_NOTE
 from xpcsviewer.simplemask.utils import PartitionValidationError
@@ -2130,3 +2131,242 @@ def test_geometry_warning_does_not_replace_the_result_message(
     msg = window.status_bar.currentMessage()
     assert "saved partition restored" in msg
     assert "outside the field range, not shown: energy" in msg
+
+
+# -------------------------------------------------------------- reflection fields
+
+
+def _stub(metadata):
+    return {
+        "scattering": np.full(metadata["shape"], 10.0, np.float32),
+        "metadata": metadata,
+        "qmap_result": compute_qmap(metadata["stype"], metadata),
+        "metadata_is_placeholder": False,
+        "source_path": "/data/stub.h5",
+        "frame_count": None,
+        "frame_range": None,
+        "input_paths": ("/data/stub.h5",),
+        "inputs_complete": True,
+        "input_ids": (),
+        "frame_note": "",
+        "saved_partition": None,
+        "partition_status": "absent",
+        "partition_problem": None,
+        "geometry_group": None,
+    }
+
+
+def reflection_stub_result():
+    # alpha_i 0.2 deg, specular (105.0, 50.0), centre (100.0, 100.0)
+    return _stub(
+        {
+            "stype": "Reflection",
+            "bcx": 100.0,
+            "bcy": 100.0,
+            "det_dist": 5000.0,
+            "pix_dim": 0.075,
+            "energy": 10.0,
+            "shape": (100, 120),
+            "alpha_i_deg": 0.2,
+            "specular_x": 105.0,
+            "specular_y": 50.0,
+        }
+    )
+
+
+def transmission_stub_result():
+    return _stub(
+        {
+            "stype": "Transmission",
+            "bcx": 60.0,
+            "bcy": 50.0,
+            "det_dist": 5000.0,
+            "pix_dim": 0.075,
+            "energy": 10.0,
+            "shape": (100, 120),
+            "swing_angle_horizontal": 0.0,
+            "swing_angle_vertical": 0.0,
+        }
+    )
+
+
+@pytest.fixture
+def reflection_window(window):
+    deliver(window, reflection_stub_result())
+    return window
+
+
+@pytest.fixture
+def transmission_window(window):
+    deliver(window, transmission_stub_result())
+    return window
+
+
+def test_reflection_fields_visible_and_filled(reflection_window):
+    w = reflection_window
+    assert set(w._active_geometry_fields()) == {
+        "bcx",
+        "bcy",
+        "det_dist",
+        "pix_dim",
+        "energy",
+        "alpha_i_deg",
+        "specular_x",
+        "specular_y",
+    }
+    assert w.spin_alpha_i.value() == pytest.approx(0.2)
+    assert w.spin_spec_x.value() == pytest.approx(105.0)
+    assert not w.spin_alpha_i.isHidden() and w.spin_alpha_i.parentWidget() is not None
+
+
+def test_editing_alpha_i_recomputes_and_clears_partition(reflection_window):
+    w = reflection_window
+    # 2/4 nests on this image
+    w.kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    before = w.kernel.qmap["alpha_f"].copy()
+    w.spin_alpha_i.setValue(0.3)
+    w._on_generate_qmap()
+    assert not np.allclose(w.kernel.qmap["alpha_f"], before)
+    assert w.kernel.new_partition is None
+
+
+def test_transmission_hides_reflection_fields_and_omits_keys(transmission_window):
+    w = transmission_window
+    assert w.spin_alpha_i.isHidden() and w.spin_spec_x.isHidden()
+    assert "alpha_i_deg" not in w._active_geometry_fields()
+    # transmission set untouched, swing fields included
+    assert w._active_geometry_fields() == w._geometry_fields
+    w._on_generate_qmap()
+    assert "alpha_i_deg" not in w.kernel.metadata
+    assert "specular_x" not in w.kernel.metadata
+
+
+def test_reflection_load_is_all_file_and_edits_are_user(reflection_window):
+    w = reflection_window
+    assert w.kernel.assumed_geometry() == frozenset()
+    assert set(w.kernel.geometry_source().values()) == {"file"}
+    w.spin_det_dist.setValue(w.spin_det_dist.value() + 1.0)
+    w._on_generate_qmap()  # commits through update_parameters(..., source="user")
+    assert w.kernel.geometry_source()["det_dist"] == "user"
+    assert w.kernel.geometry_source()["energy"] == "file"
+    # partition-save's protected inputs came with the load
+    assert tuple(w._raw_input_paths) == reflection_stub_result()["input_paths"]
+
+
+def test_reflection_has_no_swing_fields(reflection_window):
+    assert not any(
+        k.startswith("swing_angle") for k in reflection_window._active_geometry_fields()
+    )
+
+
+def test_ring_tools_disabled_in_reflection_and_stay_disabled_after_edits(
+    reflection_window,
+):
+    w = reflection_window
+    assert not w.btn_find_beam_center.isEnabled()
+    assert not w.btn_goto_max.isEnabled()
+    w.spin_det_dist.setValue(w.spin_det_dist.value() + 1.0)  # pending edit
+    assert not w.btn_find_beam_center.isEnabled()
+    assert not w.btn_goto_max.isEnabled()
+    w._on_generate_qmap()  # commit: not pending, qmap present
+    # the old handler re-enabled it here
+    assert not w.btn_find_beam_center.isEnabled()
+    assert not w.btn_goto_max.isEnabled()
+    assert "transmission" in w.btn_find_beam_center.toolTip().lower()
+    assert w.btn_swap_xy.isEnabled()  # an explicit user choice stays available
+
+
+def test_empty_window_ring_tools_are_safe(window):
+    w = window  # kernel is None: nothing loaded
+    assert w._ring_tools_allowed() is True
+    w._refresh_ring_tool_buttons()  # must not dereference kernel.qmap
+    assert not w.btn_find_beam_center.isEnabled()
+    assert not w.btn_goto_max.isEnabled()
+
+
+def test_source_change_switches_field_set_and_button(reflection_window):
+    w = reflection_window
+    deliver(w, transmission_stub_result())  # reflection -> transmission
+    assert "alpha_i_deg" not in w._active_geometry_fields()
+    assert w.btn_find_beam_center.isEnabled() and w.btn_goto_max.isEnabled()
+    assert set(w._committed_geometry) >= set(w._active_geometry_fields())
+    deliver(w, reflection_stub_result())  # transmission -> reflection
+    assert "alpha_i_deg" in w._active_geometry_fields()
+    assert not w.btn_find_beam_center.isEnabled()
+    assert not w.btn_goto_max.isEnabled()
+
+
+def _forbid_ring_tools(w, monkeypatch):
+    def refuse(*a, **k):
+        pytest.fail("a ring tool ran for a reflection image")
+
+    for name in ("find_beam_center", "ring_fit_center", "set_display_center"):
+        monkeypatch.setattr(w.kernel, name, refuse)
+    monkeypatch.setattr(window_module, "find_center_symmetric", refuse)
+    monkeypatch.setattr(w, "_choose_refined_center", refuse)
+
+
+def test_find_center_handler_refused_without_button(reflection_window, monkeypatch):
+    w = reflection_window
+    before = w.kernel.display_center()
+    _forbid_ring_tools(w, monkeypatch)
+    w._on_find_beam_center()  # a shortcut or direct call
+    # an emitted signal ignores the disabled state
+    w.btn_find_beam_center.clicked.emit()
+    assert "reflection" in w.status_bar.currentMessage().lower()
+    assert w.kernel.display_center() == before
+
+
+def test_goto_max_refused_in_reflection(reflection_window, monkeypatch):
+    w = reflection_window
+    before = w.kernel.display_center()
+    _forbid_ring_tools(w, monkeypatch)
+    w.btn_goto_max.clicked.emit()
+    assert "reflection" in w.status_bar.currentMessage().lower()
+    assert w.kernel.display_center() == before
+
+
+@pytest.mark.parametrize("name", ["spin_alpha_i", "spin_spec_x", "spin_spec_y"])
+def test_editing_a_reflection_field_is_pending_until_generated(reflection_window, name):
+    w = reflection_window
+    field = getattr(w, name)
+    assert w.btn_compute_partition.isEnabled()
+    field.setValue(field.value() + 0.1)
+    assert not w.btn_compute_partition.isEnabled()
+    w._on_generate_qmap()
+    assert w.btn_compute_partition.isEnabled()
+
+
+def test_edit_during_a_load_leaves_ring_tools_disabled(
+    transmission_window, monkeypatch
+):
+    w = transmission_window
+    with monkeypatch.context() as running:  # undone before the window closes
+        running.setattr(w, "_raw_file_worker", object())
+        w._set_raw_open_busy(True)
+        w.spin_det_dist.setValue(w.spin_det_dist.value() + 1.0)
+        w.spin_det_dist.setValue(w.spin_det_dist.value() - 1.0)  # not pending
+        assert not w.btn_find_beam_center.isEnabled()
+        assert not w.btn_goto_max.isEnabled()
+    w._set_raw_open_busy(False)
+    assert w.btn_find_beam_center.isEnabled() and w.btn_goto_max.isEnabled()
+
+
+def test_emptying_the_canvas_restores_the_transmission_panel(reflection_window):
+    w = reflection_window
+    tip = w.btn_goto_max.toolTip()
+    w.load_from_viewer(None, None)
+    assert w.spin_alpha_i.isHidden() and w.spin_spec_y.isHidden()
+    assert not w.spin_swing_h.isHidden()
+    assert not w.btn_find_beam_center.isEnabled()
+    assert not w.btn_goto_max.isEnabled()
+    assert w.btn_goto_max.toolTip() != tip  # the transmission tooltip is back
+
+
+def test_unshowable_specular_spot_is_marked_and_kept(window):
+    metadata = {**reflection_stub_result()["metadata"], "specular_x": 2e6}
+    deliver(window, _stub(metadata))
+    assert window.label_for("specular_x").text().endswith("(not shown)")
+    window.spin_alpha_i.setValue(0.3)
+    window._on_generate_qmap()
+    assert window.kernel.metadata["specular_x"] == 2e6

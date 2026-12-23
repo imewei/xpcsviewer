@@ -184,6 +184,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     spin_beamstop_diameter: QDoubleSpinBox
 
     # SpinBoxes
+    spin_alpha_i: QDoubleSpinBox
+    spin_spec_x: QDoubleSpinBox
+    spin_spec_y: QDoubleSpinBox
     spin_bcx: QDoubleSpinBox
     spin_bcy: QDoubleSpinBox
     spin_det_dist: QDoubleSpinBox
@@ -282,7 +285,17 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             "swing_angle_horizontal": self.spin_swing_h,
             "swing_angle_vertical": self.spin_swing_v,
         }
+        self._reflection_fields = {
+            "alpha_i_deg": self.spin_alpha_i,
+            "specular_x": self.spin_spec_x,
+            "specular_y": self.spin_spec_y,
+        }
+        self._ring_tool_tips = {
+            button: button.toolTip()
+            for button in (self.btn_find_beam_center, self.btn_goto_max)
+        }
         self._committed_geometry: dict[str, float] = {}
+        self._refresh_geometry_rows()
         if standalone:
             self.action_apply_viewer.setEnabled(False)
             self.action_apply_to_viewer.setEnabled(False)
@@ -332,7 +345,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self.action_generate_qmap.triggered.connect(self._on_generate_qmap)
         self.action_toggle_qmap.triggered.connect(self._on_toggle_qmap)
 
-        for spinbox in self._geometry_fields.values():
+        for spinbox in (self._geometry_fields | self._reflection_fields).values():
             spinbox.valueChanged.connect(self._on_geometry_changed)
 
         # Auto beam-center finder
@@ -1160,6 +1173,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
     def _set_raw_open_busy(self, busy: bool) -> None:
         worker = self._raw_file_worker
+        self._refresh_ring_tool_buttons()
         for control in (
             self.action_load_mask,
             self.action_undo,
@@ -1169,8 +1183,6 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             self.action_apply,
             *self.tool_actions.values(),
             self.image_view,
-            self.btn_find_beam_center,
-            self.btn_goto_max,
             self.btn_swap_xy,
             self.btn_apply_beamstop,
             # Enabling Open can synchronously start a new request.
@@ -1180,7 +1192,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 return
             control.setEnabled(not busy)
         if not busy:
-            self._on_geometry_changed()  # Find Beam Center stays off while pending
+            self._on_geometry_changed()
 
     def _owns_raw_open(self, request_id: str) -> bool:
         worker = self._raw_file_worker
@@ -1511,16 +1523,17 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             return
 
         # A refused field still shows an older value: send it only once edited.
+        fields = self._active_geometry_fields()
         refused = self._unshowable_geometry()
         new_metadata = {
             key: field.value()
-            for key, field in self._geometry_fields.items()
+            for key, field in fields.items()
             if (self.kernel.qmap is None and key not in refused)
             or field.value() != self._committed_geometry[key]
         }
         # Pressing Generate accepts the shown value of every assumed field.
         for key in self.kernel.assumed_geometry():
-            new_metadata[key] = self._geometry_fields[key].value()
+            new_metadata[key] = fields[key].value()
 
         shown_center = self.kernel.display_center()
         try:
@@ -1582,19 +1595,66 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
     def _on_geometry_changed(self) -> None:
         """Track unapplied edits against the last displayed geometry values."""
+        self._refresh_ring_tool_buttons()
         if self.kernel is None or not self.kernel.is_ready():
             return
 
-        pending = any(
-            field.value() != self._committed_geometry[key]
-            for key, field in self._geometry_fields.items()
-        )
+        pending = self._has_pending_edits()
         self.kernel.set_geometry_pending(pending)
         self.btn_compute_partition.setEnabled(not pending)
-        self.btn_find_beam_center.setEnabled(
-            not pending and self.kernel.qmap is not None
-        )
         self._refresh_partition_controls()
+
+    def _has_pending_edits(self) -> bool:
+        """Whether a field differs from the value it last displayed."""
+        return any(
+            key in self._committed_geometry
+            and field.value() != self._committed_geometry[key]
+            for key, field in self._active_geometry_fields().items()
+        )
+
+    def _is_reflection(self) -> bool:
+        return (
+            self.kernel is not None
+            and self.kernel.metadata.get("stype") == "Reflection"
+        )
+
+    def _active_geometry_fields(self) -> dict[str, QDoubleSpinBox]:
+        """The geometry fields the loaded scattering type reads."""
+        if not self._is_reflection():
+            return self._geometry_fields
+        # the reflection engine reads no swing angle
+        shared = {
+            key: field
+            for key, field in self._geometry_fields.items()
+            if not key.startswith("swing_angle_")
+        }
+        return shared | self._reflection_fields
+
+    def _refresh_geometry_rows(self) -> None:
+        """Show the form rows of the active geometry fields only."""
+        active = self._active_geometry_fields()
+        layout = cast(QFormLayout, cast(QWidget, self.spin_bcx.parentWidget()).layout())
+        for key, field in (self._geometry_fields | self._reflection_fields).items():
+            layout.setRowVisible(field, key in active)
+
+    def _refresh_ring_tool_buttons(self) -> None:
+        """The one place that enables Find Beam Center and Go to Maximum."""
+        allowed = self._ring_tools_allowed()
+        enabled = (
+            self._raw_file_worker is None
+            and self.kernel is not None
+            and self.kernel.qmap is not None
+            and allowed
+            and not self._has_pending_edits()
+        )
+        for button, tip in self._ring_tool_tips.items():
+            button.setEnabled(enabled)
+            button.setToolTip(
+                tip
+                if allowed
+                else "Beam-centre fitting and Go to Maximum assume a transmission "
+                "pattern; set the centre by hand"
+            )
 
     def _on_find_beam_center(self) -> None:
         """Compare two centre searches and commit the one the user picks."""
@@ -1701,7 +1761,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
     def _ring_tools_allowed(self) -> bool:
         """Whether ring and maximum searches suit the loaded pattern."""
-        return True  # reflection geometry is not supported yet
+        return not self._is_reflection()
 
     def _on_goto_max(self) -> None:
         """Put the beam centre on the brightest unmasked pixel."""
@@ -1986,8 +2046,11 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         if self.kernel is None:
             return
 
+        self._refresh_geometry_rows()
         refused = self._unshowable_geometry()
-        for key, field in self._geometry_fields.items():
+        # rebuilt, so a change of scattering type leaves no stale key
+        self._committed_geometry.clear()
+        for key, field in self._active_geometry_fields().items():
             value = self.kernel.metadata.get(key)
             # A file without swing keys means no swing, not the last file's.
             if value is None and key.startswith("swing_angle_"):
@@ -2010,14 +2073,14 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             return []
         return [
             key
-            for key, field in self._geometry_fields.items()
+            for key, field in self._active_geometry_fields().items()
             if (value := self.kernel.metadata.get(key)) is not None
             and not field.minimum() <= float(value) <= field.maximum()
         ]
 
     def label_for(self, key: str) -> QLabel:
         """Return the form label of a geometry field."""
-        field = self._geometry_fields[key]
+        field = self._active_geometry_fields()[key]
         layout = cast(QFormLayout, cast(QWidget, field.parentWidget()).layout())
         return cast(QLabel, layout.labelForField(field))
 
@@ -2025,7 +2088,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         """Mark the labels of assumed keys and of values their field cannot hold."""
         assumed = self.kernel.assumed_geometry() if self.kernel else frozenset()
         refused = self._unshowable_geometry()
-        for key in self._geometry_fields:
+        for key in self._active_geometry_fields():
             label = self.label_for(key)
             text = label.text().removesuffix(" (assumed)").removesuffix(" (not shown)")
             if key in refused:
@@ -2303,13 +2366,14 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         if detector_image is None:
             if self.kernel is not None:
                 self.kernel.clear_data()
+                self._refresh_geometry_rows()
                 self._refresh_assumed_markers()
             self._detector_image = None
             self._set_preview(None)
             self._committed_geometry.clear()
             self._reset_image_controls()
             self.btn_compute_partition.setEnabled(False)
-            self.btn_find_beam_center.setEnabled(False)
+            self._refresh_ring_tool_buttons()
             self._refresh_partition_controls()
             self._refresh_axis_combos()
             # clear() drops the region rectangle too; the button must follow
