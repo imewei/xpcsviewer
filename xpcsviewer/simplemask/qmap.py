@@ -788,8 +788,11 @@ def _is_finite_real(value: Any, shape: tuple[int, ...]) -> bool:
         array = np.asarray(value)
     except ValueError:  # ragged input such as ((1, 2), 3)
         return False
+    # asarray turns (1.0, True) into two floats, so look for booleans first
+    items = np.asarray(value, dtype=object).flat
     return (
-        array.shape == shape
+        not any(isinstance(item, (bool, np.bool_)) for item in items)
+        and array.shape == shape
         and array.dtype.kind in "iuf"
         and bool(np.isfinite(array).all())
     )

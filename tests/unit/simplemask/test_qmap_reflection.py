@@ -207,6 +207,8 @@ def test_specular_on_center_rejected():
         {"det_dist": 10**400},
         {"center": (float("nan"), 1.0)},
         {"center": (1.0,)},
+        {"center": (100.0, True)},
+        {"specular": (np.False_, 105.0)},
         {"center": ((1.0, 2.0), 3.0)},
         {"specular": (float("inf"), 1.0)},
         {"specular": (1.0, 2.0, 3.0)},
