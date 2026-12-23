@@ -78,6 +78,7 @@ def test_adapter_reflection(monkeypatch):
     assert (
         out["alpha_i_deg"] == 0.2
         and out["specular_y"] == 1050.2
+        and out["specular_x"] == 813.1
         and out["stype"] == "Reflection"
     )
     assert "orientation" not in out

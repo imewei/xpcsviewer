@@ -9,9 +9,18 @@ import os
 import h5py
 import numpy as np
 
+from .exceptions import InvalidMetadataError
 from .io_utils import hdf5_inputs
 
 logger = logging.getLogger(__name__)
+
+
+def _open_metadata(fname: str) -> h5py.File:
+    """Open ``fname``, naming it if HDF5 cannot (h5py's message may not)."""
+    try:
+        return h5py.File(fname, "r")
+    except OSError as exc:
+        raise OSError(f"cannot open metadata file {fname}: {exc}") from exc
 
 
 def _normalize(value: object) -> object:
@@ -39,7 +48,7 @@ def _missing_fields(
     optional_set: set[str] = set(optional_fields or ())
     required = {k: p for k, p in keymap.items() if k not in optional_set}
     if h5py.is_hdf5(fname):
-        with h5py.File(fname, "r") as f:
+        with _open_metadata(fname) as f:
             required = {k: p for k, p in required.items() if p not in f}
     return [f"{key} ({path})" for key, path in required.items()]
 
@@ -61,19 +70,24 @@ def read_keymap(
     """
     optional_set: set[str] = set(optional_fields or ())
     metadata: dict[str, object | None] = {}
-    with h5py.File(fname, "r") as f:
+    with _open_metadata(fname) as f:
         for key, hdf_path in keymap.items():
             if hdf_path not in f:
                 if key in optional_set:
                     metadata[key] = None
                     continue
                 raise KeyError(f"required field {hdf_path!r} missing in {fname}")
-            if inspected is not None:
-                files, complete = hdf5_inputs(f, hdf_path)
-                inspected.extend(files)
-                if not complete and unverified is not None:
-                    unverified.append(hdf_path)
-            metadata[key] = _normalize(f[hdf_path][()])
+            try:
+                if inspected is not None:
+                    files, complete = hdf5_inputs(f, hdf_path)
+                    inspected.extend(files)
+                    if not complete and unverified is not None:
+                        unverified.append(hdf_path)
+                metadata[key] = _normalize(f[hdf_path][()])
+            except Exception as exc:  # dangling link, group, unreadable data
+                raise InvalidMetadataError(
+                    f"cannot read {key} ({hdf_path}) in {fname}: {exc}"
+                ) from exc
     return metadata
 
 

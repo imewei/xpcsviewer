@@ -226,5 +226,31 @@ def test_reader_output_feeds_the_reflection_qmap(tmp_path, monkeypatch):
 
 
 def test_positions_keep_float64_precision(tmp_path):
-    md = get_nexus_metadata(write_9idd(tmp_path, _bcx=100.0000123))
-    assert md["beam_center_x"] == pytest.approx(100.0000123, rel=1e-12)
+    md = get_nexus_metadata(write_9idd(tmp_path, _bcx=100.0000123, detector_x=0.00086))
+    assert md["beam_center_x"] == pytest.approx(105.0000123, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [h5py.ExternalLink("gone.h5", "/x"), h5py.SoftLink("/nowhere"), None],
+    ids=["external-link", "soft-link", "group"],
+)
+def test_unreadable_field_names_field_and_file(tmp_path, broken):
+    path = write_9idd(tmp_path, drop=("incident_angle",))
+    with h5py.File(tmp_path / "scan_metadata.hdf", "a") as f:
+        if broken is None:
+            f.create_group(METADATA_KEYMAPS["incident_angle"])
+        else:
+            f[METADATA_KEYMAPS["incident_angle"]] = broken
+    with pytest.raises(InvalidMetadataError) as excinfo:
+        get_nexus_metadata(path)
+    for part in ("incident_angle", METADATA_KEYMAPS["incident_angle"], "scan_metadata"):
+        assert part in str(excinfo.value)
+
+
+def test_truncated_sidecar_is_named(tmp_path):
+    path = write_9idd(tmp_path)
+    sidecar = tmp_path / "scan_metadata.hdf"
+    sidecar.write_bytes(sidecar.read_bytes()[:600])
+    with pytest.raises(OSError, match="scan_metadata"):
+        get_nexus_metadata(path)
