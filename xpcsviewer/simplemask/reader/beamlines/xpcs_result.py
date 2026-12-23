@@ -1,7 +1,8 @@
 """Reader for XPCS result files (the ``/xpcs`` group an analysis writes).
 
-The image is the temporal mean, the geometry comes from the file and nothing is
-defaulted. A partition saved in ``/xpcs/qmap`` is parsed by
+The image is the temporal mean and the geometry comes from the file: no geometry
+value is invented. An absent swing reads as 0 and, without unit attributes,
+lengths are in metres. A partition saved in ``/xpcs/qmap`` is parsed by
 :func:`~xpcsviewer.simplemask.partition_file.parse_partition_group`.
 """
 
@@ -110,6 +111,9 @@ def _image_dataset(f: h5py.File) -> tuple[h5py.Dataset, tuple[int, int]]:
 
 def _geometry_group(f: h5py.File) -> str:
     """The first group holding all five geometry scalars (presence, not validity)."""
+    # a dangling group link must not read as "no saved partition, no mask"
+    if f.get(_QMAP, getlink=True) is not None and f.get(_QMAP) is None:
+        raise InvalidMetadataError(f"{_QMAP} in {f.filename} is a dangling link")
     for group, paths in _GEOMETRY.items():
         if all(path in f for path in paths.values()):
             return group
@@ -154,6 +158,13 @@ def _refuse_moved_detector(f: h5py.File) -> None:
         for key in _SWING
         if values.get(key, 0.0) != 0.0
     ]
+    saved = f.get(_QMAP)  # an incomplete saved group may still record a swing
+    if isinstance(saved, h5py.Group):
+        moved += [
+            f"{_QMAP} {key} = {angle!r} is not zero"
+            for key, angle in zip(_SWING, _swing_attrs(saved), strict=True)
+            if angle != 0.0
+        ]
     if moved:
         raise InvalidMetadataError(
             f"{'; '.join(moved)} in {f.filename}: the {_ENTRY} fallback does not "
@@ -397,7 +408,8 @@ class XPCSResultReader(FileReader):
                     self._note(f, f"{_QMAP}/{name}")
             try:
                 shape = _image_dataset(f)[1]
-                if _geometry_group(f) == _QMAP:
+                geometry = _geometry_group(f)
+                if geometry == _QMAP:
                     _read_geometry(f, _QMAP)
                     _swing_attrs(f[_QMAP])
                 else:
@@ -406,7 +418,7 @@ class XPCSResultReader(FileReader):
                             self._note(f, path)
                 # Before the partition: a rejected mask is not applied, so name it.
                 _read_mask(f, shape)
-                if _geometry_group(f) == _ENTRY and _has_partition(f):
+                if geometry == _ENTRY and _has_partition(f):
                     return "invalid", _UNCONFIRMED, None
             except Exception as exc:  # optional restore: never lose the image
                 return "invalid", _problem(exc, self.fname), None

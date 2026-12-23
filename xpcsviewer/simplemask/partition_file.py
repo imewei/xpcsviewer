@@ -827,7 +827,8 @@ def parse_partition_group(
     scalars = {n: _read(group, n, "iuf", shape=()) for n in _SCALAR_UNITS}
     # Required here, ahead of the unit checks, of a Reflection file that can hold
     # them (version 1 is refused for its version instead). Read whenever present.
-    needed = _is_reflection(_decode(attrs.get("stype"))) and (
+    stype = _decode(attrs.get("stype"))
+    needed = _is_reflection(stype) and (
         not versioned or int(attrs["layout_version"]) >= REFLECTION_LAYOUT_VERSION
     )
     reflection = {
@@ -844,7 +845,6 @@ def parse_partition_group(
     else:
         scattering = None
 
-    stype = _decode(attrs.get("stype"))
     if _is_reflection(stype):
         if versioned and int(attrs["layout_version"]) < REFLECTION_LAYOUT_VERSION:
             raise _fail(

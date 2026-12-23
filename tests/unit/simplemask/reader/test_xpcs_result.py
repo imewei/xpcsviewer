@@ -726,6 +726,31 @@ def test_fallback_refuses_unreadable_motion_values(tmp_path, name, bad):
         XPCSResultReader(path).get_metadata()
 
 
+@pytest.mark.parametrize("key", ["swing_angle_horizontal", "swing_angle_vertical"])
+def test_fallback_refuses_a_swing_recorded_on_the_saved_group(tmp_path, key):
+    # a partly written /xpcs/qmap sends the reader to the fallback; its swing counts
+    path = make_result_h5(tmp_path, fallback=True)
+    with h5py.File(path, "r+") as f:
+        del f["/xpcs/qmap/energy"]
+        f["/xpcs/qmap"].attrs[key] = 10.0
+    with pytest.raises(InvalidMetadataError, match=rf"{key}.*not zero"):
+        XPCSResultReader(path).get_metadata()
+
+
+@pytest.mark.parametrize("target", ["gone.h5", None], ids=["external", "soft"])
+def test_a_dangling_saved_group_is_refused_not_skipped(tmp_path, target):
+    path = make_result_h5(tmp_path, geometry="entry")
+    with h5py.File(path, "r+") as f:
+        f.require_group("/xpcs")
+        if "/xpcs/qmap" in f:
+            del f["/xpcs/qmap"]
+        f["/xpcs/qmap"] = (
+            h5py.ExternalLink(target, "/q") if target else h5py.SoftLink("/nowhere")
+        )
+    with pytest.raises(InvalidMetadataError, match="/xpcs/qmap.*dangl"):
+        XPCSResultReader(path).get_metadata()
+
+
 def test_motion_datasets_read_by_the_fallback_are_inputs(tmp_path):
     path = _fallback_with(tmp_path, AT_REFERENCE)
     with h5py.File(tmp_path / "stage.h5", "w") as other:

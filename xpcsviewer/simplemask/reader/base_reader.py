@@ -169,7 +169,6 @@ class FileReader(abc.ABC):
             self.metadata_is_placeholder = False
         except Exception:
             if not self.allow_placeholder:
-                self.metadata_is_placeholder = False
                 raise
             logger.warning(
                 "failed to get the real metadata, using default values instead",

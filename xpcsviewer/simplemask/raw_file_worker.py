@@ -10,14 +10,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Any, TypedDict
 
 import numpy as np
 
 from xpcsviewer.simplemask.partition_file import PartitionFile
 from xpcsviewer.simplemask.qmap import compute_qmap
 from xpcsviewer.simplemask.reader.adapter import to_kernel_metadata
-from xpcsviewer.simplemask.reader.beamlines.xpcs_result import XPCSResultReader
+from xpcsviewer.simplemask.reader.beamlines.xpcs_result import (
+    PartitionStatus,
+    XPCSResultReader,
+)
 from xpcsviewer.simplemask.reader.exceptions import RawDataReadError
 from xpcsviewer.simplemask.reader.file_handler import get_handler
 from xpcsviewer.simplemask.reader.formats import HdfDataset, get_format_loader
@@ -45,7 +48,7 @@ class RawLoad(TypedDict):
     qmap_result: tuple[dict[str, np.ndarray], dict[str, str]]
     # The partition a result file carries; None, "absent", None, None otherwise.
     saved_partition: PartitionFile | None
-    partition_status: Literal["absent", "invalid", "complete"]
+    partition_status: PartitionStatus
     partition_problem: str | None
     # "/xpcs/qmap" or "/entry/instrument": where a result file's geometry came from.
     geometry_group: str | None
@@ -165,7 +168,7 @@ def load_raw_average(
         input_ids = reader.input_ids
         inputs_complete = reader.inputs_complete
         saved_partition, partition_problem = None, None
-        partition_status: Literal["absent", "invalid", "complete"] = "absent"
+        partition_status: PartitionStatus = "absent"
         geometry_group = None
         if isinstance(reader, XPCSResultReader):
             saved_partition = reader.saved_partition
