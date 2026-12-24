@@ -127,7 +127,7 @@ def test_valid_record_on_another_mask_is_refused(kernel_6x7, record_6x7):
 def test_valid_record_on_another_image_shape_is_refused(record_6x7):
     other = SimpleMaskKernel()
     other.read_data(np.full((6, 8), 10.0), dict(GEOM_6X7))
-    with pytest.raises(ValueError, match="shape"):
+    with pytest.raises(ValueError, match="differs from the image shape"):
         other.restore_partition(record_6x7)
 
 
