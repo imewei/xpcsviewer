@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import h5py
+import numpy as np
 
 from ..base_reader import LoaderReader
 from ..exceptions import InvalidMetadataError
@@ -31,6 +32,25 @@ METADATA_KEYMAPS: dict[str, str] = {
     "_sp_det_y0": "/entry/instrument/detector_1/specular_beam_stage_y",
 }
 
+# Accepted unit labels of the fields read as m, keV or degrees; a label is optional.
+_DEGREES = ("degrees", "degree", "deg")
+_LENGTH_KEYS = (
+    "detector_distance",
+    "pixel_size",
+    "detector_x",
+    "detector_y",
+    "_bc_det_x0",
+    "_bc_det_y0",
+    "_sp_det_x0",
+    "_sp_det_y0",
+)
+_UNITS = {
+    "energy": ("keV",),
+    "incident_angle": _DEGREES,
+    "orientation": _DEGREES,
+    **dict.fromkeys(_LENGTH_KEYS, ("m",)),
+}
+
 # rotation_z within this many degrees of 0 or +-180 counts as that orientation
 ORIENTATION_TOL_DEG = 0.1
 _ROUNDING = 1e-9  # 180.0 - 179.9 is 0.1000000000000227
@@ -48,6 +68,18 @@ def get_stage_sign(orientation: float) -> int:
         f"({METADATA_KEYMAPS['orientation']}) is not supported; "
         "expected 0 or +-180 deg"
     )
+
+
+def _require_unit(dataset: h5py.Dataset, expected: tuple[str, ...], what: str) -> None:
+    """Refuse a unit label other than the one the value is read as."""
+    for name in ("units", "unit"):
+        if name in dataset.attrs:
+            label = np.asarray(dataset.attrs[name]).ravel()[0]
+            label = label.decode() if isinstance(label, bytes) else str(label)
+            if label.strip() not in expected:
+                raise InvalidMetadataError(
+                    f"{what} is labelled {label!r}, expected {expected[0]!r}"
+                )
 
 
 def get_nexus_metadata(
@@ -70,8 +102,9 @@ def get_nexus_metadata(
 
     Raises:
         FileNotFoundError: No metadata source holds every field.
-        InvalidMetadataError: A value is not a finite real scalar, the pixel
-            size is not positive, or the detector orientation is unsupported.
+        InvalidMetadataError: A value is not a finite real scalar or carries
+            another unit label, the pixel size is not positive, or the detector
+            orientation is unsupported.
     """
     raw, meta_fname = read_nexus_metadata(
         fname,
@@ -84,6 +117,8 @@ def get_nexus_metadata(
     with h5py.File(str(meta_fname), "r") as f:
         for key, path in METADATA_KEYMAPS.items():
             require_stored(f[path], f"{key} ({path}) in {meta_fname}")
+            if key in _UNITS:
+                _require_unit(f[path], _UNITS[key], f"{key} ({path}) in {meta_fname}")
     meta: dict[str, Any] = {
         key: real_scalar(raw[key], f"{key} ({path}) in {meta_fname}")
         for key, path in METADATA_KEYMAPS.items()

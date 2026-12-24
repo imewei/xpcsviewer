@@ -234,7 +234,8 @@ and specular pixels are the ones recorded in the file. Only the direction from
 the direct beam to the specular pixel enters the Q-map, so the specular pixel
 shown in the editor need not be where the reflected beam is. A raw file without an incident energy needs
 a metadata file in the same folder: ``<name>_metadata.hdf`` for ``<name>.h5``, or
-the folder's only ``*_metadata.hdf``.
+the folder's only ``*_metadata.hdf``. A value labelled with a unit other than m,
+keV or degrees is refused.
 
 .. automodule:: xpcsviewer.simplemask.reader
    :members:

@@ -310,3 +310,42 @@ def test_a_single_differently_named_sidecar_is_used(tmp_path):
     data = write_9idd(tmp_path)
     (tmp_path / "scan_metadata.hdf").rename(tmp_path / "run_metadata.hdf")
     assert get_nexus_metadata(data)["meta_fname"] == str(tmp_path / "run_metadata.hdf")
+
+
+def _label(tmp_path, units, attr="units"):
+    with h5py.File(tmp_path / "scan_metadata.hdf", "r+") as f:
+        for key, unit in units.items():
+            f[METADATA_KEYMAPS[key]].attrs[attr] = unit
+
+
+@pytest.mark.parametrize("attr", ["units", "unit"])
+@pytest.mark.parametrize(
+    "key,unit",
+    [
+        ("pixel_size", "mm"),
+        ("detector_x", b"mm"),
+        ("energy", "eV"),
+        ("incident_angle", "rad"),
+    ],
+)
+def test_a_unit_other_than_the_assumed_one_is_refused(tmp_path, key, unit, attr):
+    data = write_9idd(tmp_path)
+    _label(tmp_path, {key: unit}, attr)
+    with pytest.raises(InvalidMetadataError, match=METADATA_KEYMAPS[key]):
+        get_nexus_metadata(data)
+
+
+def test_the_unit_labels_of_real_sidecars_are_accepted(tmp_path):
+    data = write_9idd(tmp_path)
+    _label(
+        tmp_path,
+        {
+            "energy": "keV",
+            "pixel_size": b"m",
+            "detector_distance": "m",
+            "incident_angle": "degrees",
+            "orientation": "degrees",
+            "_bcx": "pixels",
+        },
+    )
+    assert get_nexus_metadata(data)["pixel_size"] == RAW_9IDD["pixel_size"]
