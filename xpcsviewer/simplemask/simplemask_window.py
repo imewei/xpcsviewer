@@ -2539,9 +2539,11 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 return
             self.mask_exported.emit(mask)
             # A raw file is no viewer target: the viewer treats None as "every target".
+            # A result file seeds its own mask, so it is named: the other targets
+            # then get only the user's edits, not this file's exclusions.
             source = (
                 None
-                if self._raw_source_path
+                if self._raw_source_path and self.kernel.seed_mask is None
                 else self.kernel.metadata.get("source_file")
             )
             self.mask_applied.emit(mask, self.kernel.seed_mask, source)

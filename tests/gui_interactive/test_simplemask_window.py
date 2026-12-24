@@ -1719,6 +1719,20 @@ def test_raw_open_records_the_source_file_but_not_for_the_viewer(raw_editor):
     assert sent == [None]  # a raw file is not a viewer target
 
 
+def test_result_file_with_its_own_mask_is_named_as_the_mask_source(window, tmp_path):
+    # None would give every loaded file this result's own exclusions
+    result = make_result_h5(tmp_path)
+    workers = []
+    window.thread_pool = SimpleNamespace(start=workers.append)
+    window.load_from_raw_file(result, "APS_8IDI")
+    workers.pop().run()
+    assert window.kernel.seed_mask is not None
+    sent = []
+    window.mask_applied.connect(lambda mask, seed, src: sent.append(src))
+    window.export_mask_to_viewer()
+    assert sent == [result]
+
+
 def _open_raw_with_partition(qtbot, path):
     window = SimpleMaskWindow()
     qtbot.addWidget(window)
