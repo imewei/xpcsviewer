@@ -37,6 +37,7 @@ class RawSource:
 
 RAW_SOURCES: tuple[RawSource, ...] = (
     RawSource("APS 8-ID-I HDF5", "APS_8IDI", HDF5_SUFFIXES),
+    RawSource("APS 9-ID-D HDF5 (reflection)", "APS_9IDD", HDF5_SUFFIXES),
 )
 
 

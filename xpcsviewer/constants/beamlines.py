@@ -9,5 +9,5 @@ READERS: dict[str, tuple[str, str]] = {
 }
 
 # Beamlines the CLI offers. Listed by hand: a reader can be registered before it
-# is exposed (9-ID-D waits for validation against a real file).
-SUPPORTED_BEAMLINES: tuple[str, ...] = ("APS_8IDI",)
+# is exposed.
+SUPPORTED_BEAMLINES: tuple[str, ...] = ("APS_8IDI", "APS_9IDD")

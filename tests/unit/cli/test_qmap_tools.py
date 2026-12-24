@@ -662,12 +662,12 @@ def test_a_qmap_linked_to_the_report_name_is_protected(tmp_path, two_files):
 
 
 @pytest.mark.parametrize("add_parser", [add_build_qmap_parser, add_qmap_report_parser])
-def test_9idd_is_registered_but_not_offered_on_the_cli(add_parser):
+def test_9idd_is_offered_on_the_cli(add_parser):
     parser = add_parser(argparse.ArgumentParser().add_subparsers(dest="cmd"))
     action = next(a for a in parser._actions if a.dest == "beamline")
     assert "APS_9IDD" in READERS
-    assert "APS_9IDD" not in action.choices
-    assert "APS_9IDD" not in SUPPORTED_BEAMLINES
+    assert "APS_9IDD" in action.choices
+    assert "APS_9IDD" in SUPPORTED_BEAMLINES
 
 
 def test_parsers_follow_the_reader_registry():

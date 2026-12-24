@@ -11,9 +11,11 @@ from xpcsviewer.simplemask.reader import (
 )
 
 
-def test_table_offers_only_aps_8idi():
+def test_table_offers_both_aps_beamlines():
+    suffixes = (".h5", ".hdf5", ".hdf")
     assert RAW_SOURCES == (
-        RawSource("APS 8-ID-I HDF5", "APS_8IDI", (".h5", ".hdf5", ".hdf")),
+        RawSource("APS 8-ID-I HDF5", "APS_8IDI", suffixes),
+        RawSource("APS 9-ID-D HDF5 (reflection)", "APS_9IDD", suffixes),
     )
 
 

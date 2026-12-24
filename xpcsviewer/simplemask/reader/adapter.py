@@ -27,8 +27,9 @@ _REQUIRED_READER_FIELDS = (
     "detector_distance",
 )
 
-# False until the 9-ID-D reflection geometry is checked against a real file.
-REFLECTION_ENABLED = False
+# Switches 9-ID-D reflection geometry. Real files load, but the geometry is not
+# independently calibrated: it rests on the file's own direct-beam position.
+REFLECTION_ENABLED = True
 
 
 def _swing_degrees(reader_metadata: dict[str, Any], key: str) -> float:

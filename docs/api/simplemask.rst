@@ -226,9 +226,14 @@ Raw File Reader
 
 Qt-free reader stack for loading raw detector files directly (bypassing
 pre-processed XPCS HDF5 output), dispatched by beamline. The GUI and CLI offer
-``APS_8IDI``. The ``APS_9IDD`` (reflection) reader is registered but not yet
-offered: its geometry awaits validation against a real file. Native-format
-readers are a planned follow-up.
+``APS_8IDI`` and ``APS_9IDD`` (reflection). Native-format readers are a planned
+follow-up.
+
+The ``APS_9IDD`` geometry has not been independently calibrated: the direct-beam
+and specular pixels are the ones recorded in the file. Only the direction from
+the direct beam to the specular pixel enters the Q-map, so the specular pixel
+shown in the editor need not be where the reflected beam is. A raw file without an incident energy needs
+its ``*_metadata.hdf`` file in the same folder.
 
 .. automodule:: xpcsviewer.simplemask.reader
    :members:
