@@ -326,6 +326,8 @@ def _label(tmp_path, units, attr="units"):
         ("detector_x", b"mm"),
         ("energy", "eV"),
         ("incident_angle", "rad"),
+        ("detector_distance", ["m", "mm"]),
+        ("detector_y", np.array([], dtype="S1")),
     ],
 )
 def test_a_unit_other_than_the_assumed_one_is_refused(tmp_path, key, unit, attr):

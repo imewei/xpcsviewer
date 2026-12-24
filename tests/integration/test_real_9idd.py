@@ -22,6 +22,7 @@ import pytest
 from xpcsviewer.simplemask.partition_file import read_partition_file
 from xpcsviewer.simplemask.raw_file_worker import load_raw_average
 from xpcsviewer.simplemask.reader import adapter
+from xpcsviewer.simplemask.reader.beamlines.aps_9idd import get_nexus_metadata
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 from xpcsviewer.utils.export_guard import ExportCollisionError
 
@@ -73,9 +74,8 @@ def test_real_9idd_in_process(sample, reference, tmp_path, monkeypatch):
     monkeypatch.setattr(adapter, "REFLECTION_ENABLED", True)
     # Work on copies: the last step tries to overwrite every input.
     copy = shutil.copy(sample, tmp_path)
-    sidecars = [
-        shutil.copy(p, tmp_path) for p in Path(sample).parent.glob("*_metadata.hdf")
-    ]
+    for p in Path(sample).parent.glob("*_metadata.hdf"):
+        shutil.copy(p, tmp_path)
 
     res = load_raw_average(copy, "APS_9IDD")
     k = SimpleMaskKernel()
@@ -86,8 +86,8 @@ def test_real_9idd_in_process(sample, reference, tmp_path, monkeypatch):
     assert k.assumed_geometry() == frozenset()
     assert set(k.geometry_source().values()) == {"file"}
     assert os.path.abspath(copy) in res["input_paths"]
-    if sidecars:
-        assert {os.path.abspath(p) for p in sidecars} & set(res["input_paths"])
+    used = get_nexus_metadata(copy)["meta_fname"]  # the data file or its sidecar
+    assert os.path.abspath(used) in res["input_paths"]
 
     md = k.metadata
     col, row = reference["direct_px"]

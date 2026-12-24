@@ -74,7 +74,12 @@ def _require_unit(dataset: h5py.Dataset, expected: tuple[str, ...], what: str) -
     """Refuse a unit label other than the one the value is read as."""
     for name in ("units", "unit"):
         if name in dataset.attrs:
-            label = np.asarray(dataset.attrs[name]).ravel()[0]
+            values = np.asarray(dataset.attrs[name]).ravel()
+            if values.size != 1:
+                raise InvalidMetadataError(
+                    f"{what} has {values.size} unit labels, expected {expected[0]!r}"
+                )
+            label = values[0]
             label = label.decode() if isinstance(label, bytes) else str(label)
             if label.strip() not in expected:
                 raise InvalidMetadataError(
