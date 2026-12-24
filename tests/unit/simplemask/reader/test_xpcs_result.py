@@ -751,6 +751,16 @@ def test_a_dangling_saved_group_is_refused_not_skipped(tmp_path, target):
         XPCSResultReader(path).get_metadata()
 
 
+def test_a_saved_group_that_is_not_a_group_is_refused(tmp_path):
+    path = make_result_h5(tmp_path, geometry="entry", maps=False)
+    with h5py.File(path, "r+") as f:
+        if "/xpcs/qmap" in f:
+            del f["/xpcs/qmap"]
+        f["/xpcs/qmap"] = 1.0
+    with pytest.raises(InvalidMetadataError, match="/xpcs/qmap.*not a group"):
+        XPCSResultReader(path).get_metadata()
+
+
 def test_motion_datasets_read_by_the_fallback_are_inputs(tmp_path):
     path = _fallback_with(tmp_path, AT_REFERENCE)
     with h5py.File(tmp_path / "stage.h5", "w") as other:

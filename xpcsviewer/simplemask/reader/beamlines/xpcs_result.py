@@ -111,9 +111,11 @@ def _image_dataset(f: h5py.File) -> tuple[h5py.Dataset, tuple[int, int]]:
 
 def _geometry_group(f: h5py.File) -> str:
     """The first group holding all five geometry scalars (presence, not validity)."""
-    # a dangling group link must not read as "no saved partition, no mask"
-    if f.get(_QMAP, getlink=True) is not None and f.get(_QMAP) is None:
-        raise InvalidMetadataError(f"{_QMAP} in {f.filename} is a dangling link")
+    # a dangling link or a non-group must not read as "no saved partition, no mask"
+    if f.get(_QMAP, getlink=True) and not isinstance(f.get(_QMAP), h5py.Group):
+        raise InvalidMetadataError(
+            f"{_QMAP} in {f.filename} is not a group or its link dangles"
+        )
     for group, paths in _GEOMETRY.items():
         if all(path in f for path in paths.values()):
             return group

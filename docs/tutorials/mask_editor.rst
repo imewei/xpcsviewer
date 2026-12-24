@@ -338,7 +338,9 @@ A partition is restored only if it describes the loaded data: image shape,
 applied mask, geometry, map names and blemish. Only the file's **mask** is
 loaded, not its blemish, so a partition drawn with a blemish does not restore
 from its own result file; compute it again. Saving a restored partition writes
-back the options and provenance the file had. What the file never had is listed
+back the partition options, blemish-source list and combine notes the file had.
+``source_file``, ``geometry_source`` and the frame note describe this load
+instead: ``source_file`` is the result file. What the file never had is listed
 in the ``restored_unknown`` attribute and is not filled in, except the blemish:
 one is always written (the loaded one), and ``blemish`` in ``restored_unknown``
 means the source file had none.
