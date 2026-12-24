@@ -1,3 +1,11 @@
+# Pull requests upload twice (gui-test, then the ubuntu 3.13 unit job). Posting
+# after the first reads as a coverage drop.
+codecov:
+  notify:
+    after_n_builds: 2
+comment:
+  after_n_builds: 2
+
 ignore:
   - "tests"
   - "docs"
