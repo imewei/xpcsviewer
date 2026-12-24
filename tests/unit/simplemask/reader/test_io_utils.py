@@ -98,7 +98,7 @@ class TestAverageFramesParallel:
         self._write_stack(fname, n_frames=4, shape=(2, 2), fill_value=10)
         result = average_frames_parallel(fname, num_frames=0)
         assert result.shape == (2, 2)
-        assert result.dtype == np.float32
+        assert result.dtype == np.float64
         np.testing.assert_allclose(result, 10.0)
 
     def test_averages_frame_subset(self, tmp_path):
@@ -118,7 +118,7 @@ class TestAverageFramesParallel:
         self._write_stack(fname, n_frames=40, shape=(2, 2), fill_value=10)
         result = average_frames_parallel(fname, num_frames=40)
         assert result.shape == (2, 2)
-        assert result.dtype == np.float32
+        assert result.dtype == np.float64
         np.testing.assert_allclose(result, 10.0)
 
     def test_rejects_non_3d_dataset(self, tmp_path):
@@ -145,8 +145,8 @@ class TestAverageFramesPrecision:
         one = average_frames_parallel(path, num_frames=64, num_processes=1)
         two = average_frames_parallel(path, num_frames=64, num_processes=2)
 
-        expected = np.float32(stack.mean(dtype=np.float64))  # 1000000.046875
-        assert one.dtype == two.dtype == np.float32
+        expected = stack.mean(dtype=np.float64)  # 1000000.046875 in float32
+        assert one.dtype == two.dtype == np.float64
         np.testing.assert_array_equal(one, expected)
         np.testing.assert_array_equal(two, expected)
 

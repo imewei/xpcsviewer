@@ -145,7 +145,7 @@ class FileReader(abc.ABC):
     ) -> None:
         """Load metadata and the scattering image, deriving shape from the image."""
         self.metadata = self.get_metadata(metadata_fname=metadata_fname)
-        self.scat = self.get_scattering(*args, **kwargs).astype(np.float32)
+        self.scat = self.get_scattering(*args, **kwargs).astype(np.float64)
         self.shape = self.scat.shape
         # Derive detector shape from the actual image, not from (possibly
         # stale or placeholder) metadata.

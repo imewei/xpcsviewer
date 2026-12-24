@@ -818,6 +818,13 @@ def test_a_versionless_note_is_not_trusted_even_with_a_matching_image(tmp_path):
     assert reader.frame_note == UNKNOWN_FRAMES_NOTE
 
 
+def test_an_image_without_a_float32_form_keeps_the_stored_note(tmp_path):
+    kernel = SimpleMaskKernel()
+    kernel.read_data(np.full((6, 7), 0.1), dict(GEOM_6X7))
+    path = embedded_with_note(kernel, tmp_path)
+    assert XPCSResultReader(path).frame_note == STORED_NOTE
+
+
 def test_a_nan_pixel_at_the_same_place_keeps_the_stored_note(tmp_path):
     image = np.full((6, 7), 10.0)
     image[0, 0] = np.nan
