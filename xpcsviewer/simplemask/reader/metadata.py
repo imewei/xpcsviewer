@@ -92,16 +92,34 @@ def read_keymap(
     return metadata
 
 
-def find_metadata_file(fname: str) -> str:
+def find_metadata_file(fname: str, *, by_name: bool = False) -> str:
     """Find a ``*_metadata.hdf`` file in the same folder as ``fname``.
 
+    Args:
+        fname: The data file.
+        by_name: Take ``<fname without suffix>_metadata.hdf`` when it exists,
+            and refuse to guess among several others. A single file is taken
+            whatever its name.
+
     Raises:
-        FileNotFoundError: If no metadata file is present.
+        FileNotFoundError: If no metadata file is present, or ``by_name`` is
+            set and several are present but none is named after ``fname``.
     """
-    pattern = os.path.join(os.path.dirname(fname), "*_metadata.hdf")
+    folder = os.path.dirname(fname)
+    pattern = os.path.join(glob.escape(folder), "*_metadata.hdf")
     matches = sorted(glob.glob(pattern))
     if not matches:
         raise FileNotFoundError(f"no *_metadata.hdf found in the folder of {fname}")
+    if by_name:
+        stem = os.path.splitext(os.path.basename(fname))[0]
+        named = os.path.join(folder, f"{stem}_metadata.hdf")
+        if named in matches:
+            return named
+        if len(matches) > 1:
+            raise FileNotFoundError(
+                f"{len(matches)} *_metadata.hdf files in the folder of {fname} "
+                f"and none is named {os.path.basename(named)}"
+            )
     if len(matches) > 1:
         logger.warning(
             "multiple *_metadata.hdf found in the folder of %s; using %s",
@@ -118,6 +136,7 @@ def read_nexus_metadata(
     metadata_fname: str | None = None,
     inspected: list[str] | None = None,
     unverified: list[str] | None = None,
+    sidecar_by_name: bool = False,
 ) -> tuple[dict[str, object | None], str]:
     """Locate and read NeXus metadata for ``fname``.
 
@@ -149,7 +168,7 @@ def read_nexus_metadata(
                 metadata_fname,
             )
         try:
-            meta_fname = find_metadata_file(fname)
+            meta_fname = find_metadata_file(fname, by_name=sidecar_by_name)
         except FileNotFoundError as exc:
             missing = ", ".join(_missing_fields(fname, keymap, optional_fields))
             raise FileNotFoundError(

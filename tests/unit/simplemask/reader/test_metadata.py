@@ -182,3 +182,11 @@ class TestInputsOfLinkedFields:
         )
         assert unverified == ["/entry/instrument/incident_beam/incident_energy"]
         assert str(tmp_path / "pieces.h5") in inspected
+
+
+def test_find_metadata_file_takes_brackets_in_the_folder_name_literally(tmp_path):
+    for folder in ("run1", "run[1]"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / f"{folder}_metadata.hdf").touch()
+    found = find_metadata_file(str(tmp_path / "run[1]" / "scan.h5"))
+    assert found == str(tmp_path / "run[1]" / "run[1]_metadata.hdf")

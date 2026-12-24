@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -20,6 +21,7 @@ import pytest
 
 from xpcsviewer.simplemask.partition_file import read_partition_file
 from xpcsviewer.simplemask.raw_file_worker import load_raw_average
+from xpcsviewer.simplemask.reader import adapter
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 from xpcsviewer.utils.export_guard import ExportCollisionError
 
@@ -50,6 +52,15 @@ def reference():
             f"XPCS_9IDD_REFERENCE {path}: missing {sorted(missing)} "
             "or 'source' is not a nonblank string"
         )
+    pixel = ref["direct_px"]
+    numbers = [ref["incident_angle_deg"], *(pixel if isinstance(pixel, list) else [])]
+    if len(numbers) != 3 or not all(
+        type(v) in (int, float) and math.isfinite(v) for v in numbers
+    ):
+        pytest.fail(
+            f"XPCS_9IDD_REFERENCE {path}: 'incident_angle_deg' must be a finite "
+            "number and 'direct_px' two finite numbers"
+        )
     return ref
 
 
@@ -58,7 +69,8 @@ def _digest(path: str) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def test_real_9idd_in_process(sample, reference, tmp_path):
+def test_real_9idd_in_process(sample, reference, tmp_path, monkeypatch):
+    monkeypatch.setattr(adapter, "REFLECTION_ENABLED", True)
     # Work on copies: the last step tries to overwrite every input.
     copy = shutil.copy(sample, tmp_path)
     sidecars = [
@@ -92,6 +104,10 @@ def test_real_9idd_in_process(sample, reference, tmp_path):
     k.save_partition(str(out), input_paths=res["input_paths"])
     assert read_partition_file(out).attrs["layout_version"] == 2
 
+    # A copy can still link to the original data: never probe a file outside.
+    inside = os.path.realpath(tmp_path)
+    for path in res["input_paths"]:
+        assert os.path.commonpath([os.path.realpath(path), inside]) == inside
     before = {p: _digest(p) for p in res["input_paths"]}
     for path in res["input_paths"]:
         with pytest.raises(ExportCollisionError):

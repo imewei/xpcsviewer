@@ -233,7 +233,8 @@ The ``APS_9IDD`` geometry has not been independently calibrated: the direct-beam
 and specular pixels are the ones recorded in the file. Only the direction from
 the direct beam to the specular pixel enters the Q-map, so the specular pixel
 shown in the editor need not be where the reflected beam is. A raw file without an incident energy needs
-its ``*_metadata.hdf`` file in the same folder.
+a metadata file in the same folder: ``<name>_metadata.hdf`` for ``<name>.h5``, or
+the folder's only ``*_metadata.hdf``.
 
 .. automodule:: xpcsviewer.simplemask.reader
    :members:

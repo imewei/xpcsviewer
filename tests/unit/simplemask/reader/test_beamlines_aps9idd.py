@@ -280,3 +280,33 @@ def test_a_field_without_a_stored_value_is_refused(tmp_path, kind):
             f.create_dataset(hdf, shape=(1,), dtype="f8", external=[("gone.raw", 0, 8)])
     with pytest.raises((InvalidMetadataError, OSError), match="orientation|rotation"):
         get_nexus_metadata(path)
+
+
+def _other_scan_sidecar(tmp_path, name, distance):
+    """Another scan's sidecar in the same folder, with a different distance."""
+    with h5py.File(tmp_path / name, "w") as f:
+        for key, hdf_path in METADATA_KEYMAPS.items():
+            f[hdf_path] = distance if key == "detector_distance" else RAW_9IDD[key]
+
+
+def test_the_scans_own_sidecar_wins_over_one_that_sorts_first(tmp_path):
+    data = write_9idd(tmp_path)
+    _other_scan_sidecar(tmp_path, "aaaa_metadata.hdf", 9.0)
+    md = get_nexus_metadata(data)
+    assert md["meta_fname"] == str(tmp_path / "scan_metadata.hdf")
+    assert md["detector_distance"] == RAW_9IDD["detector_distance"]
+
+
+def test_several_sidecars_and_none_of_this_scan_are_refused(tmp_path):
+    data = write_9idd(tmp_path)
+    (tmp_path / "scan_metadata.hdf").unlink()
+    _other_scan_sidecar(tmp_path, "aaaa_metadata.hdf", 9.0)
+    _other_scan_sidecar(tmp_path, "bbbb_metadata.hdf", 8.0)
+    with pytest.raises(FileNotFoundError, match="scan_metadata.hdf"):
+        get_nexus_metadata(data)
+
+
+def test_a_single_differently_named_sidecar_is_used(tmp_path):
+    data = write_9idd(tmp_path)
+    (tmp_path / "scan_metadata.hdf").rename(tmp_path / "run_metadata.hdf")
+    assert get_nexus_metadata(data)["meta_fname"] == str(tmp_path / "run_metadata.hdf")
