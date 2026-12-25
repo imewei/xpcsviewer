@@ -559,6 +559,23 @@ class TestFileRevision:
             f.write(b"9")
         io_utils.assert_unchanged(str(path), revision)
 
+    @pytest.mark.parametrize("append", ["before stat", "after stat"])
+    def test_append_while_the_revision_is_taken(self, tmp_path, monkeypatch, append):
+        path, real_stat, calls = self._file(tmp_path), os.stat, []
+
+        def stat_with_append(*args, **kwargs):
+            calls.append(1)
+            early = real_stat(*args, **kwargs)
+            if len(calls) == 1:
+                with path.open("ab") as f:
+                    f.write(b"abcdefgh")
+            return early if append == "after stat" else real_stat(*args, **kwargs)
+
+        monkeypatch.setattr(io_utils.os, "stat", stat_with_append)
+        revision = io_utils.file_revision(str(path))
+        assert len(revision[4]) == revision[2]
+        io_utils.assert_unchanged(str(path), revision)
+
     @pytest.mark.parametrize("change", ["shorter", "rewritten", "replaced"])
     def test_other_changes_raise(self, tmp_path, change):
         path = self._file(tmp_path)

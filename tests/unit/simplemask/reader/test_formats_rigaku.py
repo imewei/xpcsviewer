@@ -134,6 +134,19 @@ def test_rewritten_out_of_order_before_the_scan_raises_changed(make_rigaku):
         ds.get_frames_mean(0, 1)
 
 
+@pytest.mark.parametrize("indexed", [False, True])
+def test_a_replaced_file_is_refused_before_reading(make_rigaku, monkeypatch, indexed):
+    path = make_rigaku([(0, 0, 1), (1, 0, 1)])
+    ds = RigakuDataset(path)
+    if indexed:
+        ds.get_frames_mean(0, 1)
+    os.replace(make_rigaku([(0, 1, 1), (1, 1, 1)], name="b.bin"), path)
+    spy = count_calls(monkeypatch, rigaku, "_read_chunk")
+    with pytest.raises(OSError, match="changed while being read"):
+        ds.get_frames_mean(0, 1)
+    assert spy.calls == 0
+
+
 def test_index_lock_is_free_during_the_scan(make_rigaku):
     path = make_rigaku([(0, 0, 1)])
     held = []

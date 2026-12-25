@@ -33,9 +33,9 @@ def file_revision(path: str) -> FileRevision:
 
     The first KiB tells a file that grew from one overwritten by a longer file.
     """
+    st = os.stat(path)
     with open(path, "rb") as f:
-        head = f.read(1024)
-        st = os.stat(path)
+        head = f.read(min(1024, st.st_size))  # not what was appended since
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, head
 
 

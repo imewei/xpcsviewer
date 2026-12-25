@@ -206,6 +206,7 @@ class RigakuDataset(ScatteringDataset):
         if not 0 <= begin_idx <= end_idx:
             raise ValueError(f"invalid frame range [{begin_idx}, {end_idx})")
         layout = self.layout
+        self.assert_unchanged()
         index = _frame_index(self.fname, layout, self.revision, check_cancelled)
         begin, end = index.offset(begin_idx), index.offset(end_idx)
         rows, cols = self.det_size
