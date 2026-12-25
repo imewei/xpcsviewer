@@ -10,7 +10,13 @@ from typing import Any
 from xpcsviewer.constants.beamlines import READERS, SUPPORTED_BEAMLINES
 
 from .base_reader import FileReader
-from .formats import HDF5_SUFFIXES, TIMEPIX_SUFFIXES
+from .formats import (
+    HDF5_SUFFIXES,
+    IMM_SUFFIXES,
+    RIGAKU_SUFFIXES,
+    TIFF_SUFFIXES,
+    TIMEPIX_SUFFIXES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,14 +44,10 @@ class RawSource:
 RAW_SOURCES: tuple[RawSource, ...] = (
     RawSource("APS 8-ID-I HDF5", "APS_8IDI", HDF5_SUFFIXES),
     RawSource("APS 9-ID-D HDF5 (reflection)", "APS_9IDD", HDF5_SUFFIXES),
-    RawSource("APS 8-ID-I IMM", "APS_8IDI", (".imm",)),
-    RawSource(
-        "APS 8-ID-I Rigaku",
-        "APS_8IDI",
-        (".bin", *(f".bin.00{i}" for i in range(6)), ".bix"),
-    ),
+    RawSource("APS 8-ID-I IMM", "APS_8IDI", IMM_SUFFIXES),
+    RawSource("APS 8-ID-I Rigaku", "APS_8IDI", RIGAKU_SUFFIXES),
     RawSource("APS 8-ID-I Timepix (optional package)", "APS_8IDI", TIMEPIX_SUFFIXES),
-    RawSource("TIFF image (enter geometry by hand)", "NativeFiles", (".tif", ".tiff")),
+    RawSource("TIFF image (enter geometry by hand)", "NativeFiles", TIFF_SUFFIXES),
 )
 
 

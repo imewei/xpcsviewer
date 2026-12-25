@@ -21,6 +21,10 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "HDF5_SUFFIXES",
+    "IMM_SUFFIXES",
+    "RIGAKU_SUFFIXES",
+    "TIFF_SUFFIXES",
+    "TIMEPIX_SUFFIXES",
     "HdfDataset",
     "ImmDataset",
     "Rigaku3MDataset",
@@ -32,7 +36,16 @@ __all__ = [
 ]
 
 HDF5_SUFFIXES: tuple[str, ...] = (".h5", ".hdf5", ".hdf")
+IMM_SUFFIXES: tuple[str, ...] = (".imm",)
+_RIGAKU_500K_SUFFIX = ".bin"
 _RIGAKU_3M_SUFFIXES: tuple[str, ...] = tuple(f".bin.00{n}" for n in range(6))
+_RIGAKU_BIX_SUFFIX = ".bix"
+RIGAKU_SUFFIXES: tuple[str, ...] = (
+    _RIGAKU_500K_SUFFIX,
+    *_RIGAKU_3M_SUFFIXES,
+    _RIGAKU_BIX_SUFFIX,
+)
+TIFF_SUFFIXES: tuple[str, ...] = (".tif", ".tiff")
 TIMEPIX_SUFFIXES: tuple[str, ...] = (".tpx", ".tpx.000")
 
 
@@ -50,19 +63,19 @@ def get_format_loader(fname: str, **kwargs: Any) -> ScatteringDataset:
     if fname.casefold().endswith(HDF5_SUFFIXES):
         logger.info("APS HDF dataset")
         return HdfDataset(fname, **kwargs)
-    if fname.casefold().endswith(".imm"):
+    if fname.casefold().endswith(IMM_SUFFIXES):
         logger.info("IMM dataset")
         return ImmDataset(fname, **kwargs)
     if fname.casefold().endswith(_RIGAKU_3M_SUFFIXES):
         logger.info("Rigaku 3M dataset")
         return Rigaku3MDataset(fname, **kwargs)
-    if fname.casefold().endswith(".bin"):
+    if fname.casefold().endswith(_RIGAKU_500K_SUFFIX):
         logger.info("Rigaku 500k dataset")
         return RigakuDataset(fname, LAYOUT_500K, **kwargs)
-    if fname.casefold().endswith(".bix"):
+    if fname.casefold().endswith(_RIGAKU_BIX_SUFFIX):
         logger.info("Rigaku .bix dataset")
         return RigakuDataset(fname, LAYOUT_BIX, **kwargs)
-    if fname.casefold().endswith((".tif", ".tiff")):
+    if fname.casefold().endswith(TIFF_SUFFIXES):
         logger.info("TIFF dataset")
         return TiffDataset(fname, **kwargs)
     if fname.casefold().endswith(TIMEPIX_SUFFIXES):
