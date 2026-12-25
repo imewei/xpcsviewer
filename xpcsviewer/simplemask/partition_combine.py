@@ -205,7 +205,7 @@ def _check_pair(
     options: tuple[tuple[float, int], tuple[float, int]],
 ) -> None:
     """Pairwise rules, in this order: detector shape, map names and units,
-    layout version, geometry, phi_offset and symmetry_fold, dim-1 bins, overlapping
+    stype, layout version, geometry, phi_offset and symmetry_fold, dim-1 bins, overlapping
     valid pixels, blemish conflicts (both directions)."""
     if a.mask.shape != b.mask.shape:
         raise _fail(
@@ -215,6 +215,10 @@ def _check_pair(
         va, vb = tuple(getattr(a, field)), tuple(getattr(b, field))
         if va != vb:
             raise _fail(f"{field} differ: {va} in {na} vs {vb} in {nb}")
+    # Before layout_version and the other keys, which only follow from it.
+    sa, sb = a.geometry["stype"], b.geometry["stype"]
+    if sa != sb:
+        raise _fail(f"stype: {sa} in {na} vs {sb} in {nb}")
     la, lb = a.attrs.get("layout_version"), b.attrs.get("layout_version")
     if la is not None and lb is not None and la != lb:
         raise _fail(f"layout_version: {la} in {na} vs {lb} in {nb}")
@@ -417,6 +421,8 @@ def combine_partition_records(
                 entry[attr] = _decode(record.attrs[attr])
         if record.frame_note:
             entry["source_frame_note"] = record.frame_note
+        if unknown := record.attrs.get("restored_unknown"):
+            entry["restored_unknown"] = list(unknown)
         entries.append(entry)
     attrs: dict[str, Any] = {
         "partition_options": json.dumps(

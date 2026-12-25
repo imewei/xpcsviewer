@@ -14,7 +14,7 @@ import pytest
 
 from xpcsviewer.backends import get_backend, set_backend
 from xpcsviewer.backends._numpy_backend import NumPyBackend
-from xpcsviewer.simplemask.qmap import compute_qmap
+from xpcsviewer.simplemask.qmap import compute_qmap, compute_reflection_qmap
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -71,7 +71,9 @@ class TestQmapNumericalEquivalence:
         """Test that reflection Q-map computation works with NumPy backend."""
         set_backend("numpy")
         metadata = create_test_metadata()
-        metadata["incidence_angle_deg"] = 0.1  # Add incidence angle for reflection
+        metadata["alpha_i_deg"] = 0.1
+        metadata["specular_x"] = metadata["bcx"]
+        metadata["specular_y"] = metadata["bcy"] - 50
 
         qmap, units = compute_qmap("Reflection", metadata)
 
@@ -114,15 +116,20 @@ class TestQmapNumericalEquivalence:
     def test_reflection_qmap_jax_equivalence(self) -> None:
         """Test that JAX produces identical reflection Q-map to NumPy."""
         metadata = create_test_metadata()
-        metadata["incidence_angle_deg"] = 0.1
+        metadata["alpha_i_deg"] = 0.1
+        metadata["specular_x"] = metadata["bcx"]
+        metadata["specular_y"] = metadata["bcy"] - 50
 
         # Compute with NumPy
         set_backend("numpy")
+        compute_reflection_qmap.cache_clear()
         qmap_np, _ = compute_qmap("Reflection", metadata)
 
         # Compute with JAX
         set_backend("jax")
+        compute_reflection_qmap.cache_clear()  # else this returns the NumPy result
         qmap_jax, _ = compute_qmap("Reflection", metadata)
+        assert compute_reflection_qmap.cache_info().misses == 1
 
         # Reset to default
         set_backend("numpy")
@@ -131,7 +138,7 @@ class TestQmapNumericalEquivalence:
             np.testing.assert_allclose(
                 qmap_np[key],
                 qmap_jax[key],
-                rtol=1e-6,
+                rtol=1e-10,
                 atol=1e-10,
                 err_msg=f"Reflection Q-map '{key}' values differ between backends",
             )

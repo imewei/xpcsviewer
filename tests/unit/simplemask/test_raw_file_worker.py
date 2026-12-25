@@ -72,7 +72,7 @@ def test_preview_worker_reports_effective_range(monkeypatch):
 
 def test_do_work_returns_scattering_and_adapted_metadata():
     with patch(
-        "xpcsviewer.simplemask.raw_file_worker.get_reader",
+        "xpcsviewer.simplemask.raw_file_worker.get_handler",
         return_value=_FakeReader("scan.h5"),
     ):
         worker = RawFileLoadWorker("scan.h5", "APS_8IDI")
@@ -86,7 +86,7 @@ def test_do_work_returns_scattering_and_adapted_metadata():
 
 def test_do_work_wraps_failure_as_raw_data_read_error():
     with patch(
-        "xpcsviewer.simplemask.raw_file_worker.get_reader",
+        "xpcsviewer.simplemask.raw_file_worker.get_handler",
         return_value=_FakeFailingReader("bad.h5"),
     ):
         worker = RawFileLoadWorker("bad.h5", "APS_8IDI")
@@ -107,7 +107,7 @@ def test_do_work_wraps_adapter_failure_as_raw_data_read_error():
             self.metadata = {"energy": 10.0}  # missing every other required field
 
     with patch(
-        "xpcsviewer.simplemask.raw_file_worker.get_reader",
+        "xpcsviewer.simplemask.raw_file_worker.get_handler",
         return_value=_IncompleteMetadataReader("incomplete.h5"),
     ):
         worker = RawFileLoadWorker("incomplete.h5", "APS_8IDI")
@@ -125,7 +125,7 @@ def test_do_work_propagates_placeholder_flag():
             self.metadata_is_placeholder = True
 
     with patch(
-        "xpcsviewer.simplemask.raw_file_worker.get_reader",
+        "xpcsviewer.simplemask.raw_file_worker.get_handler",
         return_value=_PlaceholderReader("scan.h5"),
     ):
         worker = RawFileLoadWorker("scan.h5", "APS_8IDI")
@@ -137,7 +137,7 @@ def test_do_work_propagates_placeholder_flag():
 def test_raw_worker_passes_range_and_returns_stack_metadata():
     reader = _FakeReader("scan.h5")
     with (
-        patch("xpcsviewer.simplemask.raw_file_worker.get_reader", return_value=reader),
+        patch("xpcsviewer.simplemask.raw_file_worker.get_handler", return_value=reader),
         patch.object(reader, "prepare_data", wraps=reader.prepare_data) as prepare,
     ):
         worker = RawFileLoadWorker(
@@ -160,7 +160,7 @@ def test_raw_worker_passes_range_and_returns_stack_metadata():
 def test_raw_worker_default_retains_representative_pick():
     reader = _FakeReader("scan.h5")
     with (
-        patch("xpcsviewer.simplemask.raw_file_worker.get_reader", return_value=reader),
+        patch("xpcsviewer.simplemask.raw_file_worker.get_handler", return_value=reader),
         patch.object(reader, "prepare_data", wraps=reader.prepare_data) as prepare,
     ):
         worker = RawFileLoadWorker("scan.h5", "APS_8IDI")
@@ -269,7 +269,7 @@ def test_raw_worker_rejects_invalid_geometry_before_qmap(field, value):
 
     with (
         patch(
-            "xpcsviewer.simplemask.raw_file_worker.get_reader",
+            "xpcsviewer.simplemask.raw_file_worker.get_handler",
             return_value=InvalidGeometryReader("bad.h5"),
         ),
         patch("xpcsviewer.simplemask.qmap.compute_transmission_qmap") as compute,
@@ -288,7 +288,7 @@ def test_raw_worker_rejects_geometry_shape_mismatch_before_qmap():
 
     with (
         patch(
-            "xpcsviewer.simplemask.raw_file_worker.get_reader",
+            "xpcsviewer.simplemask.raw_file_worker.get_handler",
             return_value=MismatchedShapeReader("bad.h5"),
         ),
         patch(

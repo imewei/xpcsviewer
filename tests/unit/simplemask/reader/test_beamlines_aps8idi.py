@@ -139,7 +139,7 @@ class TestGetReader:
         fname = str(tmp_path / "scan.h5")
         _write_8idi_file(fname)
         with pytest.raises(ValueError, match="unsupported beamline"):
-            get_reader("APS_9IDD", fname)
+            get_reader("APS_NOWHERE", fname)
 
 
 SWING_PATHS = {

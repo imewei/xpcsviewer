@@ -11,6 +11,7 @@ import matplotlib.figure
 import numpy as np
 import pytest
 
+from tests.unit.simplemask._result_files import make_result_h5
 from tests.unit.simplemask.conftest import (
     _image_file,
     _vds_scan,
@@ -462,11 +463,10 @@ def test_raw_backed_save_keeps_an_absolute_alias_spelling(tmp_path):
     assert read_partition_file(out).source_file == via_alias
 
 
-def test_parser_choices_follow_the_live_registry(monkeypatch):
+def test_parser_choices_follow_the_supported_list(monkeypatch):
     from xpcsviewer.constants import beamlines
 
-    monkeypatch.setitem(beamlines.READERS, "FAKE", beamlines.READERS["APS_8IDI"])
-    monkeypatch.delitem(beamlines.READERS, "APS_8IDI")
+    monkeypatch.setattr(beamlines, "SUPPORTED_BEAMLINES", ("FAKE",))
     p = argparse.ArgumentParser()
     add_build_qmap_parser(p.add_subparsers(dest="cmd"))
     with pytest.raises(SystemExit):
@@ -2068,3 +2068,29 @@ def test_a_failed_report_keeps_the_exclusion_notes_on_the_same_line(
     assert "report not written: disk full" in err  # the documented wording
     assert "pixels with qx <= 0 excluded" in err  # not lost behind the failure
     assert (tmp_path / "q.h5").exists() and not (tmp_path / "r.pdf").exists()
+
+
+@pytest.mark.parametrize(
+    ("mask", "problem"), [(np.full((6, 7), 2), "mask"), (None, None)]
+)
+def test_result_file_with_a_rejected_mask_says_so(tmp_path, capsys, mask, problem):
+    source = make_result_h5(tmp_path, mask=mask)
+    out = tmp_path / "q.h5"
+    bins = ["--dq-num", "2", "--sq-num", "4", "--dp-num", "1", "--sp-num", "1"]
+    assert run([source, "-o", str(out), *bins]) == 0
+    err = capsys.readouterr().err
+    if problem is None:
+        assert err == ""
+    else:
+        assert f"{problem}: /xpcs/qmap/mask" in err and "0 and 1" in err
+        assert "saved partition not used" in err and "file mask not applied" in err
+
+
+def test_result_file_with_a_broken_partition_says_the_mask_was_applied(
+    tmp_path, capsys
+):
+    source = make_result_h5(tmp_path, drop="static_index_mapping")
+    bins = ["--dq-num", "2", "--sq-num", "4", "--dp-num", "1", "--sp-num", "1"]
+    assert run([source, "-o", str(tmp_path / "q.h5"), *bins]) == 0
+    err = capsys.readouterr().err
+    assert "static_index_mapping" in err and "(file mask applied)" in err

@@ -92,11 +92,18 @@ Reflection Geometry
 
 For grazing-incidence SAXS (GI-SAXS), the geometry is more complex because
 the incident beam hits the sample at a shallow angle :math:`\alpha_i`.
-The Q-map must account for refraction effects and the tilted scattering
-geometry. The reflection Q-map additionally requires:
+The Q-map accounts for the tilted scattering geometry; refraction is not
+modelled. The reflection Q-map additionally requires, with no defaults:
 
-- ``alpha_i_deg``: Incident angle in degrees (default 0.14)
-- ``orientation``: Detector orientation relative to the sample surface
+- ``alpha_i_deg``: Incident angle in degrees, between 0 and 90
+- ``specular_x``, ``specular_y``: Column and row of the specular spot in
+  pixels. The direction from the specular spot to the beam center gives the
+  surface normal on the detector. Its distance is not compared with
+  ``alpha_i_deg``.
+
+``phi`` and ``tth`` lie in [-180, 180) degrees and jump at that cut. ``tth``
+is the angle about the surface normal, so it is undefined where the exit ray
+lies along the normal (``alpha_f`` = ±90°) and limited by rounding next to it.
 
 JIT Compilation of Q-Map
 ^^^^^^^^^^^^^^^^^^^^^^^^^^

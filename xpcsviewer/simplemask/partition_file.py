@@ -1,4 +1,7 @@
-"""Standalone Q-map partition file (HDF5 ``/qmap`` group, layout version 1).
+"""Standalone Q-map partition file (HDF5 ``/qmap`` group, layout versions 1 and 2).
+
+Version 2 is version 1 plus the reflection geometry, and is written only for a
+Reflection partition.
 
 ``PartitionFile`` is the in-memory record of one partition: label maps, bin
 tables, geometry in metres and keV, and provenance. ``write_partition_file``
@@ -35,7 +38,10 @@ from xpcsviewer.simplemask.utils import (
 from xpcsviewer.utils.atomic_publish import FileIdentity, publish_file
 
 LAYOUT_VERSION: int = 1
-SUPPORTED_LAYOUT_VERSIONS: frozenset[int] = frozenset({1})
+REFLECTION_LAYOUT_VERSION: int = 2
+SUPPORTED_LAYOUT_VERSIONS: frozenset[int] = frozenset(
+    {LAYOUT_VERSION, REFLECTION_LAYOUT_VERSION}
+)
 
 # Compression threshold for HDF5 datasets (elements)
 HDF5_COMPRESSION_THRESHOLD = 1024
@@ -49,6 +55,14 @@ _SCALAR_UNITS = {
     "pixel_size": "m",
     "detector_distance": "m",
     "energy": "keV",
+}
+# Scalar datasets a Reflection partition adds (layout version 2), with their units.
+# Each name is also its geometry key and its kernel metadata name. They are kept
+# out of ``_GEOMETRY_KEYS`` so that image registration compares them by that name.
+_REFLECTION_DATASETS = {
+    "alpha_i_deg": "deg",
+    "specular_x": "pixel",
+    "specular_y": "pixel",
 }
 # Geometry fields kept as group attributes (the others are scalar datasets).
 _GEOMETRY_ATTRS = ("stype", "swing_angle_horizontal", "swing_angle_vertical")
@@ -166,6 +180,17 @@ def _binary(name: str, array: np.ndarray, shape: tuple[int, ...]) -> None:
         raise _fail(f"{name}: must be an array of the mask shape {shape}")
     if array.dtype.kind not in "biu" or not ((array == 0) | (array == 1)).all():
         raise _fail(f"{name}: must hold only 0 and 1")
+
+
+def _is_reflection(stype: Any) -> bool:
+    return isinstance(stype, str) and stype == "Reflection"
+
+
+def layout_version_of(record: PartitionFile) -> int:
+    """The layout version ``write_partition_file`` stores for ``record``."""
+    if _is_reflection(record.geometry.get("stype")):
+        return REFLECTION_LAYOUT_VERSION
+    return LAYOUT_VERSION
 
 
 def _geometry_number(geometry: Mapping[str, Any], key: str) -> float:
@@ -324,10 +349,11 @@ def _validate(
                 raise _fail(f"{name}: values must be strictly increasing")
 
     geometry = record.geometry
-    unknown = sorted(set(geometry) - _GEOMETRY_KEYS)
+    unknown = sorted(set(geometry) - _GEOMETRY_KEYS - set(_REFLECTION_DATASETS))
     if unknown:
         raise _fail(
-            f"geometry {unknown[0]}: not a field of layout_version {LAYOUT_VERSION}"
+            f"geometry {unknown[0]}: not a field of layout_version "
+            f"{layout_version_of(record)}"
         )
     if "stype" in geometry and not _is_text(geometry["stype"]):
         raise _fail(f"stype: must be valid UTF-8 text, got {geometry['stype']!r}")
@@ -341,6 +367,19 @@ def _validate(
         value = _geometry_number(geometry, key)
         if not (np.isfinite(value) and value > 0):
             raise _fail(f"{key}: must be finite and positive, got {value}")
+    reflection = _is_reflection(geometry.get("stype"))
+    for key in _REFLECTION_DATASETS:
+        if not reflection:
+            if key in geometry:
+                raise _fail(f"{key}: only a Reflection partition may carry it")
+            continue
+        if key not in geometry:
+            raise _fail(f"{key}: required for a Reflection partition, but missing")
+        value = _geometry_number(geometry, key)
+        if not np.isfinite(value):
+            raise _fail(f"{key}: must be finite, got {value}")
+        if key == "alpha_i_deg" and not 0 < value < 90:
+            raise _fail(f"{key}: must lie in (0, 90) degrees, got {value}")
 
     scattering = record.scattering
     if scattering is not None:
@@ -464,8 +503,11 @@ def _write(record: PartitionFile, tmp: str) -> None:
         q = f.create_group("qmap")
         # Extension attrs first; the writer-owned ones below always win.
         for key, value in record.attrs.items():
-            if key not in _CONSUMED_ATTRS and key not in _WRITER_OWNED_ATTRS:
+            if key not in (*_CONSUMED_ATTRS, *_WRITER_OWNED_ATTRS, "restored_unknown"):
                 q.attrs[key] = value
+        # h5py stores no plain list of str; empty means nothing is unknown.
+        if unknown := list(record.attrs.get("restored_unknown", [])):
+            q.attrs["restored_unknown"] = np.array(unknown, dtype=string)
         for key in _GEOMETRY_ATTRS:
             if key in record.geometry:
                 q.attrs[key] = record.geometry[key]
@@ -513,6 +555,9 @@ def _write(record: PartitionFile, tmp: str) -> None:
         )
         for key, name in _GEOMETRY_DATASETS.items():
             _put(q, name, float(record.geometry[key]), {"unit": _SCALAR_UNITS[name]})
+        for key, unit in _REFLECTION_DATASETS.items():
+            if key in record.geometry:
+                _put(q, key, float(record.geometry[key]), {"unit": unit})
         q.create_dataset("source_file", data=record.source_file, dtype=string)
         if record.scattering is not None:
             with np.errstate(over="ignore", under="ignore", invalid="ignore"):
@@ -525,13 +570,36 @@ def _write(record: PartitionFile, tmp: str) -> None:
         q.attrs["version"] = package_version
         q.attrs["mask_source"] = "applied"
         q.attrs["content_sha256"] = partition_digest(record)
-        q.attrs["layout_version"] = LAYOUT_VERSION
+        q.attrs["layout_version"] = layout_version_of(record)
         q.attrs["xpcsviewer_artifact"] = "partition"
 
 
+def _unknown_options(attrs: Mapping[str, Any], key: str) -> bool:
+    """``key`` is the options, and a restore recorded that it never had them."""
+    return (
+        key == "partition_options"
+        and key not in attrs
+        and key in attrs.get("restored_unknown", [])
+    )
+
+
+def _string_list(value: Any, name: str) -> list[str]:
+    """A 1-D string attribute as a list; anything else is refused naming ``name``."""
+    array = np.asarray(value, dtype=object)
+    items = [_decode(v) for v in array] if array.ndim == 1 else None
+    if items is None or not all(_is_text(v) for v in items):
+        raise _fail(f"{name}: must be a 1-D array of strings, got {value!r}")
+    return items
+
+
 def _require_provenance(record: PartitionFile) -> None:
-    """A new file always carries the layout's provenance (reading stays lenient)."""
+    """A new file always carries the layout's provenance (reading stays lenient,
+    except about ``partition_options``)."""
+    if "restored_unknown" in record.attrs:  # a bare str would be split into letters
+        _string_list(record.attrs["restored_unknown"], "restored_unknown")
     for key in _REQUIRED_ATTRS:
+        if _unknown_options(record.attrs, key):
+            continue
         if not isinstance(record.attrs.get(key), str):
             raise _fail(f"{key}: required group attribute (a JSON string) is missing")
     source = _loads_unique(record.attrs["geometry_source"], "geometry_source")
@@ -647,19 +715,21 @@ def _read_strings(group: h5py.Group, name: str, shape: tuple[int, ...]) -> Any:
     return dset.asstr(errors="surrogateescape")[()]
 
 
+def _check_unit(group: h5py.Group, name: str, expected: str) -> None:
+    """Refuse any unit of ``name`` but exactly ``expected``."""
+    found = _unit_text(group[name].attrs)
+    if found != expected:
+        shown = "no unit attribute" if found is None else f'"{found}"'
+        raise _fail(f'{name}: must store unit "{expected}", found {shown}')
+
+
 def _length_conversion(
     group: h5py.Group, versioned: bool, length_unit: str | None
 ) -> tuple[float, str]:
     """Factor to metres and where the unit came from."""
     if versioned:
         for name, expected in _SCALAR_UNITS.items():
-            found = _unit_text(group[name].attrs)
-            if found != expected:
-                shown = "no unit attribute" if found is None else f'"{found}"'
-                raise _fail(
-                    f'{name}: versioned file must store unit "{expected}", '
-                    f"found {shown}"
-                )
+            _check_unit(group, name, expected)
         return 1.0, "file"
     units = [_unit_text(group[n].attrs) for n in ("pixel_size", "detector_distance")]
     if units != [None, None]:
@@ -755,6 +825,17 @@ def parse_partition_group(
     map_names = tuple(_read_strings(group, "map_names", (2,)))
     map_units = tuple(_read_strings(group, "map_units", (2,)))
     scalars = {n: _read(group, n, "iuf", shape=()) for n in _SCALAR_UNITS}
+    # Required here, ahead of the unit checks, of a Reflection file that can hold
+    # them (version 1 is refused for its version instead). Read whenever present.
+    stype = _decode(attrs.get("stype"))
+    needed = _is_reflection(stype) and (
+        not versioned or int(attrs["layout_version"]) >= REFLECTION_LAYOUT_VERSION
+    )
+    reflection = {
+        n: _read(group, n, "iuf", shape=())
+        for n in _REFLECTION_DATASETS
+        if needed or _link_exists(group, n)
+    }
     if versioned or _link_exists(group, "source_file"):
         source_file = _read_strings(group, "source_file", ())
     else:
@@ -764,6 +845,17 @@ def parse_partition_group(
     else:
         scattering = None
 
+    if _is_reflection(stype):
+        if versioned and int(attrs["layout_version"]) < REFLECTION_LAYOUT_VERSION:
+            raise _fail(
+                f"layout_version {LAYOUT_VERSION} cannot hold a Reflection "
+                f"partition, which needs layout_version {REFLECTION_LAYOUT_VERSION}"
+            )
+        for name in reflection:
+            # A versionless file may state no unit, but not a different one.
+            if versioned or _unit_text(group[name].attrs) is not None:
+                _check_unit(group, name, _REFLECTION_DATASETS[name])
+
     divisor, length_unit_source = _length_conversion(group, versioned, length_unit)
 
     geometry: dict[str, Any] = {
@@ -772,6 +864,7 @@ def parse_partition_group(
         "pixel_size_m": float(scalars["pixel_size"]) / divisor,
         "detector_distance_m": float(scalars["detector_distance"]) / divisor,
         "energy_kev": float(scalars["energy"]),
+        **{key: float(value) for key, value in reflection.items()},
     }
     # Raw values: _validate reports a wrong type at its own stage.
     if "stype" in attrs:
@@ -781,6 +874,10 @@ def parse_partition_group(
             geometry[key] = attrs[key]
     frame_note = _decode(attrs.get("source_frame_note", ""))
     extra = {k: v for k, v in attrs.items() if k not in _CONSUMED_ATTRS}
+    if "restored_unknown" in extra:
+        extra["restored_unknown"] = _string_list(
+            extra["restored_unknown"], "restored_unknown"
+        )
 
     record = PartitionFile(
         mask=mask.astype(np.uint8) if mask.dtype.kind == "b" else mask,
@@ -805,6 +902,13 @@ def parse_partition_group(
     _validate(record, lambda: _check_v_list_attrs(group, record))
     if versioned:
         _check_source_file(record)
+        if "partition_options" not in extra and not _unknown_options(
+            extra, "partition_options"
+        ):
+            raise _fail(
+                "partition_options: required group attribute is missing, and "
+                "restored_unknown does not list it"
+            )
         stored = _decode(attrs.get("content_sha256"))
         if stored is None:
             raise _fail("content_sha256: attribute is missing from a versioned file")
@@ -850,7 +954,11 @@ def _inventory(
     complete = True
     for target in (
         "/qmap",
-        *(f"/qmap/{n}" for n in _PARTITION_DATASETS if _link_exists(qmap, n)),
+        *(
+            f"/qmap/{n}"
+            for n in (*_PARTITION_DATASETS, *_REFLECTION_DATASETS)
+            if _link_exists(qmap, n)
+        ),
     ):
         try:
             found, ok = hdf5_inputs(f, target)

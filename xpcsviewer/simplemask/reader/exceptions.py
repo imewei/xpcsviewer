@@ -16,3 +16,7 @@ class RawDataReadError(Exception):
         self.path = path
         self.cause = cause
         super().__init__(f"failed to read raw data file {path!r}: {cause}")
+
+
+class InvalidMetadataError(ValueError):
+    """Metadata that is present but cannot describe the geometry."""

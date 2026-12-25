@@ -15,6 +15,9 @@ import pytest
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+import xpcsviewer.simplemask.reader as reader_pkg
+import xpcsviewer.simplemask.simplemask_window as window_module
+from tests.unit.simplemask._result_files import make_result_h5
 from tests.unit.simplemask.conftest import (
     _image_file,
     _vds_scan,
@@ -26,11 +29,14 @@ from xpcsviewer.simplemask.partition_file import (
     PartitionUnavailableError,
     read_partition_file,
 )
+from xpcsviewer.simplemask.qmap import compute_qmap, compute_reflection_qmap
+from xpcsviewer.simplemask.raw_file_worker import load_raw_average
+from xpcsviewer.simplemask.reader.beamlines.xpcs_result import UNKNOWN_FRAMES_NOTE
 from xpcsviewer.simplemask.utils import PartitionValidationError
 from xpcsviewer.utils.atomic_publish import file_identity
 
-# The displayed image is float32, whose last bit differs between CPUs.
-FLOAT32_RTOL = 1e-6
+# The last bit of log10 differs between CPUs.
+DISPLAY_RTOL = 1e-12
 
 
 @pytest.fixture
@@ -141,19 +147,19 @@ def test_raw_browse_uses_full_stack_and_preserves_calibration_input(qtbot, tmp_p
     zoom = window.image_view.getView().viewRange()
     qtbot.waitUntil(lambda: window.raw_frame_range_label.text() == "Frame 3")
     log_frame = np.log10(np.array([[31, 41]]))
-    np.testing.assert_allclose(window.image_view.image, log_frame, rtol=FLOAT32_RTOL)
+    np.testing.assert_allclose(window.image_view.image, log_frame, rtol=DISPLAY_RTOL)
     np.testing.assert_array_equal(window.kernel.detector_image, [[15, 15]])
 
     masked = np.array([[True, False]])
     window.kernel.mask_kernel.evaluate("mask_draw", arr=~masked)
     window.kernel.mask_apply("mask_draw")
     display.setCurrentIndex(2)
-    np.testing.assert_allclose(window.image_view.image, [[0, 0.3]], rtol=FLOAT32_RTOL)
+    np.testing.assert_allclose(window.image_view.image, [[0, 0.3]], rtol=DISPLAY_RTOL)
     display.setCurrentIndex(1)
-    np.testing.assert_allclose(window.image_view.image, log_frame, rtol=FLOAT32_RTOL)
+    np.testing.assert_allclose(window.image_view.image, log_frame, rtol=DISPLAY_RTOL)
     display.setCurrentIndex(2)
     window.action_undo.trigger()
-    np.testing.assert_allclose(window.image_view.image, [[0, 1]], rtol=FLOAT32_RTOL)
+    np.testing.assert_allclose(window.image_view.image, [[0, 1]], rtol=DISPLAY_RTOL)
     assert (window.raw_frame_start.value(), window.raw_frame_count.value()) == (3, 4)
     assert window.raw_frame_range_label.text() == "Frame 3"
     assert window.image_view.getView().viewRange() == zoom
@@ -165,7 +171,7 @@ def test_raw_browse_uses_full_stack_and_preserves_calibration_input(qtbot, tmp_p
     assert not window.raw_frame_start.isEnabled()
     assert not window.raw_frame_count.isEnabled()
     np.testing.assert_allclose(
-        window.image_view.image, np.log10([[51, 51]]), rtol=FLOAT32_RTOL
+        window.image_view.image, np.log10([[51, 51]]), rtol=DISPLAY_RTOL
     )
 
 
@@ -197,7 +203,7 @@ def test_raw_browse_displays_invalid_detector_counts_without_hiding_valid_pixels
     opening_display = np.log10([[2, 1, 3, 4, 5]])
     np.testing.assert_array_equal(window.kernel.detector_image, opening_image)
     np.testing.assert_allclose(
-        window.image_view.image, opening_display, rtol=FLOAT32_RTOL
+        window.image_view.image, opening_display, rtol=DISPLAY_RTOL
     )
 
     zoom = window.image_view.getView().viewRange()
@@ -206,7 +212,7 @@ def test_raw_browse_displays_invalid_detector_counts_without_hiding_valid_pixels
     window.raw_frame_start.setValue(1)
     qtbot.waitUntil(lambda: window.raw_frame_range_label.text() == "Frame 1")
     log_frame = np.log10([[1, 1, 11, 101, 1001]])
-    np.testing.assert_allclose(window.image_view.image, log_frame, rtol=FLOAT32_RTOL)
+    np.testing.assert_allclose(window.image_view.image, log_frame, rtol=DISPLAY_RTOL)
 
     invalid = np.array([[False, False, False, True, False]])
     window.kernel.mask_kernel.evaluate("mask_draw", arr=invalid)
@@ -215,11 +221,11 @@ def test_raw_browse_displays_invalid_detector_counts_without_hiding_valid_pixels
     np.testing.assert_allclose(
         window.image_view.image,
         (log_frame / log_frame.max()) * [[1, 1, 1, 0.3, 1]],
-        rtol=FLOAT32_RTOL,
+        rtol=DISPLAY_RTOL,
     )
     display.setCurrentIndex(0)
     np.testing.assert_allclose(
-        window.image_view.image, opening_display, rtol=FLOAT32_RTOL
+        window.image_view.image, opening_display, rtol=DISPLAY_RTOL
     )
     np.testing.assert_array_equal(window.kernel.detector_image, opening_image)
     assert window.image_view.getView().viewRange() == zoom
@@ -235,14 +241,14 @@ def test_raw_browse_preserves_fractional_negative_detector_counts(qtbot, tmp_pat
     window.load_from_raw_file(path, "APS_8IDI", num_frames=1)
     qtbot.waitUntil(lambda: window._raw_source_path == path)
     np.testing.assert_allclose(
-        window.image_view.image, np.log10([[0.5, 1, 2]]), rtol=FLOAT32_RTOL
+        window.image_view.image, np.log10([[0.5, 1, 2]]), rtol=DISPLAY_RTOL
     )
 
     window.raw_frame_display.setCurrentIndex(1)
     window.raw_frame_start.setValue(1)
     qtbot.waitUntil(lambda: window.raw_frame_range_label.text() == "Frame 1")
     np.testing.assert_allclose(
-        window.image_view.image, np.log10([[0.25, 1, 3]]), rtol=FLOAT32_RTOL
+        window.image_view.image, np.log10([[0.25, 1, 3]]), rtol=DISPLAY_RTOL
     )
 
 
@@ -297,7 +303,7 @@ def test_raw_browse_discards_stale_work_across_navigation_and_new_load(
     qtbot.waitUntil(lambda: len(workers) == 1)
     workers.pop().run()
     assert window.raw_frame_range_label.text() == "Frame 0"
-    np.testing.assert_allclose(window.image_view.image, np.log10(23), rtol=FLOAT32_RTOL)
+    np.testing.assert_allclose(window.image_view.image, np.log10(23), rtol=DISPLAY_RTOL)
 
 
 @pytest.mark.parametrize("leave_raw_view", ["channel", "close"])
@@ -316,7 +322,7 @@ def test_raw_browse_ignores_pending_results_after_leaving_view(
         window.raw_frame_display.setCurrentIndex(0)
     worker.signals.finished.emit(result)
     assert window.raw_frame_range_label.text() != "Frame 0"
-    np.testing.assert_allclose(window.image_view.image, np.log10(12), rtol=FLOAT32_RTOL)
+    np.testing.assert_allclose(window.image_view.image, np.log10(12), rtol=DISPLAY_RTOL)
 
 
 def test_raw_browse_rejects_a_frame_with_changed_detector_dimensions(raw_editor, qtbot):
@@ -329,7 +335,7 @@ def test_raw_browse_rejects_a_frame_with_changed_detector_dimensions(raw_editor,
     assert "detector dimensions changed" in window.status_bar.currentMessage()
     assert not window.raw_frame_range_label.text()
     np.testing.assert_allclose(
-        window.image_view.image, np.full((4, 4), np.log10(12)), rtol=FLOAT32_RTOL
+        window.image_view.image, np.full((4, 4), np.log10(12)), rtol=DISPLAY_RTOL
     )
 
 
@@ -392,6 +398,169 @@ def test_open_raw_range_picker_and_sidecar_filter(
     submit.assert_called_once_with(
         supported, "APS_8IDI", begin_idx=expected[0], num_frames=expected[1]
     )
+
+
+def _source(label, beamline, *suffixes):
+    return SimpleNamespace(label=label, beamline=beamline, suffixes=suffixes)
+
+
+def _inject_sources(monkeypatch, *sources):
+    for module in (reader_pkg, window_module):
+        monkeypatch.setattr(module, "RAW_SOURCES", sources, raising=False)
+
+
+def _stub_picker(monkeypatch, window, path, selected_filter):
+    """Accept ``path`` under ``selected_filter``; return the load requests."""
+    monkeypatch.setattr(
+        QFileDialog, "exec", lambda self: QtWidgets.QDialog.DialogCode.Accepted
+    )
+    monkeypatch.setattr(QFileDialog, "selectedFiles", lambda self: [str(path)])
+    monkeypatch.setattr(QFileDialog, "selectedNameFilter", lambda self: selected_filter)
+    monkeypatch.setattr(window, "_choose_raw_frame_range", lambda: (0, 1))
+    loads = []
+    monkeypatch.setattr(
+        window, "load_from_raw_file", lambda *args, **kwargs: loads.append(args)
+    )
+    return loads
+
+
+def test_picker_passes_selected_source_beamline(qtbot, monkeypatch, tmp_path):
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    path = tmp_path / "scan.h5"
+    path.touch()
+    _inject_sources(
+        monkeypatch,
+        _source("First", "FIRST_BL", ".h5"),
+        _source("Second", "SECOND_BL", ".h5"),
+    )
+    loads = _stub_picker(monkeypatch, window, path, "Second (*.h5)")
+
+    window._on_open_raw_file()
+    assert loads == [(str(path), "SECOND_BL")]
+
+    restored = []
+    monkeypatch.setattr(
+        QFileDialog, "selectNameFilter", lambda self, text: restored.append(text)
+    )
+    window._on_open_raw_file()
+    assert restored == ["Second (*.h5)"]
+
+    restored.clear()
+    window._raw_source_filter = "Gone (*.h5)"
+    window._on_open_raw_file()
+    assert not restored
+
+
+def test_picker_passes_first_table_source_beamline(qtbot, monkeypatch, tmp_path):
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    path = tmp_path / "scan.h5"
+    path.touch()
+    first = reader_pkg.name_filter(reader_pkg.RAW_SOURCES[0])
+    loads = _stub_picker(monkeypatch, window, path, first)
+
+    window._on_open_raw_file()
+    assert loads == [(str(path), "APS_8IDI")]
+
+
+def test_picker_accepts_non_hdf_source_suffix(qtbot, monkeypatch, tmp_path):
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    path = tmp_path / "scan.synth"
+    path.touch()
+    _inject_sources(monkeypatch, _source("Synthetic", "SYNTHETIC_BL", ".synth"))
+    loads = _stub_picker(monkeypatch, window, path, "Synthetic (*.synth)")
+
+    window._on_open_raw_file()
+    assert loads == [(str(path), "SYNTHETIC_BL")]
+
+
+def test_picker_refilters_when_the_source_changes(qtbot, monkeypatch, tmp_path):
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    h5 = str(tmp_path / "scan.h5")
+    synth = str(tmp_path / "scan.synth")
+    Path(h5).touch()
+    Path(synth).touch()
+    _inject_sources(
+        monkeypatch,
+        _source("First", "FIRST_BL", ".h5"),
+        _source("Second", "SECOND_BL", ".synth"),
+    )
+    opened = []
+
+    def browse(dialog):
+        proxy = dialog.proxyModel()
+        model = proxy.sourceModel()
+        dialog.setDirectory(str(tmp_path))
+
+        def shown(path):
+            return proxy.mapFromSource(model.index(path)).isValid()
+
+        if not opened:
+            qtbot.waitUntil(lambda: shown(h5))
+            assert not shown(synth)
+            combo = dialog.findChild(QtWidgets.QComboBox, "fileTypeCombo")
+            combo.setCurrentIndex(1)  # the two signals a user's choice emits,
+            combo.activated.emit(1)  # without platform-specific key handling
+            combo.textActivated.emit(combo.itemText(1))
+        qtbot.waitUntil(lambda: shown(synth) and not shown(h5))
+        opened.append(dialog.selectedNameFilter())
+        return QtWidgets.QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(QFileDialog, "exec", browse)
+    window._on_open_raw_file()
+    window._raw_source_filter = "Second (*.synth)"
+    window._on_open_raw_file()
+    assert opened == ["Second (*.synth)"] * 2
+
+
+def test_unknown_beamline_shows_message_and_starts_no_worker(qtbot, tmp_path):
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    workers = []
+    window.thread_pool = SimpleNamespace(start=workers.append)
+    path = tmp_path / "scan.h5"
+    path.touch()
+
+    window.load_from_raw_file(str(path), "NOT_A_BEAMLINE")
+
+    assert not workers
+    message = window.status_bar.currentMessage()
+    assert "Failed to load raw file:" in message and "NOT_A_BEAMLINE" in message
+
+
+def test_sidecar_is_rejected_for_every_source(qtbot, tmp_path):
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    workers = []
+    window.thread_pool = SimpleNamespace(start=workers.append)
+    sidecar = tmp_path / "scan_metadata.hdf"
+    sidecar.touch()
+
+    window.load_from_raw_file(str(sidecar), "APS_8IDI")
+
+    assert not workers
+    assert "Failed to load raw file:" in window.status_bar.currentMessage()
+
+
+def test_load_accepts_any_source_suffix_of_the_beamline(qtbot, monkeypatch, tmp_path):
+    window = SimpleMaskWindow()
+    qtbot.addWidget(window)
+    workers = []
+    window.thread_pool = SimpleNamespace(start=workers.append)
+    path = tmp_path / "scan.synth"
+    path.touch()
+    _inject_sources(
+        monkeypatch,
+        _source("First", "APS_8IDI", ".h5"),
+        _source("Second", "APS_8IDI", ".synth"),
+    )
+
+    window.load_from_raw_file(str(path), "APS_8IDI")
+
+    assert len(workers) == 1
 
 
 def test_open_failure_or_decline_preserves_unsaved_mask(
@@ -555,7 +724,7 @@ def test_raw_open_overlay_close_leaves_coherent_editor_on_reshow(
     installed_image = viewer_image if replace_with_viewer else image
     np.testing.assert_array_equal(window.kernel.detector_image, installed_image)
     np.testing.assert_array_equal(
-        window.image_view.image, np.log10(installed_image + 1)
+        window.image_view.image, np.log10(installed_image.astype(np.float64) + 1)
     )
     expected_status = (
         "Loaded 6x2 detector image" if replace_with_viewer else "Raw file loaded"
@@ -1550,6 +1719,20 @@ def test_raw_open_records_the_source_file_but_not_for_the_viewer(raw_editor):
     assert sent == [None]  # a raw file is not a viewer target
 
 
+def test_result_file_with_its_own_mask_is_named_as_the_mask_source(window, tmp_path):
+    # None would give every loaded file this result's own exclusions
+    result = make_result_h5(tmp_path)
+    workers = []
+    window.thread_pool = SimpleNamespace(start=workers.append)
+    window.load_from_raw_file(result, "APS_8IDI")
+    workers.pop().run()
+    assert window.kernel.seed_mask is not None
+    sent = []
+    window.mask_applied.connect(lambda mask, seed, src: sent.append(src))
+    window.export_mask_to_viewer()
+    assert sent == [result]
+
+
 def _open_raw_with_partition(qtbot, path):
     window = SimpleMaskWindow()
     qtbot.addWidget(window)
@@ -1844,3 +2027,425 @@ def test_save_mask_may_replace_the_mask_file_it_was_loaded_from(
     assert mask.read_bytes() != before
     with h5py.File(mask) as f:
         assert f["mask"].shape == (4, 4) and "version" in f.attrs
+
+
+# --------------------------------------------------------------- result files
+
+
+@pytest.fixture
+def window(qtbot):
+    w = SimpleMaskWindow()
+    qtbot.addWidget(w)
+    return w
+
+
+def deliver(window, result):
+    window._raw_file_worker = SimpleNamespace(worker_id="stub")
+    window._on_raw_file_loaded({**result, "request_id": "stub"})
+
+
+def test_result_file_skips_frame_dialog(window, monkeypatch, tmp_path):
+    result_h5 = make_result_h5(tmp_path)
+    calls = []
+    monkeypatch.setattr(
+        QFileDialog, "exec", lambda self: QtWidgets.QDialog.DialogCode.Accepted
+    )
+    monkeypatch.setattr(QFileDialog, "selectedFiles", lambda self: [result_h5])
+    monkeypatch.setattr(
+        window,
+        "_choose_raw_frame_range",
+        lambda: pytest.fail("no frame dialog for a result file"),
+    )
+    monkeypatch.setattr(
+        window,
+        "load_from_raw_file",
+        lambda path, beamline, **kw: calls.append((path, beamline, kw)),
+    )
+    window._on_open_raw_file()
+    assert calls == [(result_h5, "APS_8IDI", {})]
+
+
+def test_complete_partition_is_restored(window, tmp_path):
+    deliver(window, load_raw_average(make_result_h5(tmp_path), "APS_8IDI"))
+    assert window.kernel.new_partition is not None
+    assert "/xpcs/qmap" in window.status_bar.currentMessage()
+    # the restored partition survives the controls' refresh and can be saved
+    assert window.kernel.restored_attrs is not None
+    assert window.btn_save_partition.isEnabled()
+    assert window.btn_toggle_partition.isChecked()
+
+
+def test_result_image_carries_its_frame_note_into_the_kernel_metadata(window, tmp_path):
+    deliver(window, load_raw_average(make_result_h5(tmp_path), "APS_8IDI"))
+    # a re-save records it
+    assert window.kernel.metadata["source_frame_note"] == UNKNOWN_FRAMES_NOTE
+    assert "source_frames" not in window.kernel.metadata
+
+
+def test_partition_absent_message(window, tmp_path):
+    deliver(window, load_raw_average(make_result_h5(tmp_path, maps=False), "APS_8IDI"))
+    msg = window.status_bar.currentMessage()
+    assert "no saved partition" in msg and "/xpcs/qmap" in msg
+    assert "swing 0/0 deg" in msg
+    assert window.kernel.new_partition is None
+
+
+def test_status_names_a_nonzero_swing(window, tmp_path):
+    path = make_result_h5(tmp_path, maps=False, swing=(0.5, -1.25))
+    deliver(window, load_raw_average(path, "APS_8IDI"))
+    assert "swing 0.5/-1.25 deg" in window.status_bar.currentMessage()
+
+
+def test_non_result_load_keeps_the_raw_message(window, tmp_path):
+    res = load_raw_average(make_result_h5(tmp_path, maps=False), "APS_8IDI")
+    deliver(window, {**res, "geometry_group": None})  # what every other reader delivers
+    msg = window.status_bar.currentMessage()
+    assert msg == "Raw file loaded" and "no saved partition" not in msg
+
+
+def test_partition_invalid_message(window, tmp_path):
+    deliver(
+        window,
+        load_raw_average(
+            make_result_h5(tmp_path, drop="static_index_mapping"), "APS_8IDI"
+        ),
+    )
+    msg = window.status_bar.currentMessage()
+    assert "partition not restored: " in msg and "static_index_mapping" in msg
+    assert "no file mask applied" not in msg  # this file's mask was applied
+    # image and geometry installed
+    assert window.kernel.new_partition is None
+    assert window.kernel.detector_image.shape == (6, 7)
+
+
+def test_rejected_result_mask_reaches_the_status_message(window, tmp_path):
+    path = make_result_h5(tmp_path, mask=np.full((6, 7), 2))
+    deliver(window, load_raw_average(path, "APS_8IDI"))
+    msg = window.status_bar.currentMessage()
+    assert "partition not restored: mask" in msg and "0 and 1" in msg
+    assert "no file mask applied" in msg
+
+
+def test_refused_restore_names_the_difference(window, tmp_path):
+    path = make_result_h5(tmp_path)
+    with h5py.File(path, "r+") as f:
+        f["/xpcs/qmap/blemish"][0, 0] = 0  # a result file's blemish is not loaded
+    deliver(window, load_raw_average(path, "APS_8IDI"))
+    msg = window.status_bar.currentMessage()
+    assert "partition not restored: blemish" in msg and "/xpcs/qmap" in msg
+    assert window.kernel.new_partition is None
+    assert not window.btn_save_partition.isEnabled()
+
+
+def test_geometry_warning_does_not_replace_the_result_message(
+    window, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(window, "_unshowable_geometry", lambda: ["energy"])
+    deliver(window, load_raw_average(make_result_h5(tmp_path), "APS_8IDI"))
+    msg = window.status_bar.currentMessage()
+    assert "saved partition restored" in msg
+    assert "outside the field range, not shown: energy" in msg
+
+
+# -------------------------------------------------------------- reflection fields
+
+
+def _stub(metadata):
+    return {
+        "scattering": np.full(metadata["shape"], 10.0, np.float64),
+        "metadata": metadata,
+        "qmap_result": compute_qmap(metadata["stype"], metadata),
+        "metadata_is_placeholder": False,
+        "source_path": "/data/stub.h5",
+        "frame_count": None,
+        "frame_range": None,
+        "input_paths": ("/data/stub.h5",),
+        "inputs_complete": True,
+        "input_ids": (),
+        "frame_note": "",
+        "saved_partition": None,
+        "partition_status": "absent",
+        "partition_problem": None,
+        "geometry_group": None,
+    }
+
+
+def reflection_stub_result():
+    # alpha_i 0.2 deg, specular (105.0, 50.0), centre (100.0, 100.0)
+    return _stub(
+        {
+            "stype": "Reflection",
+            "bcx": 100.0,
+            "bcy": 100.0,
+            "det_dist": 5000.0,
+            "pix_dim": 0.075,
+            "energy": 10.0,
+            "shape": (100, 120),
+            "alpha_i_deg": 0.2,
+            "specular_x": 105.0,
+            "specular_y": 50.0,
+        }
+    )
+
+
+def transmission_stub_result():
+    return _stub(
+        {
+            "stype": "Transmission",
+            "bcx": 60.0,
+            "bcy": 50.0,
+            "det_dist": 5000.0,
+            "pix_dim": 0.075,
+            "energy": 10.0,
+            "shape": (100, 120),
+            "swing_angle_horizontal": 0.0,
+            "swing_angle_vertical": 0.0,
+        }
+    )
+
+
+@pytest.fixture
+def reflection_window(window):
+    deliver(window, reflection_stub_result())
+    return window
+
+
+@pytest.fixture
+def transmission_window(window):
+    deliver(window, transmission_stub_result())
+    return window
+
+
+def test_reflection_fields_visible_and_filled(reflection_window):
+    w = reflection_window
+    assert set(w._active_geometry_fields()) == {
+        "bcx",
+        "bcy",
+        "det_dist",
+        "pix_dim",
+        "energy",
+        "alpha_i_deg",
+        "specular_x",
+        "specular_y",
+    }
+    assert w.spin_alpha_i.value() == pytest.approx(0.2)
+    assert w.spin_spec_x.value() == pytest.approx(105.0)
+    assert not w.spin_alpha_i.isHidden() and w.spin_alpha_i.parentWidget() is not None
+
+
+def test_editing_alpha_i_recomputes_and_clears_partition(reflection_window):
+    w = reflection_window
+    # 2/4 nests on this image
+    w.kernel.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)
+    before = w.kernel.qmap["alpha_f"].copy()
+    w.spin_alpha_i.setValue(0.3)
+    w._on_generate_qmap()
+    assert not np.allclose(w.kernel.qmap["alpha_f"], before)
+    assert w.kernel.new_partition is None
+
+
+def test_generate_applies_a_specular_edit_to_the_qmap(reflection_window):
+    w = reflection_window
+    w.spin_spec_x.setValue(107.5)
+    w.spin_spec_y.setValue(48.25)
+    w._on_generate_qmap()
+    assert w.kernel.metadata["specular_x"] == 107.5
+    assert w.kernel.metadata["specular_y"] == 48.25
+    # the stub's geometry by hand, points as (row, column)
+    expected, _ = compute_reflection_qmap(
+        10.0, (100.0, 100.0), (48.25, 107.5), (100, 120), 0.075, 5000.0, 0.2
+    )
+    assert set(w.kernel.qmap) == set(expected)
+    for key, values in expected.items():
+        np.testing.assert_array_equal(w.kernel.qmap[key], values, err_msg=key)
+
+
+def test_rejected_specular_edit_keeps_the_committed_geometry(
+    reflection_window, monkeypatch
+):
+    w = reflection_window
+    shown = []
+    monkeypatch.setattr(
+        window_module.QMessageBox, "warning", lambda *args: shown.append(args[2])
+    )
+    before = {key: values.copy() for key, values in w.kernel.qmap.items()}
+    w.spin_spec_x.setValue(100.0)  # the direct beam
+    w.spin_spec_y.setValue(100.0)
+    w._on_generate_qmap()
+    assert len(shown) == 1 and "coincides with the beam center" in shown[0]
+    assert "Q-map failed" in w.status_bar.currentMessage()
+    assert w.kernel.metadata["specular_x"] == 105.0
+    assert w.kernel.metadata["specular_y"] == 50.0
+    for key, values in before.items():
+        np.testing.assert_array_equal(w.kernel.qmap[key], values, err_msg=key)
+    # still pending, with the typed values in the fields
+    assert (w.spin_spec_x.value(), w.spin_spec_y.value()) == (100.0, 100.0)
+    assert not w.btn_compute_partition.isEnabled()
+    with pytest.raises(ValueError, match="Generate Q-map"):
+        w.kernel.set_display_center(100.0, 100.0, source="user")
+
+
+def test_transmission_hides_reflection_fields_and_omits_keys(transmission_window):
+    w = transmission_window
+    assert w.spin_alpha_i.isHidden() and w.spin_spec_x.isHidden()
+    assert "alpha_i_deg" not in w._active_geometry_fields()
+    # transmission set untouched, swing fields included
+    assert w._active_geometry_fields() == w._geometry_fields
+    w._on_generate_qmap()
+    assert "alpha_i_deg" not in w.kernel.metadata
+    assert "specular_x" not in w.kernel.metadata
+
+
+def test_reflection_load_is_all_file_and_edits_are_user(reflection_window):
+    w = reflection_window
+    assert w.kernel.assumed_geometry() == frozenset()
+    assert set(w.kernel.geometry_source().values()) == {"file"}
+    w.spin_det_dist.setValue(w.spin_det_dist.value() + 1.0)
+    w._on_generate_qmap()  # commits through update_parameters(..., source="user")
+    assert w.kernel.geometry_source()["det_dist"] == "user"
+    assert w.kernel.geometry_source()["energy"] == "file"
+    # partition-save's protected inputs came with the load
+    assert tuple(w._raw_input_paths) == reflection_stub_result()["input_paths"]
+
+
+def test_reflection_has_no_swing_fields(reflection_window):
+    assert not any(
+        k.startswith("swing_angle") for k in reflection_window._active_geometry_fields()
+    )
+
+
+def test_ring_tools_disabled_in_reflection_and_stay_disabled_after_edits(
+    reflection_window,
+):
+    w = reflection_window
+    assert not w.btn_find_beam_center.isEnabled()
+    assert not w.btn_goto_max.isEnabled()
+    w.spin_det_dist.setValue(w.spin_det_dist.value() + 1.0)  # pending edit
+    assert not w.btn_find_beam_center.isEnabled()
+    assert not w.btn_goto_max.isEnabled()
+    w._on_generate_qmap()  # commit: not pending, qmap present
+    # the old handler re-enabled it here
+    assert not w.btn_find_beam_center.isEnabled()
+    assert not w.btn_goto_max.isEnabled()
+    assert "transmission" in w.btn_find_beam_center.toolTip().lower()
+    assert w.btn_swap_xy.isEnabled()  # an explicit user choice stays available
+
+
+@pytest.mark.parametrize("fixture", ["reflection_window", "transmission_window"])
+def test_generate_redraws_the_shown_qmap(request, fixture):
+    w = request.getfixturevalue(fixture)
+    w.action_toggle_qmap.trigger()
+    w.spin_energy.setValue(w.spin_energy.value() + 1.0)
+    w._on_generate_qmap()
+    expected = np.where(w.kernel.mask, w.kernel.qmap["q"], np.nan)
+    np.testing.assert_array_equal(w.image_view.imageItem.image, expected)
+
+
+def test_generate_moves_the_centre_marker(transmission_window):
+    w = transmission_window
+    w.action_show_center.setChecked(True)
+    before = w.image_view.roi_items["center"].getData()[0][0]
+    w.spin_bcx.setValue(w.spin_bcx.value() + 5.0)
+    w._on_generate_qmap()
+    assert w.image_view.roi_items["center"].getData()[0][0] == before + 5.0
+
+
+def test_empty_window_ring_tools_are_safe(window):
+    w = window  # kernel is None: nothing loaded
+    assert w._ring_tools_allowed() is True
+    assert not w.btn_find_beam_center.isEnabled()  # as after a failed open
+    assert not w.btn_goto_max.isEnabled()
+    w._refresh_ring_tool_buttons()  # must not dereference kernel.qmap
+    assert not w.btn_find_beam_center.isEnabled()
+    assert not w.btn_goto_max.isEnabled()
+
+
+def test_source_change_switches_field_set_and_button(reflection_window):
+    w = reflection_window
+    deliver(w, transmission_stub_result())  # reflection -> transmission
+    assert "alpha_i_deg" not in w._active_geometry_fields()
+    assert w.btn_find_beam_center.isEnabled() and w.btn_goto_max.isEnabled()
+    assert set(w._committed_geometry) == set(w._active_geometry_fields())
+    deliver(w, reflection_stub_result())  # transmission -> reflection
+    assert "alpha_i_deg" in w._active_geometry_fields()
+    assert not w.btn_find_beam_center.isEnabled()
+    assert not w.btn_goto_max.isEnabled()
+
+
+def _forbid_ring_tools(w, monkeypatch):
+    def refuse(*a, **k):
+        pytest.fail("a ring tool ran for a reflection image")
+
+    for name in ("find_beam_center", "ring_fit_center", "set_display_center"):
+        monkeypatch.setattr(w.kernel, name, refuse)
+    monkeypatch.setattr(window_module, "find_center_symmetric", refuse)
+    monkeypatch.setattr(w, "_choose_refined_center", refuse)
+
+
+def test_find_center_handler_refused_without_button(reflection_window, monkeypatch):
+    w = reflection_window
+    before = w.kernel.display_center()
+    _forbid_ring_tools(w, monkeypatch)
+    w._on_find_beam_center()  # a shortcut or direct call
+    # an emitted signal ignores the disabled state
+    w.btn_find_beam_center.clicked.emit()
+    assert "reflection" in w.status_bar.currentMessage().lower()
+    assert w.kernel.display_center() == before
+
+
+def test_goto_max_refused_in_reflection(reflection_window, monkeypatch):
+    w = reflection_window
+    before = w.kernel.display_center()
+    _forbid_ring_tools(w, monkeypatch)
+    w.btn_goto_max.clicked.emit()
+    assert "reflection" in w.status_bar.currentMessage().lower()
+    assert w.kernel.display_center() == before
+
+
+@pytest.mark.parametrize("name", ["spin_alpha_i", "spin_spec_x", "spin_spec_y"])
+def test_editing_a_reflection_field_is_pending_until_generated(reflection_window, name):
+    w = reflection_window
+    field = getattr(w, name)
+    assert w.spin_swing_h.isHidden() and w.spin_swing_v.isHidden()
+    assert w.btn_compute_partition.isEnabled()
+    field.setValue(field.value() + 0.1)
+    assert not w.btn_compute_partition.isEnabled()
+    with pytest.raises(ValueError, match="Generate Q-map"):  # the kernel knows
+        w.kernel.set_display_center(100.0, 100.0, source="user")
+    w._on_generate_qmap()
+    assert w.btn_compute_partition.isEnabled()
+
+
+def test_edit_during_a_load_leaves_ring_tools_disabled(
+    transmission_window, monkeypatch
+):
+    w = transmission_window
+    with monkeypatch.context() as running:  # undone before the window closes
+        running.setattr(w, "_raw_file_worker", object())
+        w._set_raw_open_busy(True)
+        w.spin_det_dist.setValue(w.spin_det_dist.value() + 1.0)
+        w.spin_det_dist.setValue(w.spin_det_dist.value() - 1.0)  # not pending
+        assert not w.btn_find_beam_center.isEnabled()
+        assert not w.btn_goto_max.isEnabled()
+    w._set_raw_open_busy(False)
+    assert w.btn_find_beam_center.isEnabled() and w.btn_goto_max.isEnabled()
+
+
+def test_emptying_the_canvas_restores_the_transmission_panel(reflection_window):
+    w = reflection_window
+    tip = w.btn_goto_max.toolTip()
+    w.load_from_viewer(None, None)
+    assert w.spin_alpha_i.isHidden() and w.spin_spec_y.isHidden()
+    assert not w.spin_swing_h.isHidden()
+    assert not w.btn_find_beam_center.isEnabled()
+    assert not w.btn_goto_max.isEnabled()
+    assert w.btn_goto_max.toolTip() != tip  # the transmission tooltip is back
+
+
+def test_unshowable_specular_spot_is_marked_and_kept(window):
+    metadata = {**reflection_stub_result()["metadata"], "specular_x": 2e6}
+    deliver(window, _stub(metadata))
+    assert window.label_for("specular_x").text().endswith("(not shown)")
+    window.spin_alpha_i.setValue(0.3)
+    window._on_generate_qmap()
+    assert window.kernel.metadata["specular_x"] == 2e6

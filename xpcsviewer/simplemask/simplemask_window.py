@@ -81,7 +81,13 @@ from xpcsviewer.simplemask.raw_file_worker import (
     RawFramePreviewResult,
     RawFramePreviewWorker,
 )
-from xpcsviewer.simplemask.reader.formats import HDF5_SUFFIXES
+from xpcsviewer.simplemask.reader import (
+    RAW_SOURCES,
+    RawSource,
+    name_filter,
+    source_for_filter,
+)
+from xpcsviewer.simplemask.reader.file_handler import classify_hdf
 from xpcsviewer.simplemask.roi_geometry import pixel_centre, pixel_index_at
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 from xpcsviewer.simplemask.ui.simplemask_ui import (
@@ -102,12 +108,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _is_raw_file(filename: str) -> bool:
+def _is_raw_file(filename: str, source: RawSource) -> bool:
     name = Path(filename).name.casefold()
-    return name.endswith(HDF5_SUFFIXES) and not name.endswith("_metadata.hdf")
+    return name.endswith(source.suffixes) and not name.endswith("_metadata.hdf")
 
 
 class _RawFileFilter(QtCore.QSortFilterProxyModel):
+    def __init__(self, source: RawSource, parent: QtCore.QObject) -> None:
+        super().__init__(parent)
+        self._source = source
+
+    def select_filter(self, text: str) -> None:
+        """Show the files of the source behind the dialog's name filter."""
+        self._source = source_for_filter(text)
+        self.invalidate()
+
     def filterAcceptsRow(
         self, source_row: int, source_parent: QtCore.QModelIndex
     ) -> bool:
@@ -115,7 +130,7 @@ class _RawFileFilter(QtCore.QSortFilterProxyModel):
         if not isinstance(model, QtWidgets.QFileSystemModel):
             return False
         index = model.index(source_row, 0, source_parent)
-        return model.isDir(index) or _is_raw_file(model.fileName(index))
+        return model.isDir(index) or _is_raw_file(model.fileName(index), self._source)
 
 
 class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
@@ -169,6 +184,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
     spin_beamstop_diameter: QDoubleSpinBox
 
     # SpinBoxes
+    spin_alpha_i: QDoubleSpinBox
+    spin_spec_x: QDoubleSpinBox
+    spin_spec_y: QDoubleSpinBox
     spin_bcx: QDoubleSpinBox
     spin_bcy: QDoubleSpinBox
     spin_det_dist: QDoubleSpinBox
@@ -238,6 +256,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         ) = None
         self._close_after_raw_open = False
         self._raw_source_path: str | None = None
+        self._raw_source_filter: str | None = None  # last accepted name filter
         self._raw_source_frame_count: int | None = None
         self._raw_input_paths: tuple[str, ...] = ()
         self._raw_input_ids: tuple[tuple[int, int], ...] = ()
@@ -266,7 +285,17 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             "swing_angle_horizontal": self.spin_swing_h,
             "swing_angle_vertical": self.spin_swing_v,
         }
+        self._reflection_fields = {
+            "alpha_i_deg": self.spin_alpha_i,
+            "specular_x": self.spin_spec_x,
+            "specular_y": self.spin_spec_y,
+        }
+        self._ring_tool_tips = {
+            button: button.toolTip()
+            for button in (self.btn_find_beam_center, self.btn_goto_max)
+        }
         self._committed_geometry: dict[str, float] = {}
+        self._refresh_geometry_rows()
         if standalone:
             self.action_apply_viewer.setEnabled(False)
             self.action_apply_to_viewer.setEnabled(False)
@@ -275,6 +304,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         # Connect signals
         self._connect_signals()
         self._refresh_partition_controls()
+        self._refresh_ring_tool_buttons()
 
     def _connect_signals(self) -> None:
         """Connect UI signals to handlers."""
@@ -316,7 +346,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self.action_generate_qmap.triggered.connect(self._on_generate_qmap)
         self.action_toggle_qmap.triggered.connect(self._on_toggle_qmap)
 
-        for spinbox in self._geometry_fields.values():
+        for spinbox in (self._geometry_fields | self._reflection_fields).values():
             spinbox.valueChanged.connect(self._on_geometry_changed)
 
         # Auto beam-center finder
@@ -993,7 +1023,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self._start_directory = path
 
     def _on_open_raw_file(self) -> None:
-        """Choose an HDF5 detector file and its averaging range."""
+        """Choose a detector file and its averaging range."""
         if not self._can_start_raw_open():
             return
 
@@ -1006,30 +1036,50 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         dialog = QFileDialog(self, "Open Raw File", str(start_path))
         dialog.setOption(QFileDialog.Option.DontUseNativeDialog)
         dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
-        dialog.setNameFilter(
-            f"HDF5 Files ({' '.join(f'*{suffix}' for suffix in HDF5_SUFFIXES)})"
-        )
-        dialog.setProxyModel(_RawFileFilter(dialog))
+        filters = [name_filter(source) for source in RAW_SOURCES]
+        dialog.setNameFilters(filters)
+        current = filters[0]
+        remembered = self._raw_source_filter
+        if remembered is not None and remembered in filters:
+            current = remembered
+            dialog.selectNameFilter(current)
+        proxy = _RawFileFilter(source_for_filter(current), dialog)
+        dialog.filterSelected.connect(proxy.select_filter)
+        dialog.setProxyModel(proxy)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        name = dialog.selectedNameFilter()
         selected = dialog.selectedFiles()
         dialog.deleteLater()
-        if not accepted or not selected or not self._validate_raw_path(selected[0]):
+        if not accepted or not selected:
             return
+        source = source_for_filter(name)
+        if not self._validate_raw_path(selected[0], source.beamline):
+            return
+        self._raw_source_filter = name
 
+        if classify_hdf(selected[0]) == "result":  # a stored mean: no frames to pick
+            self.load_from_raw_file(selected[0], source.beamline)
+            return
         frame_range = self._choose_raw_frame_range()
         if frame_range is not None:
             begin_idx, num_frames = frame_range
             self.load_from_raw_file(
-                selected[0], "APS_8IDI", begin_idx=begin_idx, num_frames=num_frames
+                selected[0],
+                source.beamline,
+                begin_idx=begin_idx,
+                num_frames=num_frames,
             )
 
-    def _validate_raw_path(self, file_path: str) -> bool:
-        if _is_raw_file(file_path):
+    def _validate_raw_path(self, file_path: str, beamline: str) -> bool:
+        sources = [s for s in RAW_SOURCES if s.beamline == beamline]
+        if any(_is_raw_file(file_path, s) for s in sources):
             return True
-        self.status_bar.showMessage(
-            f"Failed to load raw file: select an HDF5 detector file ({Path(file_path).name})",
-            8000,
+        problem = (
+            f"select a detector file ({Path(file_path).name})"
+            if sources
+            else f"unsupported beamline: {beamline}"
         )
+        self.status_bar.showMessage(f"Failed to load raw file: {problem}", 8000)
         return False
 
     def _choose_raw_frame_range(self) -> tuple[int, int] | None:
@@ -1082,7 +1132,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         self, file_path: str, beamline: str, *, begin_idx: int = 0, num_frames: int = -1
     ) -> None:
         """Read a candidate raw detector image on the thread pool."""
-        if not self._can_start_raw_open() or not self._validate_raw_path(file_path):
+        if not self._can_start_raw_open() or not self._validate_raw_path(
+            file_path, beamline
+        ):
             return
 
         if self.has_unsaved_changes():
@@ -1122,6 +1174,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
     def _set_raw_open_busy(self, busy: bool) -> None:
         worker = self._raw_file_worker
+        self._refresh_ring_tool_buttons()
         for control in (
             self.action_load_mask,
             self.action_undo,
@@ -1131,8 +1184,6 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             self.action_apply,
             *self.tool_actions.values(),
             self.image_view,
-            self.btn_find_beam_center,
-            self.btn_goto_max,
             self.btn_swap_xy,
             self.btn_apply_beamstop,
             # Enabling Open can synchronously start a new request.
@@ -1142,7 +1193,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 return
             control.setEnabled(not busy)
         if not busy:
-            self._on_geometry_changed()  # Find Beam Center stays off while pending
+            self._on_geometry_changed()
 
     def _owns_raw_open(self, request_id: str) -> bool:
         worker = self._raw_file_worker
@@ -1199,7 +1250,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 inputs_complete=result["inputs_complete"],
                 input_ids=result["input_ids"],
             )
-            if result["metadata_is_placeholder"]:
+            if result["geometry_group"] is not None:  # a result file
+                self._restore_result_partition(result)
+            elif result["metadata_is_placeholder"]:
                 self.status_bar.showMessage(
                     "Loaded with placeholder geometry — the file's metadata "
                     "could not be read; edit the geometry fields by hand.",
@@ -1218,6 +1271,38 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 self.load_from_viewer(*pending)
             if close_after_install:
                 self.close()
+
+    def _restore_result_partition(self, result: RawFileLoadResult) -> None:
+        """Restore a result file's partition and say what was, or was not, loaded."""
+        assert self.kernel is not None
+        status, problem = result["partition_status"], result["partition_problem"]
+        record = result["saved_partition"]
+        if status == "complete" and record is not None:
+            try:
+                self.kernel.restore_partition(record)
+            except ValueError as exc:
+                status, problem = "invalid", str(exc)
+        if status == "complete":
+            text = "Loaded; saved partition restored"
+            self._refresh_partition_controls()
+            if not self._show_partition_overlay:
+                self._on_toggle_partition()
+        elif status == "invalid":
+            logger.warning(f"Partition not restored: {problem}")
+            text = f"Loaded; partition not restored: {problem}"
+            if "mask" not in result["metadata"]:
+                text += " (no file mask applied)"
+        else:
+            text = "Loaded; file has no saved partition"
+        swing = "/".join(
+            f"{self.kernel.metadata.get(f'swing_angle_{axis}') or 0.0:g}"
+            for axis in ("horizontal", "vertical")
+        )
+        notes = [
+            f"{text} (geometry from {result['geometry_group']}, swing {swing} deg)",
+            self._geometry_warning(),
+        ]
+        self.status_bar.showMessage(". ".join(filter(None, notes)), 8000)
 
     @Slot(str, str, str, int)
     def _on_raw_file_error(
@@ -1439,16 +1524,17 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             return
 
         # A refused field still shows an older value: send it only once edited.
+        fields = self._active_geometry_fields()
         refused = self._unshowable_geometry()
         new_metadata = {
             key: field.value()
-            for key, field in self._geometry_fields.items()
+            for key, field in fields.items()
             if (self.kernel.qmap is None and key not in refused)
             or field.value() != self._committed_geometry[key]
         }
         # Pressing Generate accepts the shown value of every assumed field.
         for key in self.kernel.assumed_geometry():
-            new_metadata[key] = self._geometry_fields[key].value()
+            new_metadata[key] = fields[key].value()
 
         shown_center = self.kernel.display_center()
         try:
@@ -1505,24 +1591,76 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 )
         else:
             self.status_bar.showMessage("Q-map generation failed")
+        # Both are drawn from the geometry just committed. The plain image is not,
+        # and redrawing it would reset its levels.
+        if self._show_qmap_overlay:
+            self._render_display()
+        self._draw_center_marker()
         if moved:
             self._note_beamstop_left_behind()
 
     def _on_geometry_changed(self) -> None:
         """Track unapplied edits against the last displayed geometry values."""
+        self._refresh_ring_tool_buttons()
         if self.kernel is None or not self.kernel.is_ready():
             return
 
-        pending = any(
-            field.value() != self._committed_geometry[key]
-            for key, field in self._geometry_fields.items()
-        )
+        pending = self._has_pending_edits()
         self.kernel.set_geometry_pending(pending)
         self.btn_compute_partition.setEnabled(not pending)
-        self.btn_find_beam_center.setEnabled(
-            not pending and self.kernel.qmap is not None
-        )
         self._refresh_partition_controls()
+
+    def _has_pending_edits(self) -> bool:
+        """Whether a field differs from the value it last displayed."""
+        return any(
+            key in self._committed_geometry
+            and field.value() != self._committed_geometry[key]
+            for key, field in self._active_geometry_fields().items()
+        )
+
+    def _is_reflection(self) -> bool:
+        return (
+            self.kernel is not None
+            and self.kernel.metadata.get("stype") == "Reflection"
+        )
+
+    def _active_geometry_fields(self) -> dict[str, QDoubleSpinBox]:
+        """The geometry fields the loaded scattering type reads."""
+        if not self._is_reflection():
+            return self._geometry_fields
+        # the reflection engine reads no swing angle
+        shared = {
+            key: field
+            for key, field in self._geometry_fields.items()
+            if not key.startswith("swing_angle_")
+        }
+        return shared | self._reflection_fields
+
+    def _refresh_geometry_rows(self) -> None:
+        """Show the form rows of the active geometry fields only."""
+        active = self._active_geometry_fields()
+        layout = cast(QFormLayout, cast(QWidget, self.spin_bcx.parentWidget()).layout())
+        for key, field in (self._geometry_fields | self._reflection_fields).items():
+            layout.setRowVisible(field, key in active)
+
+    def _refresh_ring_tool_buttons(self) -> None:
+        """The one place that enables Find Beam Center and Go to Maximum."""
+        allowed = self._ring_tools_allowed()
+        enabled = (
+            self._raw_file_worker is None
+            and self.kernel is not None
+            and self.kernel.qmap is not None
+            and allowed
+            and not self._has_pending_edits()
+        )
+        for button, tip in self._ring_tool_tips.items():
+            button.setEnabled(enabled)
+            button.setToolTip(
+                tip
+                if allowed
+                else "Beam-centre fitting and Go to Maximum assume a transmission "
+                "pattern; set the centre by hand"
+            )
 
     def _on_find_beam_center(self) -> None:
         """Compare two centre searches and commit the one the user picks."""
@@ -1629,7 +1767,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
     def _ring_tools_allowed(self) -> bool:
         """Whether ring and maximum searches suit the loaded pattern."""
-        return True  # reflection geometry is not supported yet
+        return not self._is_reflection()
 
     def _on_goto_max(self) -> None:
         """Put the beam centre on the brightest unmasked pixel."""
@@ -1914,8 +2052,11 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         if self.kernel is None:
             return
 
+        self._refresh_geometry_rows()
         refused = self._unshowable_geometry()
-        for key, field in self._geometry_fields.items():
+        # rebuilt, so a change of scattering type leaves no stale key
+        self._committed_geometry.clear()
+        for key, field in self._active_geometry_fields().items():
             value = self.kernel.metadata.get(key)
             # A file without swing keys means no swing, not the last file's.
             if value is None and key.startswith("swing_angle_"):
@@ -1938,14 +2079,14 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             return []
         return [
             key
-            for key, field in self._geometry_fields.items()
+            for key, field in self._active_geometry_fields().items()
             if (value := self.kernel.metadata.get(key)) is not None
             and not field.minimum() <= float(value) <= field.maximum()
         ]
 
     def label_for(self, key: str) -> QLabel:
         """Return the form label of a geometry field."""
-        field = self._geometry_fields[key]
+        field = self._active_geometry_fields()[key]
         layout = cast(QFormLayout, cast(QWidget, field.parentWidget()).layout())
         return cast(QLabel, layout.labelForField(field))
 
@@ -1953,7 +2094,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         """Mark the labels of assumed keys and of values their field cannot hold."""
         assumed = self.kernel.assumed_geometry() if self.kernel else frozenset()
         refused = self._unshowable_geometry()
-        for key in self._geometry_fields:
+        for key in self._active_geometry_fields():
             label = self.label_for(key)
             text = label.text().removesuffix(" (assumed)").removesuffix(" (not shown)")
             if key in refused:
@@ -1964,15 +2105,19 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
     def _show_geometry_warning(self) -> None:
         """Name assumed and unshown geometry in the status bar, if any."""
+        if warning := self._geometry_warning():
+            self.status_bar.showMessage(warning)
+
+    def _geometry_warning(self) -> str:
+        """The assumed and unshown geometry as one line; "" if there is none."""
         if self.kernel is None:
-            return
+            return ""
         notes = []
         if refused := self._unshowable_geometry():
             notes.append(f"outside the field range, not shown: {', '.join(refused)}")
         if assumed := sorted(self.kernel.assumed_geometry()):
             notes.append(f"assumed: {', '.join(assumed)}")
-        if notes:
-            self.status_bar.showMessage("Geometry " + "; ".join(notes))
+        return "Geometry " + "; ".join(notes) if notes else ""
 
     def _refresh_mask_display(self) -> None:
         """Refresh display with optional mask overlay (legacy method)."""
@@ -2227,13 +2372,14 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         if detector_image is None:
             if self.kernel is not None:
                 self.kernel.clear_data()
+                self._refresh_geometry_rows()
                 self._refresh_assumed_markers()
             self._detector_image = None
             self._set_preview(None)
             self._committed_geometry.clear()
             self._reset_image_controls()
             self.btn_compute_partition.setEnabled(False)
-            self.btn_find_beam_center.setEnabled(False)
+            self._refresh_ring_tool_buttons()
             self._refresh_partition_controls()
             self._refresh_axis_combos()
             # clear() drops the region rectangle too; the button must follow
@@ -2272,6 +2418,12 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         except ValueError as e:
             if qmap_result is not None:
                 raise
+            if metadata.get("stype") == "Reflection":
+                # read_data kept the previous dataset, and a refused image installs
+                # nothing: empty the editor rather than show one beside the other
+                self.load_from_viewer(None, None)
+                self.status_bar.showMessage(f"Image not loaded: {e}")
+                return
             # Handle missing geometry parameters gracefully
             logger.warning(f"Failed to initialize Q-map: {e}")
 
@@ -2387,9 +2539,11 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 return
             self.mask_exported.emit(mask)
             # A raw file is no viewer target: the viewer treats None as "every target".
+            # A result file seeds its own mask, so it is named: the other targets
+            # then get only the user's edits, not this file's exclusions.
             source = (
                 None
-                if self._raw_source_path
+                if self._raw_source_path and self.kernel.seed_mask is None
                 else self.kernel.metadata.get("source_file")
             )
             self.mask_applied.emit(mask, self.kernel.seed_mask, source)

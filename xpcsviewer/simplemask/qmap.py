@@ -15,6 +15,8 @@ Ported from pySimpleMask with backend abstraction for JAX support.
 from __future__ import annotations
 
 import logging
+import math
+import numbers
 from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
@@ -58,8 +60,8 @@ def _validate_geometry_metadata(metadata: dict, required_keys: tuple[str, ...]) 
         missing_str = ", ".join(missing)
         raise ValueError(
             f"Cannot compute Q-map: missing required geometry parameter(s): {missing_str}. "
-            f"Please ensure HDF file contains detector geometry metadata or set values "
-            f"manually in the Mask Editor geometry panel."
+            f"Please ensure HDF file contains detector geometry metadata (for "
+            f"transmission, values can also be set in the Mask Editor geometry panel)."
         )
 
 
@@ -88,7 +90,10 @@ def validate_geometry_values(values: dict) -> None:
             value, (int, float, np.integer, np.floating)
         ):
             raise ValueError(f"{key} must be a number, got {value!r}")
-        number = float(value)
+        try:
+            number = float(value)
+        except OverflowError:  # an integer beyond float64
+            number = np.inf
         if not np.isfinite(number) or (key in _POSITIVE_GEOMETRY and number <= 0):
             need = "finite and positive" if key in _POSITIVE_GEOMETRY else "finite"
             raise ValueError(f"{key} must be {need}, got {value!r}")
@@ -111,7 +116,8 @@ def compute_qmap(
             - swing_angle_horizontal, swing_angle_vertical: Optional detector
               swing in degrees (transmission only, default 0.0)
             - alpha_i_deg: Incident angle in degrees (reflection only)
-            - orientation: Detector orientation (reflection only)
+            - specular_x, specular_y: Column and row of the specular spot in
+              pixels (reflection only)
 
     Returns:
         Tuple of (qmap_dict, units_dict) where qmap_dict contains arrays
@@ -122,7 +128,9 @@ def compute_qmap(
     """
     logger.debug(f"compute_qmap: entry stype={stype}, shape={metadata.get('shape')}")
     # Validate required parameters before attempting computation
-    required = ("energy", "bcx", "bcy", "shape", "pix_dim", "det_dist")
+    required: tuple[str, ...] = ("energy", "bcx", "bcy", "shape", "pix_dim", "det_dist")
+    if stype == "Reflection":
+        required += ("alpha_i_deg", "specular_x", "specular_y")
     _validate_geometry_metadata(metadata, required)
 
     if stype == "Transmission":
@@ -144,11 +152,11 @@ def compute_qmap(
         result = compute_reflection_qmap(
             metadata["energy"],
             (metadata["bcy"], metadata["bcx"]),
+            (metadata["specular_y"], metadata["specular_x"]),
             metadata["shape"],
             metadata["pix_dim"],
             metadata["det_dist"],
-            alpha_i_deg=metadata.get("alpha_i_deg", 0.14),
-            orientation=metadata.get("orientation", "north"),
+            metadata["alpha_i_deg"],
         )
         if logger.isEnabledFor(logging.DEBUG):
             sqmap = result[0].get("sqmap")
@@ -582,12 +590,69 @@ compute_transmission_qmap.cache_clear = _compute_transmission_qmap_cached.cache_
 compute_transmission_qmap.cache_info = _compute_transmission_qmap_cached.cache_info  # type: ignore[attr-defined]
 
 
-def _get_reflection_qmap_jit(orientation: str):
+def _reflection_qmap_core_xp(
+    xp: Any,
+    k0: Any,
+    v: Any,
+    h: Any,
+    normal_row: Any,
+    normal_col: Any,
+    distance: Any,
+    alpha_i_deg: Any,
+) -> tuple[Any, ...]:
+    """Reflection Q-map core for ``xp`` = numpy or jax.numpy.
+
+    Adapted from pySimpleMask 56245b4 `core/qmap.py`. ``v``/``h`` are
+    ``center - pixel`` offsets in pixels; ``(normal_row, normal_col)`` is the
+    unit vector from the specular spot to the beam center; ``distance`` is the
+    sample-to-detector distance in pixels. Returns
+    ``(phi_deg, TTH_deg, tth_deg, alpha_f_deg, qx, qy, qz, qr, q)``.
+    """
+    dv, dh = xp.meshgrid(v, h, indexing="ij")
+    # Offsets from the beam center in the sample frame, in pixels: v_off along
+    # the surface normal, h_off along the horizon. Every angle depends on length
+    # ratios only, so working in pixels cannot overflow where the map exists.
+    v_off = dv * normal_row + dh * normal_col
+    h_off = dv * normal_col - dh * normal_row
+
+    # phi in [-180, 180), as in the transmission map. On the far horizon v_off
+    # is zero up to rounding, and the sign of that residue (it differs between
+    # NumPy and XLA) picks +180 or -180.
+    phi = xp.rad2deg(xp.arctan2(v_off, h_off))
+    phi = xp.where(phi > 180.0 - 1e-9, -180.0, phi)
+    tth_full = xp.arctan2(xp.hypot(v_off, h_off), distance)
+
+    # The ray (distance, h_off, v_off) rotated by alpha_i about y into the surface
+    # frame: x along the surface, z along its normal. arctan2 and hypot keep the
+    # small components and do not underflow, unlike arcsin of z / |ray|. The
+    # small-angle form atan(v_off / D) - alpha_i ignores h_off and overestimates
+    # |q| at wide angles.
+    alpha_i = xp.deg2rad(alpha_i_deg)
+    cos_i, sin_i = xp.cos(alpha_i), xp.sin(alpha_i)
+    x = distance * cos_i + v_off * sin_i
+    z = v_off * cos_i - distance * sin_i
+    in_plane = xp.hypot(x, h_off)
+    dist = xp.hypot(in_plane, z)
+    alpha_f = xp.arctan2(z, in_plane)
+    tth = xp.arctan2(h_off, x)
+    # the same cut as phi, reached where the ray points backwards along x
+    tth = xp.where(tth > xp.pi - 1e-11, -xp.pi, tth)
+
+    qx = k0 * (x / dist - cos_i)
+    qy = k0 * (h_off / dist)
+    qz = k0 * (sin_i + z / dist)
+    qr = xp.hypot(qx, qy)
+    q = xp.hypot(qr, qz)
+
+    angles = (xp.rad2deg(a) for a in (tth_full, tth, alpha_f))
+    return (phi, *angles, qx, qy, qz, qr, q)
+
+
+def _get_reflection_qmap_jit():
     """Get or create JIT-compiled reflection Q-map function.
 
     Returns a JIT-compiled function if JAX backend is active,
-    otherwise returns None. Orientation is used as a cache key
-    since it affects control flow.
+    otherwise returns None.
     """
     global _JIT_CACHE
 
@@ -595,70 +660,22 @@ def _get_reflection_qmap_jit(orientation: str):
     if backend.name != "jax":
         return None
 
-    cache_key = f"reflection_qmap_jit_{orientation}"
+    cache_key = "reflection_qmap_jit"
     if cache_key not in _JIT_CACHE:
         import jax
         import jax.numpy as jnp
 
         @jax.jit
-        def _reflection_qmap_core(k0, v, h, pix_dim, det_dist, alpha_i_deg):
+        def _reflection_qmap_core(*args):
             """JIT-compiled core reflection Q-map computation."""
-            vg, hg = jnp.meshgrid(v, h, indexing="ij")
-            vg = vg * (-1)
-
-            # Orientation transformation (baked into this compiled variant)
-            if orientation == "west":
-                vg, hg = -hg, vg
-            elif orientation == "south":
-                vg, hg = -vg, -hg
-            elif orientation == "east":
-                vg, hg = hg, -vg
-            # "north" is identity (no transform)
-
-            r = jnp.hypot(vg, hg) * pix_dim
-            phi = jnp.arctan2(vg, hg)
-            tth_full = jnp.arctan(r / det_dist)
-
-            alpha_i = jnp.deg2rad(alpha_i_deg)
-            alpha_f = jnp.arctan(vg * pix_dim / det_dist) - alpha_i
-            tth = jnp.arctan(hg * pix_dim / det_dist)
-
-            # Q components for reflection geometry
-            qx = k0 * (jnp.cos(alpha_f) * jnp.cos(tth) - jnp.cos(alpha_i))
-            qy = k0 * (jnp.cos(alpha_f) * jnp.sin(tth))
-            qz = k0 * (jnp.sin(alpha_i) + jnp.sin(alpha_f))
-            qr = jnp.hypot(qx, qy)
-            q = jnp.hypot(qr, qz)
-
-            # Convert angular outputs to degrees
-            phi_deg = jnp.rad2deg(phi)
-            tth_full_deg = jnp.rad2deg(tth_full)
-            tth_deg = jnp.rad2deg(tth)
-            alpha_f_deg = jnp.rad2deg(alpha_f)
-
-            return (
-                phi_deg,
-                tth_full_deg,
-                tth_deg,
-                alpha_f_deg,
-                qx,
-                qy,
-                qz,
-                qr,
-                q,
-                hg,
-                vg,
-            )
+            return _reflection_qmap_core_xp(jnp, *args)
 
         if len(_JIT_CACHE) >= _JIT_CACHE_MAXSIZE:
             oldest_key = next(iter(_JIT_CACHE))
             del _JIT_CACHE[oldest_key]
             logger.debug("Evicted oldest JIT cache entry: %s", oldest_key)
         _JIT_CACHE[cache_key] = _reflection_qmap_core
-        logger.debug(
-            "Created JIT-compiled reflection Q-map function "
-            f"(orientation={orientation})"
-        )
+        logger.debug("Created JIT-compiled reflection Q-map function")
 
     return _JIT_CACHE[cache_key]
 
@@ -666,102 +683,44 @@ def _get_reflection_qmap_jit(orientation: str):
 def _compute_reflection_qmap_backend(
     energy: float,
     center: tuple[float, float],
+    specular: tuple[float, float],
     shape: tuple[int, int],
     pix_dim: float,
     det_dist: float,
-    alpha_i_deg: float = 0.14,
-    orientation: str = "north",
+    alpha_i_deg: float,
 ) -> tuple[dict[str, np.ndarray], dict[str, str]]:
     """Backend-accelerated reflection Q-map computation.
 
     Uses the backend abstraction layer for GPU acceleration when available.
     JIT compilation is applied for repeated calls with JAX backend.
     """
-    # Guard against zero or negative det_dist to prevent division by zero (BUG-051).
-    det_dist = max(det_dist, 1e-12)
-
     backend = get_backend()
 
     # Wavevector magnitude
     k0 = 2 * backend.pi / (E2KCONST / energy)
 
-    # Create pixel coordinate arrays
-    v = backend.arange(shape[0], dtype=np.float64) - center[0]
-    h = backend.arange(shape[1], dtype=np.float64) - center[1]
+    # Offsets from the beam center: up and left positive
+    v = center[0] - backend.arange(shape[0], dtype=np.float64)
+    h = center[1] - backend.arange(shape[1], dtype=np.float64)
 
-    # Try JIT-compiled path for JAX backend
-    jit_fn = _get_reflection_qmap_jit(orientation)
+    # Sample normal projected on the detector, (row, col)
+    normal = np.subtract(center, specular, dtype=np.float64)
+    normal /= np.hypot(*normal)  # norm() squares, and overflows for a far spot
+
+    args = (k0, v, h, normal[0], normal[1], det_dist / pix_dim, alpha_i_deg)
+    jit_fn = _get_reflection_qmap_jit()
     if jit_fn is not None:
-        import jax.numpy as jnp
-
-        k0_jax = jnp.asarray(k0)
-        v_jax = jnp.asarray(v)
-        h_jax = jnp.asarray(h)
-        pix_dim_jax = jnp.asarray(pix_dim)
-        det_dist_jax = jnp.asarray(det_dist)
-        alpha_i_jax = jnp.asarray(alpha_i_deg)
-
-        (
-            phi,
-            tth_full,
-            tth,
-            alpha_f,
-            qx,
-            qy,
-            qz,
-            qr,
-            q,
-            hg,
-            vg,
-        ) = jit_fn(k0_jax, v_jax, h_jax, pix_dim_jax, det_dist_jax, alpha_i_jax)
+        result = jit_fn(*args)
     else:
-        # Non-JIT path for NumPy backend
-        vg, hg = backend.meshgrid(v, h, indexing="ij")
-        vg = vg * (-1)
-
-        # Apply orientation transformation
-        if orientation == "north":
-            pass
-        elif orientation == "west":
-            vg, hg = -hg, vg
-        elif orientation == "south":
-            vg, hg = -vg, -hg
-        elif orientation == "east":
-            vg, hg = hg, -vg
-        else:
-            logger.warning(f"Unknown orientation: {orientation}. Using default north")
-
-        r = backend.hypot(vg, hg) * pix_dim
-        phi = backend.arctan2(vg, hg)
-        tth_full = backend.arctan(r / det_dist)
-
-        alpha_i: Any = backend.deg2rad(backend.array(alpha_i_deg))
-        alpha_f = backend.arctan(vg * pix_dim / det_dist) - alpha_i
-        tth = backend.arctan(hg * pix_dim / det_dist)
-
-        # Q components for reflection geometry
-        qx = k0 * (backend.cos(alpha_f) * backend.cos(tth) - backend.cos(alpha_i))
-        qy = k0 * (backend.cos(alpha_f) * backend.sin(tth))
-        qz = k0 * (backend.sin(alpha_i) + backend.sin(alpha_f))
-        qr = backend.hypot(qx, qy)
-        q = backend.hypot(qr, qz)
-
-    # Convert to NumPy for output (I/O boundary)
-    # When using JIT path, angular values are already in degrees.
-    # When using non-JIT path, convert from radians to degrees.
-    if jit_fn is not None:
-        phi_deg = phi
-        tth_full_deg = tth_full
-        tth_deg = tth
-        alpha_f_deg = alpha_f
-    else:
-        phi_deg = backend.rad2deg(phi)
-        tth_full_deg = backend.rad2deg(tth_full)
-        tth_deg = backend.rad2deg(tth)
-        alpha_f_deg = backend.rad2deg(alpha_f)
+        result = _reflection_qmap_core_xp(np, *args)
+    # Backstop: the validated domain cannot produce a non-finite value.
+    result = [ensure_numpy(a) for a in result]
+    if not all(np.isfinite(a).all() for a in result):
+        raise ValueError("reflection geometry overflows float64; check the inputs")
+    phi, tth_full, tth, alpha_f, qx, qy, qz, qr, q = result
 
     # Create absolute pixel-index meshgrids (0..N-1) for status bar display.
-    # These are independent of beam center, unlike hg/vg which are offsets.
+    # These are independent of beam center and of the sample-frame offsets.
     pix_y, pix_x = np.meshgrid(
         np.arange(shape[0], dtype=np.int32),
         np.arange(shape[1], dtype=np.int32),
@@ -769,15 +728,15 @@ def _compute_reflection_qmap_backend(
     )
 
     qmap = {
-        "phi": ensure_numpy(phi_deg),
-        "TTH": ensure_numpy(tth_full_deg),
-        "tth": ensure_numpy(tth_deg),
-        "alpha_f": ensure_numpy(alpha_f_deg),
-        "qx": ensure_numpy(qx),
-        "qy": ensure_numpy(qy),
-        "qz": ensure_numpy(qz),
-        "qr": ensure_numpy(qr),
-        "q": ensure_numpy(q),
+        "phi": phi,
+        "TTH": tth_full,
+        "tth": tth,
+        "alpha_f": alpha_f,
+        "qx": qx,
+        "qy": qy,
+        "qz": qz,
+        "qr": qr,
+        "q": q,
         "x": pix_x,
         "y": pix_y,
     }
@@ -802,37 +761,126 @@ def _compute_reflection_qmap_backend(
 def _compute_reflection_qmap_cached(
     energy: float,
     center: tuple[float, float],
+    specular: tuple[float, float],
     shape: tuple[int, int],
     pix_dim: float,
     det_dist: float,
-    alpha_i_deg: float = 0.14,
-    orientation: str = "north",
+    alpha_i_deg: float,
 ) -> tuple[dict[str, np.ndarray], dict[str, str]]:
     """Cached inner computation for reflection Q-map."""
     return _compute_reflection_qmap_backend(
-        energy, center, shape, pix_dim, det_dist, alpha_i_deg, orientation
+        energy, center, specular, shape, pix_dim, det_dist, alpha_i_deg
     )
+
+
+# Supported reflection domain, generous physical limits for energy (keV), the
+# distance in pixels (det_dist / pix_dim) and pixel coordinates. Inside them one
+# pixel stays resolved in float64 and no projection turns subnormal (XLA flushes
+# subnormals to zero, NumPy does not).
+_REFLECTION_MIN = 1e-6
+_REFLECTION_MAX = 1e9
+
+
+def _in_reflection_range(value: float) -> bool:
+    return _REFLECTION_MIN <= value <= _REFLECTION_MAX
+
+
+def _is_finite_real(value: Any) -> bool:
+    """A finite real scalar; booleans, arrays and masked entries are not."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an integer beyond float64
+        return False
+
+
+def _is_point(value: Any) -> bool:
+    """Two finite reals, each checked before NumPy can promote or unmask it."""
+    ordered = isinstance(value, (tuple, list)) or (
+        isinstance(value, np.ndarray) and value.ndim == 1
+    )
+    return ordered and len(value) == 2 and all(_is_finite_real(v) for v in value)
+
+
+def _validate_reflection_geometry(
+    energy: float,
+    center: tuple[float, float],
+    specular: tuple[float, float],
+    shape: tuple[int, int],
+    pix_dim: float,
+    det_dist: float,
+    alpha_i_deg: float,
+) -> None:
+    """Raise ``ValueError`` naming the first invalid reflection argument."""
+    validate_geometry_values(
+        {"energy": energy, "pix_dim": pix_dim, "det_dist": det_dist}
+    )
+    try:
+        ordered = isinstance(shape, (tuple, list, np.ndarray))  # not a set or dict
+        shape_ok = (
+            ordered
+            and len(shape) == 2
+            and all(
+                isinstance(n, (int, np.integer)) and not isinstance(n, bool) and n > 0
+                for n in shape
+            )
+        )
+    except TypeError:  # not a sequence
+        shape_ok = False
+    if not shape_ok:
+        raise ValueError(f"shape must be two positive integers, got {shape!r}")
+    if not _in_reflection_range(float(energy)):
+        raise ValueError(f"energy is outside the supported range: {energy!r}")
+    for name, point in (("center", center), ("specular", specular)):
+        if not _is_point(point):
+            raise ValueError(f"{name} must be two finite numbers, got {point!r}")
+        if np.abs(np.asarray(point, dtype=np.float64)).max() > _REFLECTION_MAX:
+            raise ValueError(f"{name} is outside the supported range: {point!r}")
+    if not (_is_finite_real(alpha_i_deg) and 0 < alpha_i_deg < 90):
+        raise ValueError(
+            f"alpha_i_deg must be between 0 and 90 (exclusive), got {alpha_i_deg!r}"
+        )
+    length = np.hypot(*np.subtract(center, specular, dtype=np.float64))
+    if length < 1e-6:
+        raise ValueError(
+            f"specular {specular} coincides with the beam center {center}; "
+            "the sample normal is undefined"
+        )
+    if not _in_reflection_range(float(det_dist) / float(pix_dim)):
+        raise ValueError(
+            "det_dist / pix_dim is outside the supported range: "
+            f"{det_dist!r} / {pix_dim!r}"
+        )
 
 
 def compute_reflection_qmap(
     energy: float,
     center: tuple[float, float],
+    specular: tuple[float, float],
     shape: tuple[int, int],
     pix_dim: float,
     det_dist: float,
-    alpha_i_deg: float = 0.14,
-    orientation: str = "north",
+    alpha_i_deg: float,
 ) -> tuple[dict[str, np.ndarray], dict[str, str]]:
     """Compute Q-map for reflection (grazing incidence) geometry.
 
+    The line from the specular spot to the beam center is the sample-surface
+    normal projected on the detector, so it fixes the detector rotation about
+    the beam: ``alpha_f`` is measured along that line and ``tth`` along the
+    horizon perpendicular to it. Only the direction of that line is used.
+    ``alpha_i_deg`` and the specular distance are independent inputs that are
+    not cross-checked (a true specular spot satisfies
+    ``2 * alpha_i = atan(|specular - center| * pix_dim / det_dist)``).
+
     Args:
         energy: X-ray energy in keV
-        center: Beam center as (row, column) in pixels
+        center: Direct beam as (row, column) in pixels
+        specular: Reflected beam as (row, column) in pixels
         shape: Detector shape as (height, width)
         pix_dim: Pixel dimension in mm
         det_dist: Sample-to-detector distance in mm
-        alpha_i_deg: Incident angle in degrees (default 0.14)
-        orientation: Detector orientation - "north", "south", "east", "west"
+        alpha_i_deg: Incident angle in degrees, between 0 and 90
 
     Returns:
         Tuple of (qmap, qmap_unit) dictionaries.
@@ -842,11 +890,28 @@ def compute_reflection_qmap(
         - qz, qr: Vertical and radial Q components
         - alpha_f: Exit angle
         - tth: In-plane two-theta
+
+    Raises:
+        ValueError: If an argument is outside its domain, or the specular spot
+            coincides with the beam center. Besides being finite, ``energy`` and
+            ``det_dist / pix_dim`` must lie in [1e-6, 1e9], and ``center`` and
+            ``specular`` within 1e9 px of the origin.
     """
+    _validate_reflection_geometry(
+        energy, center, specular, shape, pix_dim, det_dist, alpha_i_deg
+    )
     # Return the cached dict directly -- no deep copy needed (BUG-055).
     # Arrays are NumPy arrays produced once and never mutated in place.
+    # The cache needs hashable arguments; validation accepts any sequence. A
+    # narrower scalar would be evaluated in its own precision, so widen first.
     qmap, qmap_unit = _compute_reflection_qmap_cached(
-        energy, center, shape, pix_dim, det_dist, alpha_i_deg, orientation
+        float(energy),
+        tuple(map(float, center)),
+        tuple(map(float, specular)),
+        tuple(map(int, shape)),
+        float(pix_dim),
+        float(det_dist),
+        float(alpha_i_deg),
     )
     return qmap, qmap_unit
 

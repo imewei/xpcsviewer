@@ -9,6 +9,8 @@ from xpcsviewer.simplemask.partition_file import write_partition_file
 from xpcsviewer.simplemask.reader.beamlines.aps_8idi import METADATA_KEYMAPS
 from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 
+from ._result_files import GEOM_6X7, make_result_h5
+
 FULL = {"bcx": 4.0, "bcy": 4.0, "det_dist": 5000.0, "pix_dim": 0.075, "energy": 10.0}
 
 
@@ -140,3 +142,30 @@ def save(tmp_path):
         return path
 
     return _save
+
+
+@pytest.fixture
+def kernel_6x7():
+    k = SimpleMaskKernel()
+    k.read_data(np.full((6, 7), 10.0), dict(GEOM_6X7))
+    return k
+
+
+@pytest.fixture
+def result_h5(tmp_path):
+    return make_result_h5(tmp_path)
+
+
+@pytest.fixture
+def result_h5_minimal(tmp_path):
+    return make_result_h5(tmp_path, minimal=True)
+
+
+@pytest.fixture
+def raw_h5(
+    tmp_path,
+):  # a plain 8-ID-I-style stack: no /xpcs group, no metadata (placeholder geometry)
+    path = tmp_path / "raw.h5"
+    with h5py.File(path, "w") as f:
+        f["/entry/data/data"] = np.full((3, 6, 7), 10, np.uint16)
+    return str(path)

@@ -322,6 +322,29 @@ that cannot be resolved, so that its source files cannot all be listed, an
 existing file is never replaced, even when the dialog offers its name. Geometry still at an assumed default is refused with a message naming
 the destination.
 
+Opening a Result File
+~~~~~~~~~~~~~~~~~~~~~~
+
+**Open Raw File** also accepts an XPCS result file. No frame range is asked:
+the image is the file's stored temporal mean, and its mask and geometry come
+from the file. A saved partition is restored as it was written, without being
+recomputed. The status bar names the geometry group and the swing angles used,
+and says either that the partition was restored, that the file has none, or why
+it was not restored. ``build-qmap`` computes its own partition and never
+restores one; it prints to stderr when the file's saved partition or mask
+cannot be read.
+
+A partition is restored only if it describes the loaded data: image shape,
+applied mask, geometry, map names and blemish. Only the file's **mask** is
+loaded, not its blemish, so a partition drawn with a blemish does not restore
+from its own result file; compute it again. Saving a restored partition writes
+back the partition options, blemish-source list and combine notes the file had.
+``source_file``, ``geometry_source`` and the frame note describe this load
+instead: ``source_file`` is the result file. What the file never had is listed
+in the ``restored_unknown`` attribute and is not filled in, except the blemish:
+one is always written (the loaded one), and ``blemish`` in ``restored_unknown``
+means the source file had none.
+
 Saved Report
 ~~~~~~~~~~~~
 
@@ -355,7 +378,8 @@ never replaces an existing file unless ``replace=True`` is passed.
    kernel.save_partition("partition.h5")
    record = read_partition_file("partition.h5")
 
-The file holds one group, ``/qmap`` (layout version 1):
+The file holds one group, ``/qmap`` (layout version 1; 2 for a reflection
+partition, which adds ``alpha_i_deg``, ``specular_x`` and ``specular_y``):
 
 .. list-table::
    :header-rows: 1
@@ -395,6 +419,12 @@ The file holds one group, ``/qmap`` (layout version 1):
    * - ``energy``
      - float64
      - keV; ``unit="keV"``
+   * - ``alpha_i_deg``
+     - float64
+     - reflection only: incident angle in degrees, in (0, 90); ``unit="deg"``
+   * - ``specular_x``, ``specular_y``
+     - float64
+     - reflection only: column and row of the specular spot; ``unit="pixel"``
    * - ``source_file``
      - variable-length UTF-8 string
      - absolute path of the image source, ``""`` if none
@@ -402,7 +432,8 @@ The file holds one group, ``/qmap`` (layout version 1):
      - float32
      - the 2-D image the partition was drawn on
 
-Group attributes: ``content_sha256``, ``layout_version`` (1),
+Group attributes: ``content_sha256``, ``layout_version`` (1, or 2 for
+reflection),
 ``xpcsviewer_artifact`` (``"partition"``), ``version``, ``partition_options``
 (JSON), ``stype``, ``swing_angle_horizontal``, ``swing_angle_vertical``,
 ``mask_source`` (``"applied"``), ``geometry_source`` (JSON: per geometry key
@@ -422,7 +453,11 @@ and dtypes, label maps (integers, no negative label), bin tables, finite
 positive geometry, a scattering image of the mask's shape, ``source_frames``,
 and for a versioned file the exact units, an absolute or empty
 ``source_file`` and the digest. A failure names the file. A ``layout_version`` it does
-not know is refused. A file without ``layout_version`` (written by older
+not know is refused. The three reflection datasets are required, finite, when
+``stype`` is ``Reflection`` and refused otherwise; a version 1 file with ``stype``
+``Reflection`` is refused. A reflection record stores swing angles of 0, and its
+beam centre is the direct-beam pixel. It cannot be restored from a result file.
+A file without ``layout_version`` (written by older
 code, in millimetres, or by other tools, in metres) is read leniently, and
 if it carries no ``unit`` attribute on ``pixel_size`` and
 ``detector_distance`` the caller must say which with ``length_unit="m"`` or

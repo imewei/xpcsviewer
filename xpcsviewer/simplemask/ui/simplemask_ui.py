@@ -186,6 +186,28 @@ def setup_ui(window) -> None:
     beamstop_row.addWidget(window.btn_apply_beamstop)
     geometry_layout.addRow("Beamstop:", beamstop_row)
 
+    # Reflection only; the window hides these rows for transmission data
+    window.spin_alpha_i = QDoubleSpinBox()
+    window.spin_alpha_i.setRange(0.0001, 89.9999)
+    window.spin_alpha_i.setDecimals(4)
+    window.spin_alpha_i.setSuffix(" deg")
+    window.spin_alpha_i.setToolTip("Incident angle")
+    geometry_layout.addRow("Incident Angle:", window.spin_alpha_i)
+
+    window.spin_spec_x = QDoubleSpinBox()
+    window.spin_spec_x.setRange(-1e6, 1e6)
+    window.spin_spec_x.setDecimals(3)
+    window.spin_spec_x.setSuffix(" px")
+    window.spin_spec_x.setToolTip("Specular spot X (column)")
+    geometry_layout.addRow("Specular X:", window.spin_spec_x)
+
+    window.spin_spec_y = QDoubleSpinBox()
+    window.spin_spec_y.setRange(-1e6, 1e6)
+    window.spin_spec_y.setDecimals(3)
+    window.spin_spec_y.setSuffix(" px")
+    window.spin_spec_y.setToolTip("Specular spot Y (row)")
+    geometry_layout.addRow("Specular Y:", window.spin_spec_y)
+
     # Detector distance
     window.spin_det_dist = QDoubleSpinBox()
     window.spin_det_dist.setRange(1, 100000)

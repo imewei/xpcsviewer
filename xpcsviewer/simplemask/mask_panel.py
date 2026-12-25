@@ -348,7 +348,8 @@ class MaskPanelMixin(_Host):
         """Set ``spin`` to a value at or below ``x`` (``up`` False: the ``>= low``
         rule keeps ``x``), or strictly above it (``up`` True: ``< high`` keeps ``x``).
 
-        The comparison narrows the spin value to the image dtype (float32 images),
+        The comparison narrows the spin value to a float image's dtype (float32 from
+        the viewer),
         and the spinbox rounds to its decimals, so the test is made on the narrowed
         value and the value moves on until it holds.
         """

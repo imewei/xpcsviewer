@@ -93,7 +93,7 @@ class HdfDataset(ScatteringDataset):
                 self._note_dataset(dataset, f.filename)
                 data = cast(np.ndarray, dataset[()])
             data = decode_counts(data)
-            return data.astype(np.float32)
+            return data.astype(np.float64)
         self.read_range = None
 
         def record(begin: int, end: int, total: int) -> None:

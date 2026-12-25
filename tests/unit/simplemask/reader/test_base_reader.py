@@ -51,11 +51,21 @@ def test_get_fake_metadata_has_every_metadata_read_field():
     assert "detector_shape_y" not in meta
 
 
+def test_prepare_data_keeps_a_float64_image_exact():
+    class Reader(_FakeGoodReader):
+        def get_scattering(self, *args, **kwargs):
+            return np.full((4, 6), 0.1)  # no float32 form
+
+    reader = Reader("dummy.h5")
+    reader.prepare_data()
+    np.testing.assert_array_equal(reader.scat, np.full((4, 6), 0.1))
+
+
 def test_prepare_data_success_sets_scat_shape_and_metadata():
     reader = _FakeGoodReader("dummy.h5")
     reader.prepare_data()
     assert reader.scat.shape == (4, 6)
-    assert reader.scat.dtype == np.float32
+    assert reader.scat.dtype == np.float64
     assert reader.shape == (4, 6)
     assert reader.metadata["detector_shape_x"] == 6
     assert reader.metadata["detector_shape_y"] == 4
@@ -113,3 +123,16 @@ def test_subclass_missing_get_metadata_cannot_be_instantiated():
 
     with pytest.raises(TypeError):
         _MissingGetMetadata("dummy.h5")
+
+
+def test_reader_without_placeholder_reraises():
+    class Strict(_FakeGoodReader):
+        allow_placeholder = False
+
+        def _get_metadata(self, **kwargs):
+            raise KeyError("/entry/sample/rotation_x")
+
+    reader = Strict("f.h5")
+    with pytest.raises(KeyError, match="rotation_x"):
+        reader.get_metadata()
+    assert reader.metadata_is_placeholder is False

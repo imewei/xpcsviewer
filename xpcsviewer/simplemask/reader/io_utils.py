@@ -377,7 +377,7 @@ def average_frames_parallel(
     ``on_dataset`` the open dataset it reads.
 
     Returns:
-        np.ndarray: 2-D ``float32`` mean image.
+        np.ndarray: 2-D ``float64`` mean image.
     """
     if chunk_size <= 0:
         raise ValueError("chunk_size must be positive")
@@ -410,7 +410,7 @@ def average_frames_parallel(
                     check_cancelled()
                 total += sum_counts(dataset[start : min(start + chunk_size, stop)])
             total /= num_frames
-            return total.astype(np.float32)
+            return total
 
         chunks = [
             (file_path, dataset_name, i, min(i + chunk_size, stop))
@@ -425,4 +425,4 @@ def average_frames_parallel(
     with create_pool(num_processes) as pool:
         results = list(pool.map(process_chunk, *zip(*chunks, strict=True)))
 
-    return (cast(np.ndarray, sum(results)) / num_frames).astype(np.float32)
+    return cast(np.ndarray, sum(results)) / num_frames

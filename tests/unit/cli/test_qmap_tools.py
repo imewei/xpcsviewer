@@ -27,6 +27,7 @@ from tests.unit.simplemask.partition_helpers import (
     with_image,
 )
 from xpcsviewer.cli import qmap_tools
+from xpcsviewer.cli.build_qmap import add_build_qmap_parser
 from xpcsviewer.cli.qmap_tools import (
     add_combine_qmap_parser,
     add_qmap_report_parser,
@@ -37,7 +38,7 @@ from xpcsviewer.simplemask.partition_file import (
     read_partition_file,
     write_partition_file,
 )
-from xpcsviewer.simplemask.reader import SUPPORTED_BEAMLINES
+from xpcsviewer.simplemask.reader import READERS, SUPPORTED_BEAMLINES
 from xpcsviewer.simplemask.reader.io_utils import file_ids
 
 
@@ -658,6 +659,15 @@ def test_a_qmap_linked_to_the_report_name_is_protected(tmp_path, two_files):
     argv = ["combine-qmap", str(linked_h5), two_files[1], "-o", str(backing_h5)]
     assert run_combine([*argv, "--overwrite"]) == 1
     assert backing_h5.read_bytes() == before
+
+
+@pytest.mark.parametrize("add_parser", [add_build_qmap_parser, add_qmap_report_parser])
+def test_9idd_is_offered_on_the_cli(add_parser):
+    parser = add_parser(argparse.ArgumentParser().add_subparsers(dest="cmd"))
+    action = next(a for a in parser._actions if a.dest == "beamline")
+    assert "APS_9IDD" in READERS
+    assert "APS_9IDD" in action.choices
+    assert "APS_9IDD" in SUPPORTED_BEAMLINES
 
 
 def test_parsers_follow_the_reader_registry():

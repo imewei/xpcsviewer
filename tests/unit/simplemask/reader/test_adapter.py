@@ -8,6 +8,7 @@ expected value, not just "did it run."
 
 import pytest
 
+from xpcsviewer.simplemask.reader import adapter
 from xpcsviewer.simplemask.reader.adapter import to_kernel_metadata
 
 BASE_READER_METADATA = {
@@ -55,8 +56,44 @@ class TestToKernelMetadata:
         with pytest.raises(KeyError):
             to_kernel_metadata(incomplete, stype="Transmission")
 
-    def test_reflection_not_yet_supported_raises(self):
-        # 9-ID-D orientation mapping lands in PR2; fail loud, not silently
-        # wrong, if Reflection is requested before then.
-        with pytest.raises(NotImplementedError):
-            to_kernel_metadata(BASE_READER_METADATA, stype="Reflection")
+
+REFLECTION_READER_METADATA = {
+    **BASE_READER_METADATA,
+    "detector_distance": 0.228165,
+    "incident_angle": 0.2,
+    "specular_x": 813.1,
+    "specular_y": 1050.2,
+}
+
+
+def test_adapter_reflection(monkeypatch):
+    monkeypatch.setattr(adapter, "REFLECTION_ENABLED", True, raising=False)
+    out = to_kernel_metadata(REFLECTION_READER_METADATA, "Reflection")
+    assert (
+        out["alpha_i_deg"] == 0.2
+        and out["specular_y"] == 1050.2
+        and out["specular_x"] == 813.1
+        and out["stype"] == "Reflection"
+    )
+    assert "orientation" not in out
+    assert out["det_dist"] == pytest.approx(228.165)
+
+
+def test_adapter_reflection_enabled():
+    out = to_kernel_metadata(REFLECTION_READER_METADATA, "Reflection")
+    assert out["stype"] == "Reflection"
+    assert out["alpha_i_deg"] == 0.2 and out["specular_x"] == 813.1
+
+
+def test_reflection_without_reflection_metadata_raises():
+    with pytest.raises(KeyError, match="incident_angle"):
+        to_kernel_metadata(BASE_READER_METADATA, stype="Reflection")
+
+
+@pytest.mark.parametrize("missing", ["incident_angle", "specular_x", "specular_y"])
+def test_adapter_reflection_missing_field_raises(monkeypatch, missing):
+    monkeypatch.setattr(adapter, "REFLECTION_ENABLED", True, raising=False)
+    md = dict(REFLECTION_READER_METADATA)
+    del md[missing]
+    with pytest.raises(KeyError, match=missing):
+        to_kernel_metadata(md, "Reflection")

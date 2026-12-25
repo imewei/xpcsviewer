@@ -8,6 +8,7 @@ import h5py
 import numpy as np
 import pytest
 
+from tests.unit.simplemask._result_files import embed_partition_as_result, embedded
 from tests.unit.simplemask.conftest import FULL, symlink_or_skip
 from xpcsviewer.fileIO.g2_regroup import read_g2_regroup
 from xpcsviewer.simplemask.partition_file import (
@@ -17,6 +18,8 @@ from xpcsviewer.simplemask.partition_file import (
     read_partition_file,
     write_partition_file,
 )
+from xpcsviewer.simplemask.reader.beamlines.xpcs_result import XPCSResultReader
+from xpcsviewer.simplemask.simplemask_kernel import SimpleMaskKernel
 from xpcsviewer.simplemask.utils import PartitionValidationError
 from xpcsviewer.utils.export_guard import ExportCollisionError
 
@@ -412,14 +415,6 @@ def test_non_string_frame_note_is_refused(partitioned, tmp_path):
         f["/qmap"].attrs["source_frame_note"] = 7
     with pytest.raises(PartitionValidationError, match="source_frame_note"):
         read_partition_file(tmp_path / "p.h5")
-
-
-def embedded(src, tmp_path, name="result.h5"):
-    """Copy the /qmap group of a partition file to /xpcs/qmap of a result-like file."""
-    out = tmp_path / name
-    with h5py.File(src, "r") as f, h5py.File(out, "w") as g:
-        f.copy("qmap", g.create_group("xpcs"), name="qmap")
-    return out
 
 
 def parse_embedded(path, **kw):
@@ -1520,6 +1515,8 @@ def _independent_record(*, reflection: bool = False, scattering: bool = True):
         "swing_angle_horizontal": 0.0,
         "swing_angle_vertical": 0.5,
     }
+    if reflection:
+        geometry |= {"alpha_i_deg": 0.2, "specular_x": 2.5, "specular_y": 1.75}
     return PartitionFile(
         mask=mask,
         blemish=np.ones((3, 4), np.uint8),
@@ -1603,9 +1600,9 @@ def _spec_digest(record) -> str:
 # or the scattering marker must break these, in the writer and the reader alike.
 DIGEST_VECTORS = {
     (False, True): "17684ef0b5e6331160489915c2e943e371c2b50df90e49053ff42ed1c0d24b64",
-    (True, False): "0630946e965355253631d83f63c60909df14db5131a8e922bbe0a045c6cfe95a",
+    (True, False): "6521696b124c1e857957ac567bf0f6f80703bb23b6f3889e57cfc0a7c9e137c2",
     (False, False): "79fd0d3ede11e7819615b44674d8a071a934b6dde1abf9844eab52c527b26583",
-    (True, True): "a4bc7ac805370855f9142b9e226d5b4b71cb12efb94e4934e59195e72fd5c844",
+    (True, True): "8f9efbc6c653587c2e0b6bbf6357fb0d6e5edbf7511724fd5ace9fe32cb7be92",
 }
 
 
@@ -2047,3 +2044,255 @@ def test_the_writer_and_the_versioned_reader_refuse_unrooted_sources(
         _replace_dataset(f["/qmap"], "source_file", spelling)
     with pytest.raises(PartitionValidationError, match="source_file"):
         read_partition_file(tmp_path / "p.h5")
+
+
+# ------------------------------------------- layout version 2: reflection geometry
+
+REFLECTION_KEYS = ("alpha_i_deg", "specular_x", "specular_y")
+
+
+def _reflection_metadata():
+    return {
+        "stype": "Reflection",
+        "bcx": 100.0,
+        "bcy": 100.0,
+        "det_dist": 5000.0,
+        "pix_dim": 0.075,
+        "energy": 10.0,
+        "alpha_i_deg": 0.2,
+        "specular_x": 105.0,
+        "specular_y": 50.0,
+    }
+
+
+def _reflection_kernel(**extra):
+    k = SimpleMaskKernel()
+    k.read_data(np.full((120, 140), 10.0), _reflection_metadata() | extra)
+    k.compute_partition(dq_num=2, sq_num=4, dp_num=1, sp_num=1)  # 2/3 does not nest
+    return k
+
+
+@pytest.fixture
+def reflection_kernel():  # own name: the 8x8 `kernel` has no reflection geometry
+    return _reflection_kernel()
+
+
+@pytest.fixture
+def reflection_file(reflection_kernel, tmp_path):
+    path = tmp_path / "r.h5"
+    write_partition_file(reflection_kernel.build_partition_record(), path)
+    return path
+
+
+def _with_geometry(record, **changes):
+    return dataclasses.replace(record, geometry={**record.geometry, **changes})
+
+
+def test_reflection_round_trip(reflection_kernel, tmp_path):
+    rec = reflection_kernel.build_partition_record()
+    write_partition_file(rec, tmp_path / "r.h5")
+    back = read_partition_file(tmp_path / "r.h5")
+    assert back.attrs["layout_version"] == 2 and back.geometry["stype"] == "Reflection"
+    assert back.geometry["alpha_i_deg"] == 0.2
+    assert (back.geometry["specular_x"], back.geometry["specular_y"]) == (105.0, 50.0)
+    assert partition_digest(back) == partition_digest(rec)
+    with h5py.File(tmp_path / "r.h5", "r") as f:
+        for key, unit in zip(REFLECTION_KEYS, ("deg", "pixel", "pixel"), strict=True):
+            assert f["/qmap"][key].dtype == np.float64
+            assert f["/qmap"][key].attrs["unit"] == unit
+
+
+def test_reflection_keys_are_kernel_metadata_names_and_centre_is_stored(
+    reflection_kernel,
+):
+    rec = reflection_kernel.build_partition_record()
+    for key in REFLECTION_KEYS:  # combine-report registers by the same name
+        assert rec.geometry[key] == reflection_kernel.metadata[key]
+    assert (
+        rec.geometry["beam_center_x"],
+        rec.geometry["beam_center_y"],
+    ) == reflection_kernel.get_center()
+
+
+def test_reflection_record_writes_no_swing_even_when_the_metadata_has_one():
+    k = _reflection_kernel(swing_angle_horizontal=1.5, swing_angle_vertical=-0.5)
+    geometry = k.build_partition_record().geometry
+    assert geometry["swing_angle_horizontal"] == 0.0
+    assert geometry["swing_angle_vertical"] == 0.0
+    assert (geometry["beam_center_x"], geometry["beam_center_y"]) == (100.0, 100.0)
+
+
+def test_transmission_still_writes_v1(partitioned, tmp_path):
+    write_partition_file(partitioned.build_partition_record(), tmp_path / "t.h5")
+    back = read_partition_file(tmp_path / "t.h5")
+    assert back.attrs["layout_version"] == 1
+    assert not set(REFLECTION_KEYS) & set(back.geometry)
+
+
+def test_v1_reflection_refused(reflection_file):
+    with h5py.File(reflection_file, "r+") as f:
+        f["/qmap"].attrs["layout_version"] = 1  # but stores stype Reflection
+    with pytest.raises(PartitionValidationError, match="layout_version"):
+        read_partition_file(reflection_file)
+
+
+def test_v1_reflection_without_the_keys_is_refused_by_its_version(reflection_file):
+    with h5py.File(reflection_file, "r+") as f:
+        f["/qmap"].attrs["layout_version"] = 1
+        for key in REFLECTION_KEYS:
+            f["/qmap"].pop(key, None)
+    with pytest.raises(PartitionValidationError, match="layout_version"):
+        read_partition_file(reflection_file)
+
+
+@pytest.mark.parametrize("key", REFLECTION_KEYS)
+def test_v2_reflection_missing_key_refused(reflection_file, key):
+    with h5py.File(reflection_file, "r+") as f:
+        del f["/qmap"][key]
+    with pytest.raises(PartitionValidationError, match=key):
+        read_partition_file(reflection_file)
+
+
+@pytest.mark.parametrize("key", REFLECTION_KEYS)
+def test_writer_refuses_reflection_record_without_the_key(
+    reflection_kernel, tmp_path, key
+):
+    rec = reflection_kernel.build_partition_record()
+    bare = dataclasses.replace(
+        rec, geometry={k: v for k, v in rec.geometry.items() if k != key}
+    )
+    with pytest.raises(PartitionValidationError, match=rf"{key}.*Reflection"):
+        write_partition_file(bare, tmp_path / "r.h5")
+    assert not (tmp_path / "r.h5").exists()
+
+
+@pytest.mark.parametrize("key", REFLECTION_KEYS)
+def test_writer_refuses_a_transmission_record_with_a_reflection_key(
+    partitioned, tmp_path, key
+):
+    rec = _with_geometry(partitioned.build_partition_record(), **{key: 0.2})
+    with pytest.raises(PartitionValidationError, match=rf"{key}.*Reflection"):
+        write_partition_file(rec, tmp_path / "t.h5")
+    assert not (tmp_path / "t.h5").exists()
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("key", REFLECTION_KEYS)
+def test_reader_refuses_a_transmission_file_with_a_reflection_key(
+    partitioned, tmp_path, key, version
+):
+    write_partition_file(partitioned.build_partition_record(), tmp_path / "t.h5")
+    with h5py.File(tmp_path / "t.h5", "r+") as f:
+        f["/qmap"].attrs["layout_version"] = version
+        f["/qmap"][key] = 0.2
+    with pytest.raises(PartitionValidationError, match=rf"{key}.*Reflection"):
+        read_partition_file(tmp_path / "t.h5")
+
+
+def test_v2_transmission_without_reflection_keys_is_accepted(partitioned, tmp_path):
+    write_partition_file(partitioned.build_partition_record(), tmp_path / "t.h5")
+    with h5py.File(tmp_path / "t.h5", "r+") as f:
+        f["/qmap"].attrs["layout_version"] = 2
+    assert read_partition_file(tmp_path / "t.h5").geometry["stype"] == "Transmission"
+
+
+BAD_REFLECTION_VALUES = [
+    ("alpha_i_deg", np.nan),
+    ("alpha_i_deg", np.inf),
+    ("alpha_i_deg", 0.0),
+    ("alpha_i_deg", 90.0),
+    ("alpha_i_deg", -0.2),
+    ("specular_x", np.nan),
+    ("specular_x", -np.inf),
+    ("specular_y", np.nan),
+    ("specular_y", np.inf),
+]
+
+
+@pytest.mark.parametrize(("key", "value"), BAD_REFLECTION_VALUES)
+def test_writer_refuses_a_bad_reflection_value(reflection_kernel, tmp_path, key, value):
+    rec = _with_geometry(reflection_kernel.build_partition_record(), **{key: value})
+    with pytest.raises(PartitionValidationError, match=rf"{key}: must"):
+        write_partition_file(rec, tmp_path / "r.h5")
+    assert not (tmp_path / "r.h5").exists()
+
+
+@pytest.mark.parametrize(("key", "value"), BAD_REFLECTION_VALUES)
+def test_reader_refuses_a_bad_reflection_value(reflection_file, key, value):
+    with h5py.File(reflection_file, "r+") as f:
+        f["/qmap"][key][()] = value
+    with pytest.raises(PartitionValidationError, match=rf"{key}: must"):
+        read_partition_file(reflection_file)
+
+
+@pytest.mark.parametrize("key", REFLECTION_KEYS)
+@pytest.mark.parametrize("unit", ["rad", None])
+def test_versioned_reflection_units_are_strict(reflection_file, key, unit):
+    with h5py.File(reflection_file, "r+") as f:
+        attrs = f["/qmap"][key].attrs
+        if unit is None:
+            del attrs["unit"]
+        else:
+            attrs["unit"] = unit
+    with pytest.raises(PartitionValidationError, match=rf"{key}.*unit"):
+        read_partition_file(reflection_file)
+
+
+def test_a_missing_reflection_dataset_is_named_before_a_bad_unit(reflection_file):
+    with h5py.File(reflection_file, "r+") as f:
+        del f["/qmap"]["specular_x"]
+        f["/qmap"]["alpha_i_deg"].attrs["unit"] = "rad"
+    with pytest.raises(PartitionValidationError, match="specular_x"):
+        read_partition_file(reflection_file)
+
+
+def _make_versionless(q):
+    del q.attrs["layout_version"], q.attrs["content_sha256"]
+
+
+@pytest.mark.parametrize("key", REFLECTION_KEYS)
+def test_versionless_reflection_refuses_a_different_unit(reflection_file, key):
+    with h5py.File(reflection_file, "r+") as f:
+        _make_versionless(f["/qmap"])
+        f["/qmap"][key].attrs["unit"] = "rad"  # combine would relabel the number
+    with pytest.raises(PartitionValidationError, match=rf"{key}.*unit"):
+        read_partition_file(reflection_file)
+
+
+def test_versionless_reflection_without_units_is_read(reflection_file):
+    with h5py.File(reflection_file, "r+") as f:
+        _make_versionless(f["/qmap"])
+        for key in REFLECTION_KEYS:
+            del f["/qmap"][key].attrs["unit"]
+    back = read_partition_file(reflection_file)
+    assert back.geometry["alpha_i_deg"] == 0.2
+
+
+@pytest.mark.parametrize("key", REFLECTION_KEYS)
+def test_digest_changes_with_each_reflection_key(reflection_kernel, key):
+    rec = reflection_kernel.build_partition_record()
+    moved = _with_geometry(rec, **{key: rec.geometry[key] + 1.0})
+    assert partition_digest(moved) != partition_digest(rec)
+
+
+def test_reflection_partition_in_a_result_file_is_not_restored(
+    reflection_kernel, tmp_path
+):
+    result_path, _ = embed_partition_as_result(reflection_kernel, tmp_path)
+    reader = XPCSResultReader(result_path)
+    assert reader.partition_status == "invalid"
+    assert "stype" in reader.partition_problem
+    assert reader.get_scattering().shape == (120, 140)  # the image still opens
+
+
+def test_dangling_reflection_link_in_a_result_file(reflection_kernel, tmp_path):
+    result_path, _ = embed_partition_as_result(reflection_kernel, tmp_path)
+    with h5py.File(result_path, "r+") as f:
+        del f["/xpcs/qmap/alpha_i_deg"]
+        f["/xpcs/qmap/alpha_i_deg"] = h5py.SoftLink("/nowhere")
+    reader = XPCSResultReader(result_path)
+    assert reader.partition_status == "invalid"
+    # the reader's own link walk, which also checks that values are really stored
+    assert "/xpcs/qmap/alpha_i_deg) in" in reader.partition_problem
+    assert "dangling link" in reader.partition_problem
+    assert reader.get_scattering().shape == (120, 140)

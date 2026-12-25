@@ -102,7 +102,9 @@ def add_qmap_report_parser(
     p.add_argument(
         "--dataset", metavar="RAW", help="raw detector file whose image is shown"
     )
-    p.add_argument("--beamline", choices=tuple(beamlines.READERS), default="APS_8IDI")
+    p.add_argument(
+        "--beamline", choices=beamlines.SUPPORTED_BEAMLINES, default="APS_8IDI"
+    )
     p.add_argument("--begin-idx", type=int, default=0, help="first frame to average")
     p.add_argument(
         "--num-frames",

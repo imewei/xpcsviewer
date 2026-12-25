@@ -124,18 +124,16 @@ Q-map computation from detector geometry.
 
    **Key Functions**
 
-   .. py:function:: compute_qmap(shape, bcx, bcy, det_dist, pix_dim, energy, orientation='N')
+   .. py:function:: compute_qmap(stype, metadata)
 
       Compute Q-map for detector geometry.
 
-      :param shape: Detector shape (rows, cols)
-      :param bcx: Beam center X (column)
-      :param bcy: Beam center Y (row)
-      :param det_dist: Sample-to-detector distance (mm)
-      :param pix_dim: Pixel dimension (mm)
-      :param energy: X-ray energy (keV)
-      :param orientation: Detector orientation ('N', 'E', 'S', 'W')
-      :returns: Dictionary with 'q', 'phi', 'r' arrays
+      :param stype: ``"Transmission"`` or ``"Reflection"``
+      :param metadata: ``energy`` (keV), ``bcx``, ``bcy`` (beam center column
+          and row, pixels), ``shape`` (rows, cols), ``pix_dim`` (mm) and
+          ``det_dist`` (mm). Reflection also requires ``alpha_i_deg`` and
+          ``specular_x``, ``specular_y`` (specular spot column and row, pixels).
+      :returns: Tuple of (qmap, units) dictionaries
 
 Area Mask Module
 ================
@@ -227,8 +225,17 @@ Raw File Reader
 ================
 
 Qt-free reader stack for loading raw detector files directly (bypassing
-pre-processed XPCS HDF5 output), dispatched by beamline. Only ``APS_8IDI``
-is wired up; ``APS_9IDD`` and native-format readers are planned follow-ups.
+pre-processed XPCS HDF5 output), dispatched by beamline. The GUI and CLI offer
+``APS_8IDI`` and ``APS_9IDD`` (reflection). Native-format readers are a planned
+follow-up.
+
+The ``APS_9IDD`` geometry has not been independently calibrated: the direct-beam
+and specular pixels are the ones recorded in the file. Only the direction from
+the direct beam to the specular pixel enters the Q-map, so the specular pixel
+shown in the editor need not be where the reflected beam is. A raw file without an incident energy needs
+a metadata file in the same folder: ``<name>_metadata.hdf`` for ``<name>.h5``, or
+the folder's only ``*_metadata.hdf``. A value labelled with a unit other than m,
+keV or degrees is refused.
 
 .. automodule:: xpcsviewer.simplemask.reader
    :members:
@@ -238,7 +245,15 @@ is wired up; ``APS_9IDD`` and native-format readers are planned follow-ups.
    :members:
    :no-index:
 
+.. autoclass:: xpcsviewer.simplemask.reader.base_reader.LoaderReader
+   :members:
+   :no-index:
+
 .. autoclass:: xpcsviewer.simplemask.reader.beamlines.aps_8idi.APS8IDIReader
+   :members:
+   :no-index:
+
+.. autoclass:: xpcsviewer.simplemask.reader.beamlines.aps_9idd.APS9IDDReader
    :members:
    :no-index:
 

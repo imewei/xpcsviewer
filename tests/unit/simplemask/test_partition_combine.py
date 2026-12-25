@@ -41,6 +41,9 @@ from .partition_helpers import (
 SRC = ["a.h5", "b.h5"]
 
 
+REFLECTION = {"alpha_i_deg": 0.2, "specular_x": 105.0, "specular_y": 50.0}
+
+
 def pair(**second_geometry):
     """Two disjoint inputs; the second takes the geometry overrides."""
     return [
@@ -198,10 +201,44 @@ def test_blemish_conflict_is_refused(tmp_path, save):
 )
 def test_geometry_mismatch_is_refused(field, value):
     first = pair()[0].geometry[field]
-    msg = refused(pair(**{field: value}), field)
+    # a Reflection record is only valid with its three keys
+    extra = REFLECTION if value == "Reflection" else {}
+    msg = refused(pair(**{field: value}, **extra), field)
     # names the field, both files, both values
     assert "a.h5" in msg and "b.h5" in msg
     assert str(first) in msg and str(value) in msg
+
+
+def reflection_pair(**second_geometry):
+    return [
+        make_record(cols=slice(0, 4), n0=2, stype="Reflection", **REFLECTION),
+        make_record(
+            cols=slice(4, 8),
+            n0=3,
+            **{"stype": "Reflection", **REFLECTION, **second_geometry},
+        ),
+    ]
+
+
+def test_two_reflection_partitions_combine_and_write_version_2(tmp_path, save):
+    a, b = (save(r, f"{i}.h5") for i, r in enumerate(reflection_pair()))
+    combine_partition_files([a, b], tmp_path / "c.h5")
+    out = read_partition_file(tmp_path / "c.h5")
+    assert out.attrs["layout_version"] == 2
+    assert {k: out.geometry[k] for k in REFLECTION} == REFLECTION
+
+
+def test_reflection_specular_mismatch_is_refused_by_name():
+    msg = refused(reflection_pair(specular_x=106.0), "specular_x")
+    assert "105.0" in msg and "106.0" in msg
+
+
+def test_reflection_and_transmission_files_are_refused_by_stype(tmp_path, save):
+    reflection, _ = reflection_pair()
+    a = save(make_record(cols=slice(4, 8), n0=3), "a.h5")
+    b = save(reflection, "b.h5")
+    with pytest.raises(PartitionValidationError, match="stype"):
+        combine_partition_files([a, b], tmp_path / "c.h5")
 
 
 def test_geometry_key_in_one_input_only_is_a_mismatch():
@@ -561,6 +598,31 @@ def test_every_dataset_the_parser_reads_is_inventoried(tmp_path, save, monkeypat
     monkeypatch.setattr(partition_file, "_get", spy)
     read_partition_file(a)
     assert asked == set(partition_file._PARTITION_DATASETS)
+
+
+def test_every_dataset_of_a_reflection_file_is_inventoried(tmp_path, save, monkeypatch):
+    a = save(with_image(reflection_pair()[0]), "a.h5")
+    asked = set()
+    real = partition_file._get
+
+    def spy(group, name):
+        asked.add(name)
+        return real(group, name)
+
+    monkeypatch.setattr(partition_file, "_get", spy)
+    read_partition_file(a)
+    assert asked == set(partition_file._PARTITION_DATASETS) | set(REFLECTION)
+
+
+def test_a_file_behind_a_reflection_dataset_is_listed(tmp_path, save):
+    a = save(reflection_pair()[0], "a.h5")
+    with h5py.File(a, "r") as src, h5py.File(tmp_path / "angle.h5", "w") as dst:
+        src.copy("/qmap/alpha_i_deg", dst, name="alpha_i_deg")
+    with h5py.File(a, "r+") as f:
+        del f["/qmap/alpha_i_deg"]
+        f["/qmap/alpha_i_deg"] = h5py.ExternalLink("angle.h5", "/alpha_i_deg")
+    paths = read_partition_with_inputs(a).paths
+    assert str(tmp_path / "angle.h5") in paths
 
 
 def _after_parse(monkeypatch, action):
@@ -2274,3 +2336,16 @@ def test_four_inputs_with_unequal_counts_match_a_hand_built_expectation(tmp_path
     np.testing.assert_array_equal(out.blemish, want_blemish)
     assert out.blemish[0, 0] == 0 and out.blemish[0, 2] == 1  # AND, not OR
     assert out.blemish[0, 4] == 0 and out.blemish[0, 6] == 1
+
+
+def test_combined_entry_keeps_that_an_input_never_had_its_options():
+    a, b = pair()
+    attrs = {k: v for k, v in b.attrs.items() if k != "partition_options"}
+    b = dataclasses.replace(
+        b, attrs={**attrs, "restored_unknown": ["partition_options"]}
+    )
+    first, second = json.loads(
+        combine_partition_records([a, b], SRC).attrs["combined_from"]
+    )
+    assert "restored_unknown" not in first
+    assert second["restored_unknown"] == ["partition_options"]

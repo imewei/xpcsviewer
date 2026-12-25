@@ -6,6 +6,7 @@ import sys
 import warnings
 
 import pytest
+import shiboken6
 from qtpy import QtCore, QtWidgets
 from qtpy.compat import isalive
 
@@ -33,6 +34,23 @@ def _main_windows():
 # ~QThreadPool, which waits for them with no timeout
 _held = []
 _deleted = []  # set when the running test's windows were destroyed
+
+
+def _destroy_window(app, window):
+    # pyqtgraph's ParameterTree holds a wrapper for Qt's own root item. PySide does
+    # not see Qt free that item, so the wrapper stays registered at its address and
+    # comes back for a later object (CI: QMenu.addMenu gave a QTreeWidgetItem).
+    for tree in window.findChildren(QtWidgets.QTreeWidget):
+        root = getattr(tree, "_invRootItem", None)
+        if root is not None:
+            shiboken6.invalidate(root._real_item)
+    window.deleteLater()
+    app.sendPostedEvents(window, QtCore.QEvent.Type.DeferredDelete)
+
+
+@pytest.fixture
+def destroy_window():
+    return _destroy_window
 
 
 def pytest_runtest_logfinish():
@@ -65,19 +83,17 @@ def _delete_test_windows():
     finished = all([p.waitForDone(5000) for p in pools])
     # not one a wider-scoped fixture still holds
     new = [w for w in windows if w not in before]
-    deferred = QtCore.QEvent.Type.DeferredDelete
     if not finished:
         for window in new:
             # pytest-qt has already posted a deleteLater(); cancel it
-            app.removePostedEvents(window, deferred)
+            app.removePostedEvents(window, QtCore.QEvent.Type.DeferredDelete)
         _held.extend(new)
         # base Warning: tests/conftest.py silences the usual categories
         warnings.warn(f"workers still running; kept {new}", Warning, 2)
         return
     for window in new:
         if isalive(window):  # not already gone with its parent window
-            window.deleteLater()
-            app.sendPostedEvents(window, deferred)
+            _destroy_window(app, window)
             _deleted.append(True)
 
 

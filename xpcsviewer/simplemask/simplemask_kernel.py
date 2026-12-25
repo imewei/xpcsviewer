@@ -44,7 +44,9 @@ from xpcsviewer.simplemask.outlier_removal import (
 from xpcsviewer.simplemask.partition_file import (
     PartitionFile,
     PartitionUnavailableError,
+    _string_list,
     is_windows_rooted,
+    validate_partition,
     write_partition_file,
 )
 from xpcsviewer.simplemask.partition_options import PartitionOptions, as_integer
@@ -210,6 +212,8 @@ class SimpleMaskKernel:
         # MaskAssemble.revision the installed partition was computed at.
         self._partition_revision: int | None = None
         self._partition_options: dict[str, Any] | None = None
+        # The attrs of a restored partition; None once it is computed or discarded.
+        self.restored_attrs: dict[str, Any] | None = None
         self._geometry_pending = False
         self.metadata: dict[str, Any] = {}
         self._geometry_source: dict[str, GeometrySource] = {}
@@ -248,6 +252,7 @@ class SimpleMaskKernel:
         self.new_partition = None
         self._partition_revision = None
         self._partition_options = None
+        self.restored_attrs = None
 
     def _install_partition(self, partition: dict) -> None:
         """Store ``partition`` as current, stamped with the applied-state revision."""
@@ -255,6 +260,128 @@ class SimpleMaskKernel:
         self._partition_revision = (
             self.mask_kernel.revision if self.mask_kernel is not None else None
         )
+
+    def restore_partition(self, record: PartitionFile) -> dict:
+        """Install a saved partition as the current one.
+
+        The record must describe the loaded data: same image shape, applied mask,
+        geometry, map names and blemish. Only a result file's mask is loaded with
+        it, not its blemish, so a partition drawn with a blemish does not restore
+        from its own result file (compute it again). The blemish of a record that
+        lists it in ``restored_unknown`` is a placeholder and is not compared.
+
+        Returns:
+            The partition dictionary, lengths in millimetres.
+
+        Raises:
+            ValueError: ``record`` is invalid or differs from the loaded data,
+                naming what differs. Nothing is changed.
+        """
+        validate_partition(record)
+        attrs = dict(record.attrs)
+        unknown = _string_list(attrs.get("restored_unknown", []), "restored_unknown")
+        if "restored_unknown" in attrs:
+            attrs["restored_unknown"] = unknown  # keep the decoded form we checked
+        if self.mask_kernel is None or self.mask is None or self.qmap is None:
+            raise ValueError("no data loaded")
+        if self._geometry_pending:
+            raise ValueError("geometry edits are not applied; generate the Q-map first")
+        if record.mask.shape != self.shape:
+            raise ValueError(
+                f"mask: shape {record.mask.shape} differs from the image shape "
+                f"{self.shape}"
+            )
+        mask = record.mask != 0
+        if differs := np.count_nonzero(mask != self.mask):
+            raise ValueError(f"mask differs from the applied mask in {differs} pixels")
+        self._require_same_geometry(record.geometry)
+        names = tuple(record.map_names)
+        if names != ("eq", "ephi") and not set(names) <= set(self.qmap):
+            raise ValueError(f"map_names {names} are not maps of this Q-map")
+        blemish = self.mask_kernel.blemish
+        if "blemish" not in unknown and not np.array_equal(
+            record.blemish != 0, blemish
+        ):
+            raise ValueError(
+                "blemish differs from the loaded one (a result file's blemish is "
+                "not applied on load)"
+            )
+
+        center = self.display_center()
+        partition = {
+            "beam_center_x": center[0],
+            "beam_center_y": center[1],
+            "pixel_size": self.metadata["pix_dim"],
+            "mask": mask,
+            "blemish": np.array(blemish, dtype=bool),
+            "energy": self.metadata["energy"],
+            "detector_distance": self.metadata["det_dist"],
+            "map_names": list(names),
+            "map_units": list(record.map_units),
+            "source_file": self.metadata.get("source_file", ""),
+        }
+        for prefix in ("dynamic", "static"):
+            # compute_partition's label dtype; a file stores a narrower one
+            partition[f"{prefix}_roi_map"] = np.array(
+                getattr(record, f"{prefix}_roi_map"), dtype=np.uint32
+            )
+            partition[f"{prefix}_index_mapping"] = np.array(
+                getattr(record, f"{prefix}_index_mapping")
+            )
+            partition[f"{prefix}_num_pts"] = list(getattr(record, f"{prefix}_num_pts"))
+            for i, v_list in enumerate(getattr(record, f"{prefix}_v_list")):
+                partition[f"{prefix}_v_list_dim{i}"] = np.array(v_list)
+
+        self.invalidate_partition()
+        self._install_partition(partition)
+        self.restored_attrs = attrs
+        return partition
+
+    def _require_same_geometry(self, geometry: Mapping[str, Any]) -> None:
+        """Raise naming the first geometry field that differs from the loaded one.
+
+        The centre is compared on the image, where a partition file records it.
+        """
+        stype = self.metadata.get("stype", "Transmission")
+        saved = geometry.get("stype", "Transmission")
+        if saved != stype:
+            raise ValueError(f"stype: saved {saved!r}, loaded {stype!r}")
+        if stype != "Transmission":
+            raise ValueError(f"stype: restoring a {stype} partition is not supported")
+        x, y = self.display_center()
+        metadata = self.metadata
+        # field, saved, loaded, rtol, atol
+        for name, found, expected, rtol, atol in (
+            ("beam_center_x", geometry["beam_center_x"], x, 1e-9, 1e-9),
+            ("beam_center_y", geometry["beam_center_y"], y, 1e-9, 1e-9),
+            *(
+                (
+                    key,
+                    geometry.get(key, 0.0),
+                    metadata.get(key) or 0.0,
+                    0.0,
+                    1e-9,
+                )
+                for key in ("swing_angle_horizontal", "swing_angle_vertical")
+            ),
+            (
+                "pixel_size",
+                geometry["pixel_size_m"] * 1000.0,
+                metadata["pix_dim"],
+                1e-9,
+                0.0,
+            ),
+            (
+                "detector_distance",
+                geometry["detector_distance_m"] * 1000.0,
+                metadata["det_dist"],
+                1e-9,
+                0.0,
+            ),
+            ("energy", geometry["energy_kev"], metadata["energy"], 1e-9, 0.0),
+        ):
+            if not np.isclose(float(found), float(expected), rtol=rtol, atol=atol):
+                raise ValueError(f"{name}: saved {found}, loaded {expected}")
 
     @property
     def partition_options(self) -> dict | None:
@@ -350,6 +477,9 @@ class SimpleMaskKernel:
         }
         defaulted = {k for k in GEOMETRY_KEYS if metadata.get(k) is None}
         placeholder = bool(metadata.pop("geometry_is_placeholder", False))
+        # Reflection takes no default: compute_qmap names what is missing.
+        if metadata.get("stype") == "Reflection":
+            _geometry_defaults = {}
         for key, default in _geometry_defaults.items():
             if metadata.get(key) is None:
                 logger.info(
@@ -362,6 +492,10 @@ class SimpleMaskKernel:
         mask = mask_kernel.get_mask()
         # Resolved before any state changes: nothing below may abort the install.
         source_real, source_ids = _snapshot_source(metadata["source_file"])
+        # A reflection map can be refused for its inputs, so compute it while the
+        # previous state is still whole. A transmission failure empties the editor.
+        if qmap_result is None and metadata.get("stype") == "Reflection":
+            qmap_result = self._stage_geometry(metadata)
         self.clear_data()
         self._geometry_source = {
             k: "assumed" if placeholder or k in defaulted else "file"
@@ -404,7 +538,7 @@ class SimpleMaskKernel:
     ) -> tuple[dict[str, np.ndarray], dict[str, str]]:
         """Compute the Q-map for ``metadata`` without changing any state."""
         stype = metadata.get("stype", "Transmission")
-        logger.debug(f"compute_qmap: stype={stype}, shape={self.shape}")
+        logger.debug(f"compute_qmap: stype={stype}, shape={metadata.get('shape')}")
         return compute_qmap(stype, metadata)
 
     def _commit_geometry(
@@ -881,28 +1015,47 @@ class SimpleMaskKernel:
                 "assumed geometry: " + ", ".join(sorted(assumed))
             )
 
-        attrs: dict[str, Any] = {
-            "partition_options": _options_json(self._partition_options),
-            "geometry_source": json.dumps(self.geometry_source(), sort_keys=True),
-            # Any blemish change drops the partition, so these match the saved mask.
-            "blemish_sources": json.dumps(list(self.blemish_sources())),
-        }
+        restored = self.restored_attrs
+        attrs: dict[str, Any]
+        if restored is None:
+            attrs = {
+                "partition_options": _options_json(self._partition_options),
+                # Any blemish change drops the partition, so these match the mask.
+                "blemish_sources": json.dumps(list(self.blemish_sources())),
+            }
+        else:  # what the saved partition said, and nothing it did not say
+            attrs = {
+                key: restored[key]
+                for key in (
+                    "partition_options",
+                    "blemish_sources",
+                    "restored_unknown",
+                    "combined_from",
+                    "combine_note",
+                )
+                if key in restored
+            }
+            if "restored_unknown" in attrs:  # the only mutable one
+                attrs["restored_unknown"] = list(attrs["restored_unknown"])
+        attrs["geometry_source"] = json.dumps(self.geometry_source(), sort_keys=True)
         if "source_frames" in self.metadata:
             attrs["source_frames"] = json.dumps(self.metadata["source_frames"])
+        stype = str(self.metadata.get("stype", "Transmission"))
+        reflection = stype == "Reflection"
         geometry = {
             "beam_center_x": float(partition["beam_center_x"]),
             "beam_center_y": float(partition["beam_center_y"]),
             "pixel_size_m": float(partition["pixel_size"]) / 1000.0,
             "detector_distance_m": float(partition["detector_distance"]) / 1000.0,
             "energy_kev": float(partition["energy"]),
-            "stype": str(self.metadata.get("stype", "Transmission")),
-            "swing_angle_horizontal": float(
-                self.metadata.get("swing_angle_horizontal") or 0.0
-            ),
-            "swing_angle_vertical": float(
-                self.metadata.get("swing_angle_vertical") or 0.0
-            ),
+            "stype": stype,
         }
+        # The reflection Q-map has no swing, so the centre above is the stored one.
+        for key in ("swing_angle_horizontal", "swing_angle_vertical"):
+            geometry[key] = 0.0 if reflection else float(self.metadata.get(key) or 0.0)
+        if reflection:
+            for key in ("alpha_i_deg", "specular_x", "specular_y"):
+                geometry[key] = float(self.metadata[key])
         return PartitionFile(
             mask=np.asarray(partition["mask"]).astype(np.uint8),
             blemish=np.asarray(partition["blemish"]).astype(np.uint8),
@@ -1655,6 +1808,8 @@ class SimpleMaskKernel:
 
     def _swing_shift(self) -> tuple[float, float]:
         """``D * tan(swing) / pixel`` per axis: display minus metadata centre."""
+        if self.metadata.get("stype") == "Reflection":
+            return (0.0, 0.0)  # the reflection Q-map has no swing
         swing_h = float(self.metadata.get("swing_angle_horizontal") or 0.0)
         swing_v = float(self.metadata.get("swing_angle_vertical") or 0.0)
         if swing_h == 0.0 and swing_v == 0.0:
@@ -1785,9 +1940,11 @@ class SimpleMaskKernel:
         Raises:
             RuntimeError: If no detector image is loaded, or the JAX
                 backend is unavailable.
-            ValueError: If the Q-map is not current, or insufficient ring
-                pixels are detected.
+            ValueError: For reflection data, if the Q-map is not current, or
+                if insufficient ring pixels are detected.
         """
+        if self.metadata.get("stype") == "Reflection":
+            raise ValueError("beam-centre fitting assumes a transmission ring pattern")
         if self.detector_image is None:
             raise RuntimeError("No detector image loaded.")
         self._require_current_qmap()

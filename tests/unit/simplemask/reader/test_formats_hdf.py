@@ -28,7 +28,10 @@ def test_hdf_preview_preserves_signed_counts_and_clamps_end(preview_loader):
     np.testing.assert_array_equal(preview_loader.get_frames_mean(0, 1), [[-1, 2]])
     mean = preview_loader.get_frames_mean(1, 9)
     np.testing.assert_array_equal(mean, [[6, 6]])
-    assert mean.dtype == np.float32
+    assert mean.dtype == np.float64
+    # 11/3 and 14/3 have no float32 form
+    whole = preview_loader.get_frames_mean(0, 3)
+    np.testing.assert_array_equal(whole, [[11 / 3, 14 / 3]])
 
 
 @pytest.mark.parametrize("begin_idx, end_idx", [(-1, 1), (3, 4), (1, 1)])
@@ -99,7 +102,7 @@ def test_hdf_single_process_reduces_large_counts_before_rounding(tmp_path):
             "/entry/data/data", data=np.array([[[20_000_001]], [[0]], [[0]]], np.int32)
         )
     mean = io_utils.average_frames_parallel(fname, num_processes=1)
-    assert mean.dtype == np.float32
+    assert mean.dtype == np.float64
     np.testing.assert_array_equal(mean, [[6_666_667]])
 
 
@@ -151,7 +154,7 @@ class TestHdfDataset:
         assert loader.det_size == (5, 7)
         img = loader.get_scattering()
         assert img.shape == (5, 7)
-        assert img.dtype == np.float32
+        assert img.dtype == np.float64
         np.testing.assert_allclose(img, 3.0)
 
     def test_3d_dataset_shape_is_frame_shape(self, tmp_path):

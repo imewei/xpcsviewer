@@ -1027,6 +1027,31 @@ def test_for_report_adds_the_writers_layout_version(partitioned, tmp_path):
     assert f"layout_version: {int(stored)}" in _text(shown)
 
 
+REFLECTION = {"alpha_i_deg": 0.2, "specular_x": 5.0, "specular_y": 3.0}
+
+
+def _reflection(record):
+    geometry = {**record.geometry, "stype": "Reflection", **REFLECTION}
+    return dataclasses.replace(record, geometry=geometry)
+
+
+def test_for_report_adds_version_2_for_a_reflection_record(record):
+    shown = for_report(_reflection(record))
+    assert shown.attrs["layout_version"] == 2
+    assert "layout_version: 2" in _text(shown)
+
+
+@pytest.mark.parametrize("key", list(REFLECTION))
+def test_registration_compares_each_reflection_key(record, key):
+    rec = _reflection(record)
+    meta = kernel_meta(rec) | REFLECTION
+    check_image_registration(rec, meta)
+    with pytest.raises(PartitionValidationError, match=f"{key} differs"):
+        check_image_registration(rec, meta | {key: meta[key] + 0.5})
+    with pytest.raises(PartitionValidationError, match=f"{key} missing"):
+        check_image_registration(rec, {k: v for k, v in meta.items() if k != key})
+
+
 # ------------------------------------------------------------- Step 4b: identities
 
 

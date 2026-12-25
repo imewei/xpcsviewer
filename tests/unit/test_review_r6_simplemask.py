@@ -180,7 +180,7 @@ class TestUnsignedCounts:
         with h5py.File(path, "w") as f:
             f["/entry/data/data"] = self.COUNTS
         image = HdfDataset(str(path)).get_scattering()
-        assert image.dtype == np.float32
+        assert image.dtype == np.float64
         np.testing.assert_array_equal(image, [self.EXPECTED])
 
     def test_editor_shows_and_previews_ordinary_counts(self, qtbot, tmp_path):
@@ -605,6 +605,9 @@ def _is_write(node):
         return True
     if name not in {"File", "open"}:
         return False
+    literals = {k.arg: getattr(k.value, "value", None) for k in node.keywords}
+    if literals.get("driver") == "core" and literals.get("backing_store") is False:
+        return False  # HDF5 in memory only: nothing reaches disk
     # builtin open(path, mode) / h5py.File(path, mode) vs Path.open(mode)
     index = 0 if name == "open" and isinstance(func, ast.Attribute) else 1
     given = node.args[index : index + 1] or [
@@ -617,6 +620,19 @@ def _is_write(node):
     return not isinstance(mode, ast.Constant) or bool(
         WRITE_MODES.search(str(mode.value))
     )
+
+
+@pytest.mark.parametrize(
+    "call, writes",
+    [
+        ('h5py.File(p, "w", driver="core", backing_store=False)', False),
+        ('h5py.File(p, "w", driver="core")', True),
+        ('h5py.File(p, "w", driver="core", backing_store=flag)', True),
+        ('h5py.File(p, "w", backing_store=False)', True),
+    ],
+)
+def test_only_an_in_memory_hdf5_open_is_not_a_write(call, writes):
+    assert _is_write(ast.parse(call, mode="eval").body) is writes
 
 
 def test_every_file_write_in_the_package_is_behind_a_claim():
