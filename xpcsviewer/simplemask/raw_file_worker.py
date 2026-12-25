@@ -8,6 +8,7 @@ automatically by the base class; this file only implements do_work()).
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypedDict
@@ -23,8 +24,10 @@ from xpcsviewer.simplemask.reader.beamlines.xpcs_result import (
 )
 from xpcsviewer.simplemask.reader.exceptions import RawDataReadError
 from xpcsviewer.simplemask.reader.file_handler import get_handler
-from xpcsviewer.simplemask.reader.formats import HdfDataset, get_format_loader
+from xpcsviewer.simplemask.reader.formats import get_format_loader
 from xpcsviewer.threading.async_workers import BaseAsyncWorker
+
+logger = logging.getLogger(__name__)
 
 
 class RawLoad(TypedDict):
@@ -39,6 +42,10 @@ class RawLoad(TypedDict):
     frame_range: tuple[int, int] | None
     # "" when ``frame_range`` is accurate or the source is a single image.
     frame_note: str
+    # The loader's messages for the user, its frame note included.
+    notes: list[str]
+    # Seeds the preview's frame-count box; the load itself does not use it.
+    default_frame_average: int
     input_paths: tuple[str, ...]
     # (st_dev, st_ino) of the data file and metadata files, taken at read time.
     input_ids: tuple[tuple[int, int], ...]
@@ -84,8 +91,8 @@ class RawFramePreviewWorker(BaseAsyncWorker):
         """Read the requested frames up to the last available frame."""
         self.check_cancelled()
         loader = get_format_loader(self.source_path)
-        if not isinstance(loader, HdfDataset) or loader.frame_count is None:
-            raise ValueError("frame preview requires an HDF5 frame stack")
+        if loader.frame_count is None:
+            raise ValueError("frame preview requires a frame stack")
         end_idx = min(self.begin_idx + self.count, loader.frame_count)
         image = loader.get_frames_mean(
             self.begin_idx, end_idx, check_cancelled=self.check_cancelled
@@ -151,6 +158,19 @@ def load_raw_average(
         for key, name in (("bcx", "beam_center_x"), ("bcy", "beam_center_y")):
             if not np.isfinite(metadata[key]):
                 raise ValueError(f"{name} must be finite")
+        loader = reader.loader
+        if loader is not None and loader.valid_pixels is not None:
+            valid = np.asarray(loader.valid_pixels, dtype=bool)
+            file_mask = np.asarray(metadata.get("mask", valid))
+            # Checked here: the kernel only drops a mis-shaped mask with a warning,
+            # and the AND would broadcast one.
+            if not valid.shape == file_mask.shape == scattering.shape:
+                raise ValueError(
+                    f"mask shapes {valid.shape} and {file_mask.shape} do not match "
+                    f"the scattering image shape {scattering.shape}"
+                )
+            # finite and > 0 is how the kernel reads a mask
+            metadata["mask"] = valid & np.isfinite(file_mask) & (file_mask > 0)
         qmap_result = compute_qmap(reader.stype, metadata)
         frame_count = reader.frame_count
         frame_note = reader.frame_note
@@ -164,6 +184,11 @@ def load_raw_average(
                 frame_range = (read[0], read[1])
         elif frame_count is not None and not frame_note:
             frame_note = "averaged frame range unverified"
+        notes: list[str] = []
+        default_frame_average = 1
+        if loader is not None:  # read after prepare_data: reading may add a note
+            notes = [*loader.notes, *([loader.frame_note] if loader.frame_note else [])]
+            default_frame_average = loader.default_frame_average
         input_paths = reader.input_paths
         input_ids = reader.input_ids
         inputs_complete = reader.inputs_complete
@@ -180,6 +205,8 @@ def load_raw_average(
     except Exception as exc:
         raise RawDataReadError(label or path, exc) from exc
 
+    for note in notes:
+        logger.warning(f"{label or path}: {note}")
     return {
         "scattering": scattering,
         "metadata": metadata,
@@ -188,6 +215,8 @@ def load_raw_average(
         "frame_count": frame_count,
         "frame_range": frame_range,
         "frame_note": frame_note,
+        "notes": notes,
+        "default_frame_average": default_frame_average,
         "input_paths": input_paths,
         "input_ids": input_ids,
         "inputs_complete": inputs_complete,

@@ -114,10 +114,12 @@ def test_requested_range_is_recorded(tmp_path, stack):
 
 
 def test_unknown_range_average_stores_the_note(tmp_path, stack, monkeypatch):
-    from xpcsviewer.simplemask.reader.base_reader import FileReader
+    from xpcsviewer.simplemask.reader.base_reader import LoaderReader
 
     monkeypatch.setattr(
-        FileReader, "frame_note", property(lambda self: "averaged frame range unknown")
+        LoaderReader,
+        "frame_note",
+        property(lambda self: "averaged frame range unknown"),
     )
     assert run([stack, "-o", str(tmp_path / "q.h5"), *BINS]) == 0
     rec = read_partition_file(tmp_path / "q.h5")
@@ -1249,11 +1251,13 @@ def test_build_qmap_report_does_not_call_a_two_d_source_an_unknown_average(
 def test_build_qmap_report_prints_the_reader_note_for_an_unknown_range(
     tmp_path, stack, monkeypatch
 ):
-    from xpcsviewer.simplemask.reader.base_reader import FileReader
+    from xpcsviewer.simplemask.reader.base_reader import LoaderReader
 
     # as 01's test_reader_note_marks_an_unknown_range
     monkeypatch.setattr(
-        FileReader, "frame_note", property(lambda self: "averaged frame range unknown")
+        LoaderReader,
+        "frame_note",
+        property(lambda self: "averaged frame range unknown"),
     )
     seen = []
     real = render_partition_report

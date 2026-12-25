@@ -1,6 +1,7 @@
 """Unit tests for raw_file_worker.py -- run do_work() directly, no QThreadPool."""
 
 import os
+import types
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -11,8 +12,9 @@ import pytest
 from xpcsviewer.simplemask import raw_file_worker
 from xpcsviewer.simplemask.raw_file_worker import RawFileLoadWorker
 from xpcsviewer.simplemask.reader import io_utils
+from xpcsviewer.simplemask.reader.base_reader import LoaderReader
 from xpcsviewer.simplemask.reader.exceptions import RawDataReadError
-from xpcsviewer.simplemask.reader.formats import hdf
+from xpcsviewer.simplemask.reader.formats import ScatteringDataset, hdf
 
 from .conftest import _write_raw_scan
 
@@ -24,6 +26,7 @@ class _FakeReader:
     frame_note = ""
     averaged_frames = (0, 3, 3)
     inputs_complete = True
+    loader = None
 
     def __init__(self, fname):
         self.fname = fname
@@ -327,10 +330,11 @@ def test_single_image_has_no_range_and_no_note(tmp_path):
 
 def test_reader_note_marks_an_unknown_range(tmp_path, monkeypatch):
     from xpcsviewer.simplemask.raw_file_worker import load_raw_average
-    from xpcsviewer.simplemask.reader.base_reader import FileReader
 
     monkeypatch.setattr(
-        FileReader, "frame_note", property(lambda self: "averaged frame range unknown")
+        LoaderReader,
+        "frame_note",
+        property(lambda self: "averaged frame range unknown"),
     )
     load = load_raw_average(
         _write_raw_scan(tmp_path / "s.h5", np.ones((1200, 8, 8), np.uint16)),
@@ -435,3 +439,176 @@ def test_the_raw_loader_hands_over_the_inodes_of_the_image_and_its_sidecar(tmp_p
     result = raw_file_worker.load_raw_average(str(raw), "APS_8IDI")
     expected = {(os.stat(p).st_dev, os.stat(p).st_ino) for p in (raw, sidecar)}
     assert expected <= set(result["input_ids"])
+
+
+class _StubLoader(ScatteringDataset):
+    """A non-HDF5 frame-stack loader, the kind later formats add."""
+
+    def __init__(self, frame_count=5, fname="x.imm"):
+        super().__init__(fname)
+        self.frame_count = frame_count
+        self.det_size = (4, 4)
+
+    def get_scattering(
+        self,
+        num_frames=-1,
+        begin_idx=0,
+        num_processes=None,
+        *,
+        check_cancelled=None,
+    ):
+        if self.frame_count is not None:
+            self.read_range = (0, self.frame_count, self.frame_count)
+        self.notes.append("dropped 3 trailing bytes")  # found while reading
+        return np.full((4, 4), 3.0)
+
+    def get_frames_mean(self, begin_idx, end_idx, *, check_cancelled=None):
+        return np.full((4, 4), float(begin_idx))
+
+
+class _StubLoaderReader(LoaderReader):
+    def _get_metadata(self, metadata_fname=None):
+        fake = _FakeReader(self.fname)
+        fake.prepare_data()
+        return fake.metadata
+
+
+def test_preview_accepts_any_loader_with_frames(monkeypatch):
+    monkeypatch.setattr(
+        raw_file_worker, "get_format_loader", lambda path: _StubLoader()
+    )
+    result = raw_file_worker.RawFramePreviewWorker("x.imm", 2, 10, 1).do_work()
+    assert result["end_idx"] == 5
+    assert result["image"][0, 0] == 2
+
+
+def test_preview_refuses_a_loader_without_a_frame_count(monkeypatch):
+    monkeypatch.setattr(
+        raw_file_worker, "get_format_loader", lambda path: _StubLoader(None)
+    )
+    with pytest.raises(ValueError, match="frame preview requires a frame stack"):
+        raw_file_worker.RawFramePreviewWorker("x.tpx", 0, 1, 1).do_work()
+
+
+_VALID = np.arange(16).reshape(4, 4) % 2 == 0
+
+
+def _load(monkeypatch, file_mask=None, loader=None):
+    """load_raw_average on a _FakeReader; ``loader`` holds stub loader attributes."""
+    reader = _FakeReader("x.bin")
+    if loader is not None:
+        reader.loader = types.SimpleNamespace(
+            **{
+                "notes": [],
+                "frame_note": "",
+                "default_frame_average": 1,
+                "valid_pixels": None,
+                **loader,
+            }
+        )
+    if file_mask is not None:
+        prepare = reader.prepare_data
+
+        def prepare_with_mask(**kwargs):
+            prepare(**kwargs)
+            reader.metadata["mask"] = file_mask
+
+        reader.prepare_data = prepare_with_mask
+    monkeypatch.setattr(raw_file_worker, "get_handler", lambda *a, **k: reader)
+    return raw_file_worker.load_raw_average("x.bin", "APS_8IDI")
+
+
+def test_valid_pixels_seed_the_mask(monkeypatch):
+    mask = _load(monkeypatch, loader={"valid_pixels": _VALID})["metadata"]["mask"]
+    assert mask.dtype == bool
+    np.testing.assert_array_equal(mask, _VALID)
+
+
+@pytest.mark.parametrize("dtype", [bool, np.uint8, np.float64])
+def test_valid_pixels_are_anded_with_the_file_mask(monkeypatch, dtype):
+    keep = np.arange(16).reshape(4, 4) < 8
+    # 2 & True == 0: a nonzero file-mask value must still mean "keep"
+    file_mask = keep.astype(dtype) * (1 if dtype is bool else 2)
+    out = _load(monkeypatch, file_mask, {"valid_pixels": _VALID})
+    assert out["metadata"]["mask"].dtype == bool
+    np.testing.assert_array_equal(out["metadata"]["mask"], _VALID & keep)
+
+
+def test_file_mask_alone_is_passed_through(monkeypatch):
+    file_mask = np.full((4, 4), 2, np.uint8)
+    out = _load(monkeypatch, file_mask)
+    assert out["metadata"]["mask"] is file_mask
+
+
+@pytest.mark.parametrize(
+    "valid,file_mask",
+    [
+        (np.ones((4, 1), bool), None),
+        (np.ones((4, 4), bool), np.ones((4, 1), bool)),
+    ],
+)
+def test_a_mask_of_another_shape_fails_the_load(monkeypatch, valid, file_mask):
+    with pytest.raises(RawDataReadError, match="shape"):
+        _load(monkeypatch, file_mask, {"valid_pixels": valid})
+
+
+def test_a_reader_without_a_loader_has_no_notes(monkeypatch):
+    out = _load(monkeypatch)
+    assert out["notes"] == []
+    assert out["default_frame_average"] == 1
+    assert out["frame_note"] == ""
+    assert "mask" not in out["metadata"]
+
+
+def test_a_readers_own_note_is_not_repeated_in_notes(monkeypatch):
+    note = "averaged image from an unknown number of frames"
+    monkeypatch.setattr(_FakeReader, "frame_note", note)
+    out = _load(monkeypatch)
+    assert (out["frame_note"], out["notes"], out["frame_range"]) == (note, [], None)
+
+
+def test_an_unverified_range_note_is_not_in_notes(monkeypatch):
+    monkeypatch.setattr(_FakeReader, "averaged_frames", None)
+    out = _load(monkeypatch, loader={})
+    assert out["frame_note"] == "averaged frame range unverified"
+    assert out["notes"] == []
+
+
+def _load_stub(monkeypatch, loader):
+    reader = _StubLoaderReader(loader.fname, loader)
+    monkeypatch.setattr(raw_file_worker, "get_handler", lambda *a, **k: reader)
+    return raw_file_worker.load_raw_average(loader.fname, "APS_8IDI")
+
+
+def test_a_non_hdf_loader_reports_its_frame_count_and_range(monkeypatch, caplog):
+    loader = _StubLoader()
+    loader.default_frame_average = 100
+    out = _load_stub(monkeypatch, loader)
+    assert (out["frame_count"], out["frame_range"]) == (5, (0, 5))
+    assert out["frame_note"] == ""
+    assert out["notes"] == ["dropped 3 trailing bytes"]
+    assert out["default_frame_average"] == 100
+    assert "dropped 3 trailing bytes" in caplog.text
+
+
+def test_a_loaders_frame_note_reaches_the_load(monkeypatch):
+    loader = _StubLoader(None)
+    loader.frame_note = "averaged frame range unknown"
+    out = _load_stub(monkeypatch, loader)
+    assert out["frame_note"] == "averaged frame range unknown"
+    assert out["frame_range"] is None
+    assert out["notes"] == ["dropped 3 trailing bytes", "averaged frame range unknown"]
+    assert loader.notes == ["dropped 3 trailing bytes"]
+
+
+def test_loader_backing_files_are_inputs_once_each(tmp_path):
+    names = [str(tmp_path / f"s.bin.00{i}") for i in range(6)]
+    for name in names:
+        Path(name).write_bytes(b"x")
+    loader = _StubLoader(fname=names[3])  # the user picked module 3
+    loader.backing_files = tuple(names)
+    reader = _StubLoaderReader(names[3], loader)
+    real = [os.path.realpath(n) for n in names]
+    assert reader.input_paths[0] == names[3]
+    assert sorted(reader.input_paths) == sorted(set(names) | set(real))
+    assert len(reader.input_ids) == 6

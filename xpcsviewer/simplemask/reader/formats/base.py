@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import abc
 import os
+from collections.abc import Callable
 
 import numpy as np
 
@@ -24,6 +25,19 @@ class ScatteringDataset(abc.ABC):
         self.inputs_complete: bool = True
         # Subclasses set the real detector shape during construction.
         self.det_size: tuple[int, int] = (0, 0)
+        # Frames in the stack; None for a single image or when unknown.
+        self.frame_count: int | None = None
+        # (begin, end, total) of the latest average. A loader with a frame count
+        # sets it in get_scattering.
+        self.read_range: tuple[int, int, int] | None = None
+        # Frames the preview offers to average at first.
+        self.default_frame_average: int = 1
+        # Boolean det_size array, False where the detector has no valid pixel.
+        self.valid_pixels: np.ndarray | None = None
+        # Messages for the user about what was read.
+        self.notes: list[str] = []
+        # Why no frame range is recorded; "" for a frame stack or a single image.
+        self.frame_note: str = ""
 
     @property
     def file_size_mb(self) -> float:
@@ -49,3 +63,33 @@ class ScatteringDataset(abc.ABC):
             np.ndarray: 2-D image of shape :attr:`det_size`.
         """
         raise NotImplementedError
+
+    def get_frames_mean(
+        self,
+        begin_idx: int,
+        end_idx: int,
+        *,
+        check_cancelled: Callable[[], None] | None = None,
+    ) -> np.ndarray:
+        """Return the mean of zero-based frames up to the exclusive, clamped end.
+
+        Raises:
+            ValueError: If the loader cannot browse frames.
+        """
+        raise ValueError(f"{type(self).__name__} cannot browse frames")
+
+    def _clamped_end(self, begin_idx: int, end_idx: int) -> int:
+        """Check a frame range and return its end clamped to the frame count.
+
+        Raises:
+            ValueError: No frame count, ``begin_idx`` outside the stack, or an
+                empty range.
+        """
+        if self.frame_count is None:
+            raise ValueError(f"{type(self).__name__} cannot browse frames")
+        if not 0 <= begin_idx < self.frame_count or end_idx <= begin_idx:
+            raise ValueError(
+                f"frame range [{begin_idx}, {end_idx}) is outside a stack of "
+                f"{self.frame_count} frames"
+            )
+        return min(end_idx, self.frame_count)
