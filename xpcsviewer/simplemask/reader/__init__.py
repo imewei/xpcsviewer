@@ -44,6 +44,9 @@ RAW_SOURCES: tuple[RawSource, ...] = (
         "APS_8IDI",
         (".bin", *(f".bin.00{i}" for i in range(6)), ".bix"),
     ),
+    RawSource(
+        "APS 8-ID-I Timepix (optional package)", "APS_8IDI", (".tpx", ".tpx.000")
+    ),
     RawSource("TIFF image (enter geometry by hand)", "NativeFiles", (".tif", ".tiff")),
 )
 

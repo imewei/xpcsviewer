@@ -255,7 +255,10 @@ when the reader cannot report the range, the file records a
 The raw file may be HDF5, IMM (``.imm``), Rigaku (``.bin``, ``.bix``, or any
 one of a ``.bin.000`` to ``.bin.005`` set) or TIFF. IMM and Rigaku use the
 default ``--beamline APS_8IDI``. For TIFF, pass ``--beamline NativeFiles`` and
-all five geometry flags. Notes from the reader are printed to stderr.
+all five geometry flags. Notes from the reader are printed to stderr. Timepix
+(``.tpx``, ``.tpx.000``) needs the separate package ``timepix_dataset``: the
+averaged frame range is unknown, there is no frame preview, and it has not been
+tested with the real package or a real file.
 
 .. code-block:: bash
 

@@ -1,0 +1,205 @@
+"""The Timepix adapter, against a stand-in for the ``timepix_dataset`` package."""
+
+import os
+import sys
+
+import numpy as np
+import pytest
+
+from tests.unit.cli.test_build_qmap import run
+from xpcsviewer.simplemask.raw_file_worker import (
+    RawFramePreviewWorker,
+    load_raw_average,
+)
+from xpcsviewer.simplemask.reader import RAW_SOURCES
+from xpcsviewer.simplemask.reader.exceptions import RawDataReadError
+from xpcsviewer.simplemask.reader.formats import get_format_loader
+from xpcsviewer.simplemask.reader.formats.timepix import TimepixDataset
+
+IMAGE = np.arange(6, dtype=np.float32).reshape(2, 3)
+
+
+def _image(self, *args, **kwargs):
+    return IMAGE
+
+
+def _touch(tmp_path, name="a.tpx"):
+    path = tmp_path / name
+    path.write_bytes(b"data")
+    return str(path)
+
+
+@pytest.mark.parametrize("name", ["a.tpx", "a.tpx.000"])
+def test_missing_package_message(monkeypatch, name):
+    monkeypatch.setitem(sys.modules, "timepix_dataset", None)
+    with pytest.raises(ImportError, match="'timepix_dataset' package to be installed"):
+        get_format_loader(name)
+
+
+def test_build_qmap_without_the_package(monkeypatch, tmp_path, capsys):
+    monkeypatch.setitem(sys.modules, "timepix_dataset", None)
+    out = tmp_path / "qmap.h5"
+    assert run([_touch(tmp_path), "-o", str(out)]) == 1
+    (line,) = capsys.readouterr().err.splitlines()  # one line, so no traceback
+    assert "'timepix_dataset' package to be installed" in line
+    assert not out.exists()
+
+
+def test_timepix_suffixes_match_upstream():
+    src = next(s for s in RAW_SOURCES if "Timepix" in s.label)
+    assert set(src.suffixes) == {".tpx", ".tpx.000"}
+
+
+def test_later_set_member_is_unsupported(fake_timepix, tmp_path):
+    fake_timepix(det_size=(2, 3), get_scattering=_image)
+    with pytest.raises(ValueError, match=r"unsupported dataset file.*\.tpx\.000"):
+        get_format_loader(_touch(tmp_path, "a.tpx.001"))
+
+
+@pytest.mark.parametrize("name", ["a.tpx", "a.tpx.000", "A.TPX"])
+def test_adapter_exposes_the_loader_contract(fake_timepix, tmp_path, name):
+    fake_timepix(det_size=[2, 3], get_scattering=_image)
+    ds = get_format_loader(_touch(tmp_path, name))
+    assert isinstance(ds, TimepixDataset) and ds.det_size == (2, 3)
+    assert ds.frame_count is None and ds.valid_pixels is None
+    assert ds.default_frame_average == 1 and ds.notes == []
+    assert ds.frame_note == "averaged frame range unknown"
+    image = ds.get_scattering(num_frames=0)
+    assert image.dtype == np.float64
+    np.testing.assert_array_equal(image, IMAGE)
+
+
+def test_read_arguments_and_cancel_reach_the_package(fake_timepix, tmp_path):
+    seen = []
+    fake_timepix(
+        det_size=(2, 3),
+        get_scattering=lambda self, *a: seen.append(a) or IMAGE,
+    )
+    ds = get_format_loader(_touch(tmp_path))
+    ds.get_scattering(5, 2, 1, check_cancelled=lambda: seen.append("checked"))
+    assert seen == ["checked", (5, 2, 1)]
+
+
+@pytest.mark.parametrize(
+    "returned",
+    [
+        np.ones((1, 2, 3)),
+        np.ones((3, 2)),
+        np.ones(6),
+        np.ones((1, 3)),
+        np.ones((2, 3), np.complex128),
+        None,
+    ],
+)
+def test_wrong_image_is_refused(fake_timepix, tmp_path, returned):
+    fake_timepix(det_size=(2, 3), get_scattering=lambda self, *a: returned)
+    ds = get_format_loader(_touch(tmp_path))
+    shape = str(np.shape(returned)).replace("(", r"\(").replace(")", r"\)")
+    with pytest.raises(RawDataReadError, match=rf"a\.tpx.*{shape}.*\(2, 3\)"):
+        ds.get_scattering(num_frames=0)
+
+
+def test_load_names_the_file_once(fake_timepix, tmp_path):
+    fake_timepix(det_size=(2, 3), get_scattering=lambda self, *a: np.ones((3, 2)))
+    with pytest.raises(RawDataReadError) as exc:
+        load_raw_average(_touch(tmp_path), "APS_8IDI", num_frames=0)
+    assert str(exc.value).count("failed to read raw data file") == 1
+
+
+def test_loader_keywords_are_ignored(fake_timepix, tmp_path):
+    fake_timepix(det_size=(2, 3), get_scattering=_image)
+    ds = get_format_loader(_touch(tmp_path), data_path="/entry/data")
+    assert isinstance(ds, TimepixDataset)
+
+
+def test_image_must_be_two_dimensional(fake_timepix, tmp_path):
+    fake_timepix(det_size=(6,), get_scattering=lambda self, *a: np.ones(6))
+    ds = get_format_loader(_touch(tmp_path))
+    with pytest.raises(RawDataReadError, match=r"shape \(6,\)"):
+        ds.get_scattering(num_frames=0)
+
+
+@pytest.mark.parametrize("missing", ["det_size", "get_scattering"])
+def test_loader_contract_checked(fake_timepix, tmp_path, missing):
+    members = {"det_size": (2, 3), "get_scattering": _image}
+    del members[missing]
+    fake_timepix(**members)
+    with pytest.raises(RawDataReadError, match=missing):
+        get_format_loader(_touch(tmp_path))
+
+
+def test_numbered_set_is_protected(fake_timepix, tmp_path):
+    fake_timepix(det_size=(2, 3), get_scattering=_image)
+    folder = tmp_path / "run[1]"  # a glob pattern would miss this folder
+    folder.mkdir()
+    members = [_touch(folder, f"a.tpx.00{i}") for i in range(3)]
+    for other in ("a.tpx.0001", "a.tpx.01", "b.tpx.001", "a.tpx"):
+        _touch(folder, other)
+    (folder / "a.tpx.003").mkdir()  # not a file: not a member
+    ds = get_format_loader(members[0])
+    assert sorted(ds.backing_files) == members
+    out = load_raw_average(members[0], "APS_8IDI", num_frames=0)
+    paths = out["input_paths"]
+    assert set(members) <= set(paths) and len(paths) == len(set(paths))
+    assert str(folder / "a.tpx.0001") not in paths
+    assert len(out["input_ids"]) == 3
+
+
+def test_single_file_has_no_backing_files(fake_timepix, tmp_path):
+    fake_timepix(det_size=(2, 3), get_scattering=_image)
+    _touch(tmp_path, "a.tpx.000")
+    assert get_format_loader(_touch(tmp_path)).backing_files == ()
+
+
+@pytest.mark.parametrize("changed", ["a.tpx.000", "a.tpx.001"])
+@pytest.mark.parametrize("when", ["__init__", "get_scattering"])
+def test_file_changed_during_the_read(fake_timepix, tmp_path, changed, when):
+    first = _touch(tmp_path, "a.tpx.000")
+    _touch(tmp_path, "a.tpx.001")
+
+    def rewrite(self, *args):
+        (tmp_path / changed).write_bytes(b"new")
+        return IMAGE if when == "get_scattering" else None  # __init__ returns None
+
+    members = {"det_size": (2, 3), "get_scattering": _image}
+    fake_timepix(**(members | {when: rewrite}))
+    with pytest.raises(OSError, match=f"{changed} changed while being read"):
+        get_format_loader(first).get_scattering(num_frames=0)
+
+
+def test_growing_file_is_read(fake_timepix, tmp_path):
+    path = _touch(tmp_path)
+
+    def grow(self, *args):
+        with open(path, "ab") as f:
+            f.write(b"more")
+        return IMAGE
+
+    fake_timepix(det_size=(2, 3), get_scattering=grow)
+    np.testing.assert_array_equal(get_format_loader(path).get_scattering(), IMAGE)
+
+
+@pytest.mark.parametrize("name", ["a.tpx", "a.tpx.000"])
+def test_load_records_no_range_for_timepix(fake_timepix, tmp_path, name):
+    fake_timepix(det_size=(2, 3), get_scattering=_image)
+    out = load_raw_average(_touch(tmp_path, name), "APS_8IDI", num_frames=0)
+    assert out["frame_range"] is None and out["frame_count"] is None
+    assert out["frame_note"] == "averaged frame range unknown"
+    assert out["notes"] == ["averaged frame range unknown"]  # the status line
+    assert out["scattering"].dtype == np.float64
+
+
+def test_timepix_preview_refused(fake_timepix, tmp_path):
+    fake_timepix(det_size=(2, 3), get_scattering=_image)
+    worker = RawFramePreviewWorker(_touch(tmp_path), begin_idx=0, count=1, request_id=1)
+    with pytest.raises(ValueError, match="frame preview requires a frame stack"):
+        worker.do_work()
+
+
+@pytest.mark.skipif(
+    not os.environ.get("XPCS_TIMEPIX_SAMPLE"), reason="needs a real Timepix file"
+)
+def test_real_timepix():
+    ds = get_format_loader(os.environ["XPCS_TIMEPIX_SAMPLE"])
+    image = ds.get_scattering(num_frames=0)
+    assert image.shape == ds.det_size and np.isfinite(image).all()

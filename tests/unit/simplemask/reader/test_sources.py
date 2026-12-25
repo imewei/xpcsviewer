@@ -14,6 +14,7 @@ from xpcsviewer.simplemask.reader import (
 )
 from xpcsviewer.simplemask.reader.formats import get_format_loader
 from xpcsviewer.simplemask.reader.formats.rigaku import LAYOUT_BIX
+from xpcsviewer.simplemask.reader.formats.timepix import TimepixDataset
 
 
 def test_table_offers_each_raw_format():
@@ -28,20 +29,29 @@ def test_table_offers_each_raw_format():
             (".bin", *(f".bin.00{i}" for i in range(6)), ".bix"),
         ),
         RawSource(
+            "APS 8-ID-I Timepix (optional package)", "APS_8IDI", (".tpx", ".tpx.000")
+        ),
+        RawSource(
             "TIFF image (enter geometry by hand)", "NativeFiles", (".tif", ".tiff")
         ),
     )
 
 
 def test_every_source_suffix_dispatches(
-    tmp_path, make_imm, make_rigaku, make_rigaku_3m
+    tmp_path, make_imm, make_rigaku, make_rigaku_3m, fake_timepix
 ):
     frames = np.ones((2, 4, 4), np.uint16)
     stem = make_rigaku_3m()
+    fake_timepix(det_size=(4, 4), get_scattering=lambda self, *a: frames[0])
     for source in RAW_SOURCES:
         if source.beamline == "NativeFiles":
             continue
         for suffix in source.suffixes:
+            if suffix.startswith(".tpx"):  # no frame count to check
+                path = tmp_path / f"scan{suffix}"
+                path.write_bytes(b"x")
+                assert isinstance(get_format_loader(str(path)), TimepixDataset)
+                continue
             if suffix.startswith(".bin."):
                 path = stem.removesuffix(".bin") + suffix
             elif suffix == ".imm":

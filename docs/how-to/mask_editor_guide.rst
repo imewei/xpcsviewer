@@ -31,6 +31,9 @@ scattering image.
   ``.bin.005``. Pick any one file of a 3M set to load all six. The frames in
   a Rigaku file must be in order. A Rigaku load sets the preview
   **Frame count** to 100, or to the number of frames if there are fewer.
+* **APS 8-ID-I Timepix (optional package)**: ``.tpx`` and ``.tpx.000``. Needs
+  the separate package ``timepix_dataset``. The averaged frame range is unknown
+  and there is no frame preview. Not tested with the real package or a real file.
 * **TIFF image (enter geometry by hand)**: ``.tif``, ``.tiff``, a single image
   or a grayscale stack. A TIFF carries no geometry, so enter it by hand.
 

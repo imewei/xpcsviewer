@@ -5,6 +5,7 @@ from the XPCS Viewer.
 """
 
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -775,6 +776,21 @@ def test_raw_open_notifications_can_install_viewer_image(
     assert window.info_label.text().startswith("Image: 5 x 3 pixels")
     assert window.action_open_raw_file.isEnabled()
     assert window.action_load_mask.isEnabled()
+
+
+def test_raw_open_timepix_without_the_package(raw_editor, monkeypatch, tmp_path, capfd):
+    window, workers, _ = raw_editor
+    monkeypatch.setitem(sys.modules, "timepix_dataset", None)
+    path = tmp_path / "a.tpx"
+    path.write_bytes(b"x")
+    window.load_from_raw_file(str(path), "APS_8IDI")
+    workers.pop().run()
+
+    message = window.status_bar.currentMessage()
+    assert message.startswith("Failed to load raw file")
+    assert "'timepix_dataset' package to be installed" in message
+    assert "Traceback" not in capfd.readouterr().err
+    assert window.action_open_raw_file.isEnabled()
 
 
 def test_raw_open_error_release_can_start_new_request(raw_editor, tmp_path):

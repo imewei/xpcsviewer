@@ -1,6 +1,8 @@
 """Synthetic detector-file fixtures for the reader tests."""
 
 import struct
+import sys
+import types
 
 import numpy as np
 import pytest
@@ -121,3 +123,20 @@ def make_rigaku_3m(tmp_path):
         return str(tmp_path / f"{name}.bin")
 
     return _make
+
+
+@pytest.fixture
+def fake_timepix(monkeypatch):
+    """Install a stand-in ``timepix_dataset`` package; ``members`` shape its class."""
+
+    def install(**members):
+        cls = type(
+            "TimepixRawDataset", (), {"__init__": lambda self, fname: None, **members}
+        )
+        pkg = types.ModuleType("timepix_dataset")
+        mod = types.ModuleType("timepix_dataset.dataset")
+        mod.TimepixRawDataset = cls
+        monkeypatch.setitem(sys.modules, "timepix_dataset", pkg)
+        monkeypatch.setitem(sys.modules, "timepix_dataset.dataset", mod)
+
+    return install

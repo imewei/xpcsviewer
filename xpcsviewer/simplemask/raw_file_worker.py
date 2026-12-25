@@ -202,6 +202,8 @@ def load_raw_average(
             geometry_group = reader.metadata["geometry_group"]
     except InterruptedError:
         raise
+    except RawDataReadError as exc:  # a loader's own: do not name the file twice
+        raise RawDataReadError(label or path, exc.cause) from exc
     except Exception as exc:
         raise RawDataReadError(label or path, exc) from exc
 
