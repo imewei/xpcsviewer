@@ -1752,9 +1752,11 @@ def test_result_file_with_its_own_mask_is_named_as_the_mask_source(window, tmp_p
     workers.pop().run()
     assert window.kernel.seed_mask is not None
     sent = []
-    window.mask_applied.connect(lambda mask, seed, src: sent.append(src))
+    window.mask_applied.connect(lambda mask, seed, src: sent.append((seed, src)))
     window.export_mask_to_viewer()
-    assert sent == [result]
+    [(seed, source)] = sent
+    np.testing.assert_array_equal(seed, window.kernel.seed_mask)
+    assert source == result
 
 
 def test_result_file_without_a_mask_names_no_source(window, tmp_path):

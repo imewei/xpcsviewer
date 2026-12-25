@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests.unit.simplemask.conftest import symlink_or_skip
 from xpcsviewer.simplemask.raw_file_worker import load_raw_average
 from xpcsviewer.simplemask.reader.formats import get_format_loader, rigaku
 from xpcsviewer.simplemask.reader.formats.rigaku import (
@@ -420,9 +421,22 @@ def test_upper_case_names_open_the_set(tmp_path, make_rigaku_3m):
 
 
 def test_module_order_and_gaps(make_rigaku_3m):
-    image = Rigaku3MDataset(make_rigaku_3m() + ".000").get_scattering(num_frames=0)
+    ds = Rigaku3MDataset(make_rigaku_3m() + ".000")
+    image = ds.get_scattering(num_frames=0)
     assert image.dtype == np.float64 and image.shape == (1676, 2100)
     assert [corner(image, n) for n in range(6)] == [1, 2, 3, 4, 5, 6]
+    assert not image[~ds.valid_pixels].any()
+
+
+def test_3m_index_offset_and_last_pixel(make_rigaku_3m):
+    last = 512 * 1024 - 1
+    events = {n: [(0, 1024**2, 1), (0, 1024**2 + last, n + 10)] for n in range(6)}
+    image = Rigaku3MDataset(make_rigaku_3m(events) + ".000").get_scattering(
+        num_frames=0
+    )
+    # file .001 is the module at row 1, column 1; .005 the one at the top left
+    assert image[582 + 511, 1076 + 1023] == 11 and image[511, 1023] == 15
+    assert image.sum() == 6 + sum(range(10, 16))
 
 
 def test_gap_pixels_are_invalid(make_rigaku_3m):
@@ -438,6 +452,14 @@ def test_missing_module_is_named(make_rigaku_3m, n):
     os.remove(f"{stem}.00{n}")
     with pytest.raises(FileNotFoundError, match=rf"scan\.bin\.00{n}"):
         Rigaku3MDataset(f"{stem}.00{(n + 1) % 6}")
+
+
+def test_all_missing_modules_are_named(make_rigaku_3m):
+    stem = make_rigaku_3m()
+    os.remove(f"{stem}.001")
+    os.remove(f"{stem}.004")
+    with pytest.raises(FileNotFoundError, match=r"bin\.001.*bin\.004"):
+        Rigaku3MDataset(f"{stem}.000")
 
 
 def test_module_below_one_event_is_named(make_rigaku_3m):
@@ -569,3 +591,39 @@ def test_short_read_in_a_chunk_returns_no_image(make_rigaku, monkeypatch):
     with pytest.raises(OSError, match="changed while being read"):
         ds.get_scattering(num_frames=0)
     assert ds.read_range is None
+
+
+def test_3m_cancel_with_nothing_to_read(make_rigaku_3m):
+    events = [(0, 0, 1), (2, 0, 1)]  # nothing in frame 1
+    ds = Rigaku3MDataset(make_rigaku_3m(dict.fromkeys(range(6), events)) + ".000")
+    ds.get_frames_mean(0, 1)  # every index is cached
+
+    def cancel():
+        raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        ds.get_frames_mean(1, 2, check_cancelled=cancel)
+
+
+def test_3m_relative_name_gives_absolute_module_paths(make_rigaku_3m, monkeypatch):
+    stem = Path(make_rigaku_3m())
+    monkeypatch.chdir(stem.parent)
+    ds = Rigaku3MDataset(f"{stem.name}.003")
+    assert ds.backing_files == tuple(f"{stem}.00{n}" for n in range(6))
+
+
+def test_3m_path_through_a_symlinked_folder(make_rigaku_3m, tmp_path):
+    (tmp_path / "data" / "run").mkdir(parents=True)
+    (tmp_path / "home").mkdir()
+    symlink_or_skip(tmp_path / "home" / "link", tmp_path / "data" / "run")
+    make_rigaku_3m(dict.fromkeys(range(6), [(0, 0, 5)]), name="data/s")
+    make_rigaku_3m(dict.fromkeys(range(6), [(0, 0, 9)]), name="home/s")
+    ds = Rigaku3MDataset(str(tmp_path / "home/link/../s.bin.000"))  # data/s, not home/s
+    assert ds.get_scattering(num_frames=0)[0, 0] == 5
+
+
+def test_3m_note_for_a_single_missing_frame(make_rigaku_3m):
+    events = {n: [(1, 0, 1)] for n in range(6)} | {4: [(0, 0, 1)]}
+    assert Rigaku3MDataset(make_rigaku_3m(events) + ".000").notes == [
+        "scan.bin.004 ends at frame 0 of 2; frame 1 is counted as empty"
+    ]

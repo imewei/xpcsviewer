@@ -13,6 +13,7 @@ import os
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, BinaryIO
 
 import numpy as np
@@ -304,10 +305,14 @@ class Rigaku3MDataset(_RigakuStack):
         super().__init__(fname)
         self.default_frame_average = _DEFAULT_FRAME_AVERAGE
         # the picked name with its last digit replaced, in file-number order
-        self.backing_files = tuple(f"{fname[:-1]}{n}" for n in range(6))
-        for path in self.backing_files:
-            if not os.path.isfile(path):
-                raise FileNotFoundError(f"missing Rigaku 3M module file: {path}")
+        # not abspath: it would drop a ".." that follows a symlinked folder
+        stem = str(Path(fname).absolute())[:-1]
+        self.backing_files = tuple(f"{stem}{n}" for n in range(6))
+        missing = [path for path in self.backing_files if not os.path.isfile(path)]
+        if missing:
+            raise FileNotFoundError(
+                f"missing Rigaku 3M module files: {', '.join(missing)}"
+            )
         self._modules = [RigakuDataset(path) for path in self.backing_files]
         total = max(module.last_frame_count for module in self._modules)
         self.frame_count = total
@@ -316,9 +321,12 @@ class Rigaku3MDataset(_RigakuStack):
             name, last = os.path.basename(path), module.last_frame_count
             self.notes.extend(f"{name}: {note}" for note in module.notes)
             if last < total:
+                empty = f"frames {last}-{total - 1} are"
+                if last == total - 1:
+                    empty = f"frame {last} is"
                 self.notes.append(
                     f"{name} ends at frame {last - 1} of {total}; "
-                    f"frames {last}-{total - 1} are counted as empty"
+                    f"{empty} counted as empty"
                 )
 
         (module_rows, module_cols), (gap_rows, gap_cols) = (
@@ -348,8 +356,13 @@ class Rigaku3MDataset(_RigakuStack):
     ) -> np.ndarray:
         image = np.zeros(self.det_size, dtype=np.float64)
         for module, where in zip(self._modules, self._slices, strict=True):
-            image[where] = module._mean(begin_idx, end_idx, check_cancelled)
+            if check_cancelled is not None:
+                check_cancelled()  # a module may have no event to read
+            image[where] = module.sum_frames(
+                begin_idx, end_idx, check_cancelled=check_cancelled
+            ).reshape(module.det_size)
         # a module read early may have been replaced while the later ones were read
         for module in self._modules:
             module.assert_unchanged()
+        image /= end_idx - begin_idx
         return image

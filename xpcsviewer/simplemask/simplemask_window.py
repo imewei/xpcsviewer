@@ -145,7 +145,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         mask_applied: The same click, with the context the viewer needs to tell
             the user's edits from the file's own exclusions: (mask, seed mask the
             editor started from or None, path of the file the editor displays or
-            None). Emitted right after ``mask_exported``.
+            None). Both are None for a raw file, whose detector gaps belong in
+            every target. Emitted right after ``mask_exported``.
         qmap_exported: Emitted with partition dict when user exports Q-map
     """
 
