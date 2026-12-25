@@ -202,7 +202,7 @@ class TiffDataset(ScatteringDataset):
                         )
                     ):
                         raise ValueError("a frame points into the file header")
-                bad_imagej, unread, declared = False, 0, 0
+                bad_imagej, described, unread, declared = False, False, 0, 0
                 if all_series and plain:
                     _check_chain(tif)
                     for page in pages:
@@ -217,15 +217,19 @@ class TiffDataset(ScatteringDataset):
                         # a cut stack with one page entry reads as its first frame
                         fallback = series.kind in ("generic", "uniform")
                         bad_imagej = fallback and declared > 1
-                    # a description can list fewer pages than the file holds
-                    if series.kind in ("ome", "imagej"):
-                        read = {
-                            (page.offset, page.index)
-                            for other in all_series
-                            for page in other.pages
-                            if page is not None and page.parent is tif
-                        }
-                        unread = len(tif.pages) - len(read)
+                    # a description can list fewer pages than the file holds, and
+                    # tifffile leaves out a page whose width or height is 0
+                    described = series.kind in ("ome", "imagej")
+                    read = {
+                        (page.offset, page.index)
+                        for other in all_series
+                        for page in other.pages
+                        if page is not None and page.parent is tif
+                    }
+                    for page in tif.pages:
+                        if (page.offset, page.index) not in read:
+                            with _own_page(page) as own:
+                                unread += described or any(own.databytecounts)
         except OSError:  # names the file itself
             raise
         except Exception as exc:
@@ -281,9 +285,12 @@ class TiffDataset(ScatteringDataset):
                 f"{self.frame_count or 1} was read."
             )
         if unread > 0:
-            self.notes.append(
-                f"TIFF pages not in the file's description were not read: {unread}."
+            why = (
+                "not in the file's description"
+                if described
+                else "without a usable image"
             )
+            self.notes.append(f"TIFF pages {why} were not read: {unread}.")
         self._assert_unchanged()
 
     def _assert_unchanged(self) -> None:

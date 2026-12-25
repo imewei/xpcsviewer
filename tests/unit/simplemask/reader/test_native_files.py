@@ -710,6 +710,23 @@ def append_directory(path, *tags):
     path.write_bytes(data)
 
 
+@pytest.mark.parametrize("tag", ["ImageWidth", "ImageLength"])
+def test_page_that_the_library_leaves_out_is_noted(tmp_path, tag):
+    p = tmp_path / "m.tif"
+    stack = frames(3)
+    with tifffile.TiffWriter(p) as writer:
+        for page in stack:
+            writer.write(
+                page, photometric="minisblack", metadata=None, contiguous=False
+            )
+    with tifffile.TiffFile(p, mode="r+") as tif:
+        tif.pages[1].tags[tag].overwrite(0)
+    ds = TiffDataset(str(p))
+    expected = stack[[0, 2]].astype(np.float64).mean(0)  # as upstream
+    np.testing.assert_array_equal(ds.get_scattering(num_frames=0), expected)
+    assert ds.notes == ["TIFF pages without a usable image were not read: 1."]
+
+
 def test_trailing_directory_without_image_data(tmp_path):
     stack = frames(3)
     p = tmp_path / "t.tif"
