@@ -218,13 +218,18 @@ def test_build_qmap_records_the_note_and_no_range(fake_timepix, tmp_path, capsys
     assert "source_frames" not in record.attrs
 
 
-def test_set_opened_in_another_case(fake_timepix, tmp_path, monkeypatch):
-    # On a volume that ignores case, the folder can list the names in another case
-    # than the one the file was opened with.
+@pytest.mark.parametrize(
+    "opened,listed", [("SCAN.TPX", "scan.tpx"), ("caf\u00e9.tpx", "cafe\u0301.tpx")]
+)
+def test_set_listed_in_another_spelling(
+    fake_timepix, tmp_path, monkeypatch, opened, listed
+):
+    # A volume can ignore case or normalize Unicode: the folder then lists other
+    # names than the one the file was opened with.
     fake_timepix(det_size=(2, 3), get_scattering=_image)
-    paths = [_touch(tmp_path, f"SCAN.TPX.00{i}") for i in range(2)]
-    listed = ["scan.tpx.000", "scan.tpx.001", "scan.tpx.002", "scan2.tpx.001"]
-    monkeypatch.setattr(timepix.os, "listdir", lambda folder: listed)
+    paths = [_touch(tmp_path, f"{opened}.00{i}") for i in range(2)]
+    names = [f"{listed}.000", f"{listed}.001", f"{listed}.002", "other.tpx.003"]
+    monkeypatch.setattr(timepix.os, "listdir", lambda folder: names)
     assert get_format_loader(paths[0]).backing_files == tuple(paths)
     out = load_raw_average(paths[0], "APS_8IDI", num_frames=0)
     assert set(paths) <= set(out["input_paths"])

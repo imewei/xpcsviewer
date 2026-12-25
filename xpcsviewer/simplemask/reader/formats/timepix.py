@@ -22,12 +22,13 @@ def _numbered_set(fname: str) -> tuple[str, ...]:
     """Every ``<stem>.tpx.NNN`` beside a ``.tpx.NNN`` file; ``()`` for a ``.tpx``."""
     folder, name = os.path.split(fname)
     stem, ending = os.path.splitext(name)
-    if not re.fullmatch(r"\.[0-9]{3}", ending):
+    number = re.compile(r"\.[0-9]{3}")
+    if not number.fullmatch(ending):
         return ()
-    member = re.compile(re.escape(stem) + r"(\.[0-9]{3})", re.IGNORECASE)
-    found = filter(None, map(member.fullmatch, os.listdir(folder or ".")))
-    # spelled as the opened name, so the file system applies its own case rules
-    paths = {os.path.join(folder, stem + match[1]) for match in found}
+    # Only the numbers come from the listing. The names are spelled as the opened
+    # one, so the file system applies its own rules for case and accents.
+    listed = {os.path.splitext(other)[1] for other in os.listdir(folder or ".")}
+    paths = (os.path.join(folder, stem + n) for n in listed if number.fullmatch(n))
     return tuple(sorted(filter(os.path.isfile, paths)))
 
 
