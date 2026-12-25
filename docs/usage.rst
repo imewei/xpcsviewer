@@ -196,8 +196,8 @@ Open the mask editor on its own, without the viewer.
    # Start the Open Raw File dialog in a folder
    xpcsviewer --log-level DEBUG mask-editor --path /path/to/data
 
-``--path`` also opens IMM, Rigaku and TIFF files, by their file ending. The
-path must exist. Apply to Viewer and Export to Viewer are
+``--path`` also opens IMM, Rigaku and TIFF files, and Timepix files with the
+optional package, by their file ending. The path must exist. Apply to Viewer and Export to Viewer are
 disabled, because no viewer is running.
 
 Twotime Batch Processing

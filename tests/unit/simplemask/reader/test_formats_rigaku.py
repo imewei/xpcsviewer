@@ -199,7 +199,7 @@ def test_index_cached_per_file_revision(make_rigaku, monkeypatch):
     RigakuDataset(path).get_frames_mean(0, 1)  # unchanged: data read, no rescan
     assert spy.calls - scans == 1
     st = os.stat(path)
-    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1))  # new revision
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))  # new revision
     before = spy.calls
     RigakuDataset(path).get_frames_mean(0, 1)
     assert spy.calls - before > 1
@@ -342,6 +342,21 @@ def test_cancel_during_the_sum(make_rigaku, monkeypatch):
     assert ds.read_range is None
     with pytest.raises(InterruptedError):
         ds.get_frames_mean(0, 1, check_cancelled=check)
+
+
+def test_cancel_between_chunks_of_the_sum(make_rigaku, monkeypatch):
+    monkeypatch.setattr(rigaku, "_CHUNK_EVENTS", 1)
+    ds = RigakuDataset(make_rigaku([(f, 0, 1) for f in range(7)]))
+    ds.get_frames_mean(0, 7)  # index cached
+    spy = count_calls(monkeypatch, rigaku, "_read_chunk")
+
+    def check():
+        if spy.calls == 2:
+            raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        ds.get_frames_mean(0, 7, check_cancelled=check)
+    assert spy.calls == 2
 
 
 def test_cancel_in_a_range_without_events(make_rigaku):

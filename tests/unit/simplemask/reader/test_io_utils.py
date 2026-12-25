@@ -589,15 +589,20 @@ class TestFileRevision:
         assert len(revision.head) == revision.identity.size
         io_utils.assert_unchanged(str(path), revision)
 
-    @pytest.mark.parametrize("change", ["shorter", "rewritten", "replaced"])
+    @pytest.mark.parametrize(
+        "change", ["shorter", "rewritten", "replaced", "replaced by a longer file"]
+    )
     def test_other_changes_raise(self, tmp_path, change):
         path = self._file(tmp_path)
         revision = io_utils.file_revision(str(path))
         if change == "shorter":
             os.truncate(path, 4)
         elif change == "rewritten":  # same size, newer time
-            os.utime(path, ns=(0, revision.identity.mtime_ns + 1))
+            os.utime(path, ns=(0, revision.identity.mtime_ns + 1_000_000))
         else:
-            os.replace(self._file(tmp_path, "b.bin"), path)
+            other = self._file(tmp_path, "b.bin")
+            if change == "replaced by a longer file":  # with the same start
+                other.write_bytes(path.read_bytes() + b"9")
+            os.replace(other, path)
         with pytest.raises(OSError, match="a.bin changed while being read"):
             io_utils.assert_unchanged(str(path), revision)
