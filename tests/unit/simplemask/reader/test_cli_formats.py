@@ -89,3 +89,13 @@ def test_build_qmap_reads_each_new_suffix(
         "end": 3,
         "total": 3,
     }
+
+
+@pytest.mark.parametrize("name", ["scan.tif", "scan.TIFF"])
+def test_tiff_never_takes_the_geometry_of_a_scan_beside_it(tmp_path, capsys, name):
+    _write_raw_scan(tmp_path / "other_metadata.hdf", np.zeros((8, 8)))
+    write_gray(str(tmp_path / name), np.ones((3, 8, 8), np.uint16))
+    out = tmp_path / "q.h5"
+    assert run([str(tmp_path / name), "-o", str(out), *BINS]) == 1  # 8-ID-I by default
+    assert "--beamline NativeFiles" in capsys.readouterr().err
+    assert not out.exists()

@@ -253,6 +253,8 @@ class RigakuDataset(_RigakuStack):
         """
         if not 0 <= begin_idx <= end_idx:
             raise ValueError(f"invalid frame range [{begin_idx}, {end_idx})")
+        if check_cancelled is not None:
+            check_cancelled()  # an indexed range without events has no other check
         layout = self.layout
         self.assert_unchanged()
         index = _frame_index(self.fname, layout, self.revision, check_cancelled)

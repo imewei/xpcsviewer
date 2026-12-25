@@ -6,7 +6,7 @@ import logging
 from typing import Any
 
 from ..base_reader import LoaderReader
-from ..formats import get_format_loader
+from ..formats import TIFF_SUFFIXES, get_format_loader
 from ..metadata import read_nexus_metadata
 
 logger = logging.getLogger(__name__)
@@ -102,7 +102,15 @@ class APS8IDIReader(LoaderReader):
             fname: Path to the HDF5 data file.
             **kwargs: Additional arguments forwarded to the format loader
                 (e.g., custom data_path).
+
+        Raises:
+            ValueError: A TIFF: a metadata file beside it belongs to another file.
         """
+        if fname.casefold().endswith(TIFF_SUFFIXES):
+            raise ValueError(
+                "a TIFF image carries no APS 8-ID-I geometry; use --beamline "
+                "NativeFiles and enter the geometry by hand"
+            )
         # **kwargs forwarded to the format loader (e.g. a future custom
         # data_path override) -- get_reader() passes **kwargs through here,
         # so this constructor must accept and forward them, not swallow them.

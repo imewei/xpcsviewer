@@ -344,6 +344,17 @@ def test_cancel_during_the_sum(make_rigaku, monkeypatch):
         ds.get_frames_mean(0, 1, check_cancelled=check)
 
 
+def test_cancel_in_a_range_without_events(make_rigaku):
+    ds = RigakuDataset(make_rigaku([(0, 0, 1), (2, 0, 1)]))
+    ds.get_frames_mean(0, 1)  # index cached
+
+    def check():
+        raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        ds.get_frames_mean(1, 2, check_cancelled=check)
+
+
 @pytest.mark.parametrize("begin,end", [(0, 1), (0, 3), (1, 2)])
 def test_frames_mean_matches_scattering(make_rigaku, begin, end):
     ds = RigakuDataset(make_rigaku([(0, 1, 3), (1, 2, 5), (2, 3, 7)]))
