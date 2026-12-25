@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import math
 import struct
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import numpy as np
@@ -47,11 +50,45 @@ def _check_stored(
     segments = math.prod(keyframe.chunked)
     if min(len(offsets), len(counts)) < segments or not any(offsets):
         raise ValueError("image data is missing from the strip table")
-    if segments == 1 and keyframe.compression == 1:
-        return  # tifffile takes the size from the shape
+    if keyframe.is_contiguous:  # tifffile takes the size from the shape
+        if offsets[0] + keyframe.nbytes > size:
+            raise ValueError("image data is cut off")
+        return
     # offset and count both 0 is a legal empty segment
     if any((o == 0) != (n == 0) for o, n in zip(offsets, counts, strict=False)):
         raise ValueError("the strip table has an entry without its offset or size")
+
+
+class _Errors(logging.Handler):
+    """Collect the errors that one thread logs."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.ERROR)
+        self.thread = threading.get_ident()
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.thread == self.thread:
+            self.messages.append(record.getMessage())
+
+
+@contextlib.contextmanager
+def _logged_errors_raise() -> Iterator[None]:
+    """Raise if tifffile logs an error: it pads short data and carries on.
+
+    Decode with ``maxworkers=1`` inside, so that this thread logs it.
+    shortcut: blind when the log is set above ERROR; compare decoded sizes with
+    the strip table if that is ever needed.
+    """
+    log = logging.getLogger("tifffile")
+    errors = _Errors()
+    log.addHandler(errors)
+    try:
+        yield
+    finally:
+        log.removeHandler(errors)
+    if errors.messages:
+        raise ValueError(errors.messages[0])
 
 
 class TiffDataset(ScatteringDataset):
@@ -156,11 +193,17 @@ class TiffDataset(ScatteringDataset):
                 page = series.pages[index]
                 assert page is not None  # refused at construction
                 _check_stored(page)
+                ends = map(
+                    sum, zip(page.dataoffsets, page.databytecounts, strict=False)
+                )
+                if any(o != end for o, end in zip(page.dataoffsets[1:], ends)):
+                    # tifffile judges the strip order of a stack by its first page
+                    page = page.aspage()
                 handle = page.parent.filehandle
                 sibling = handle.closed  # tifffile closes the other files of a set
                 handle.open()
                 try:
-                    frame = page.asarray()
+                    frame = page.asarray(maxworkers=1)
                 finally:
                     if sibling:
                         handle.close()
@@ -173,7 +216,7 @@ class TiffDataset(ScatteringDataset):
             check_cancelled()
         # shortcut: frames without pages of their own are decoded whole, so memory
         # is the whole volume; read by segment if such a volume does not fit
-        volume = series.asarray().reshape(-1, *self.det_size)
+        volume = series.asarray(maxworkers=1).reshape(-1, *self.det_size)
         if len(volume) != (self.frame_count or 1):
             raise ValueError(f"only {len(volume)} frames are stored")
         return total + volume[begin_idx:end_idx].sum(axis=0, dtype=np.float64)
@@ -187,7 +230,9 @@ class TiffDataset(ScatteringDataset):
         """Return the float64 mean of the frames in ``[begin_idx, end_idx)``."""
         try:
             with tifffile.TiffFile(self.fname) as tif:
-                total = self._sum(tif.series[0], begin_idx, end_idx, check_cancelled)
+                series = tif.series[0]
+                with _logged_errors_raise():
+                    total = self._sum(series, begin_idx, end_idx, check_cancelled)
         except OSError:  # includes InterruptedError
             raise
         except Exception as exc:

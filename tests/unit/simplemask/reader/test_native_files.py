@@ -1,5 +1,6 @@
 """TIFF images and stacks through the NativeFiles reader."""
 
+import logging
 import os
 import shutil
 import struct
@@ -191,6 +192,50 @@ def test_missing_byte_count_of_one_strip(tmp_path):
     write_strips(p, None, (0,), compression="lzw")
     with pytest.raises(ValueError, match="z.tif.*strip"):
         TiffDataset(str(p))
+
+
+@pytest.mark.parametrize("compression", [None, "lzw", "zlib"])
+def test_short_strip_is_not_padded(tmp_path, compression):
+    p = tmp_path / "z.tif"
+    write_gray(p, frames(1, (8, 16))[0], rowsperstrip=4, compression=compression)
+    with tifffile.TiffFile(p, mode="r+") as tif:
+        tag = tif.pages[0].tags["StripByteCounts"]
+        tag.overwrite((tag.value[0] // 2, tag.value[1]))
+    ds = TiffDataset(str(p))
+    with pytest.raises(ValueError, match="z.tif"):
+        ds.get_scattering()
+    assert logging.getLogger("tifffile").handlers == []
+
+
+def test_bilevel_strip_without_a_byte_count(tmp_path):
+    p = tmp_path / "b.tif"
+    write_gray(p, np.ones((4, 16), bool))
+    assert TiffDataset(str(p)).get_scattering().min() == 1
+    with tifffile.TiffFile(p, mode="r+") as tif:
+        tif.pages[0].tags["StripByteCounts"].overwrite(0)
+    with pytest.raises(ValueError, match="b.tif.*strip"):
+        TiffDataset(str(p))
+
+
+def test_strip_without_a_byte_count_past_the_end(tmp_path):
+    p = tmp_path / "z.tif"
+    write_strips(p, None, (0,))
+    p.write_bytes(p.read_bytes()[:-1])
+    with pytest.raises(ValueError, match="z.tif.*cut off"):
+        TiffDataset(str(p))
+
+
+def test_later_page_with_strips_in_another_order(tmp_path):
+    p = tmp_path / "o.tif"
+    stack = frames(3, (8, 16))
+    stored = stack.copy()
+    stored[1] = np.roll(stack[1], 4, axis=0)  # the lower strip comes first
+    write_gray(p, stored, ome=True, rowsperstrip=4)
+    with tifffile.TiffFile(p, mode="r+") as tif:
+        tag = tif.pages[1].aspage().tags["StripOffsets"]
+        tag.overwrite(tag.value[::-1])
+    ds = TiffDataset(str(p))
+    np.testing.assert_array_equal(ds.get_frames_mean(1, 2), stack[1])
 
 
 def test_empty_strip_reads_as_zeros(tmp_path):
