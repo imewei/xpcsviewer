@@ -540,3 +540,34 @@ class TestFileIds:
         from xpcsviewer.simplemask.reader.io_utils import file_ids
 
         assert file_ids(["bad\x00name.h5"]) == ()
+
+
+class TestFileRevision:
+    """``assert_unchanged`` allows appends and refuses every other change."""
+
+    @staticmethod
+    def _file(tmp_path, name="a.bin"):
+        path = tmp_path / name
+        path.write_bytes(b"12345678")
+        return path
+
+    def test_untouched_and_appended_files_pass(self, tmp_path):
+        path = self._file(tmp_path)
+        revision = io_utils.file_revision(str(path))
+        io_utils.assert_unchanged(str(path), revision)
+        with path.open("ab") as f:
+            f.write(b"9")
+        io_utils.assert_unchanged(str(path), revision)
+
+    @pytest.mark.parametrize("change", ["shorter", "rewritten", "replaced"])
+    def test_other_changes_raise(self, tmp_path, change):
+        path = self._file(tmp_path)
+        revision = io_utils.file_revision(str(path))
+        if change == "shorter":
+            os.truncate(path, 4)
+        elif change == "rewritten":  # same size, newer time
+            os.utime(path, ns=(0, revision[3] + 1))
+        else:
+            os.replace(self._file(tmp_path, "b.bin"), path)
+        with pytest.raises(OSError, match="a.bin changed while being read"):
+            io_utils.assert_unchanged(str(path), revision)

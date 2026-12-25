@@ -7,14 +7,13 @@ entries: ``uint16`` pixels (dense), or ``int32`` indices then ``int16`` counts
 
 from __future__ import annotations
 
-import os
 import struct
 from collections.abc import Callable
 from typing import BinaryIO
 
 import numpy as np
 
-from ..io_utils import resolve_frame_range
+from ..io_utils import assert_unchanged, file_revision, resolve_frame_range
 from .base import ScatteringDataset
 
 _IMM_HEADER_FORMAT = (
@@ -93,6 +92,7 @@ class ImmDataset(ScatteringDataset):
 
     def __init__(self, fname: str) -> None:
         super().__init__(fname)
+        self._revision = file_revision(fname)
         # int64 (frames, 2): payload offset and dlen.
         self.toc, self.det_size, self.is_sparse = self._read_toc()
         self.frame_count = len(self.toc)
@@ -106,7 +106,7 @@ class ImmDataset(ScatteringDataset):
         toc: list[tuple[int, int]] = []
         first: tuple[int, int, bool] | None = None
         with open(self.fname, "rb") as f:
-            size = os.fstat(f.fileno()).st_size
+            size = self._revision[2]
             pos = 0
             while pos < size:
                 f.seek(pos)
@@ -143,8 +143,7 @@ class ImmDataset(ScatteringDataset):
         length = dlen * (_SPARSE_EVENT_BYTES if self.is_sparse else _DENSE_PIXEL_BYTES)
         f.seek(start)
         buf = f.read(length)
-        # The size too: an empty frame, or one still in the read buffer, can be gone.
-        if len(buf) != length or os.fstat(f.fileno()).st_size < start + length:
+        if len(buf) != length:
             raise OSError(f"IMM file is truncated at frame {index}")
         if not self.is_sparse:
             accum += np.frombuffer(buf, "<u2")
@@ -172,6 +171,7 @@ class ImmDataset(ScatteringDataset):
                 if check_cancelled is not None:
                     check_cancelled()
                 self._add_frame(f, index, accum)
+        assert_unchanged(self.fname, self._revision)
         return (accum / (end_idx - begin_idx)).reshape(self.det_size)
 
     def get_scattering(

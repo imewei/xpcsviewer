@@ -25,6 +25,26 @@ from xpcsviewer.utils.process_pool import create_pool, worker_count
 logger = logging.getLogger(__name__)
 
 
+def file_revision(path: str) -> tuple[int, int, int, int]:
+    """Return ``(st_dev, st_ino, st_size, st_mtime_ns)`` for `assert_unchanged`."""
+    st = os.stat(path)
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def assert_unchanged(path: str, revision: tuple[int, int, int, int]) -> None:
+    """Raise unless ``path`` still holds the data it had at ``revision``.
+
+    Growth is allowed, so a file still being written can be read as indexed.
+
+    Raises:
+        OSError: The file is gone, replaced, shorter, or rewritten in place.
+    """
+    now = file_revision(path)
+    grown = now[:2] == revision[:2] and now[2] > revision[2]
+    if now != revision and not grown:
+        raise OSError(f"{os.path.basename(path)} changed while being read; reopen it")
+
+
 def decode_counts(arr: np.ndarray) -> np.ndarray:
     """Decode raw detector counts without changing any ordinary count.
 

@@ -218,6 +218,27 @@ def test_a_cancelled_average_clears_the_previous_range(make_imm):
     assert ds.read_range is None
 
 
+@pytest.mark.parametrize("change", ["cut", "replace"])
+def test_a_file_changed_after_indexing_raises(make_imm, change):
+    path = make_imm(np.ones((2, 1, 4), np.uint16))
+    ds = ImmDataset(path)
+    if change == "cut":  # inside frame 1, while only frame 0 is read
+        os.truncate(path, os.path.getsize(path) - 4)
+    else:  # same length and offsets, other detector shape
+        os.replace(make_imm(np.ones((2, 2, 2), np.uint16), name="b.imm"), path)
+    with pytest.raises(OSError, match="changed while being read"):
+        ds.get_scattering(num_frames=1)
+
+
+def test_a_file_still_being_written_is_read_as_indexed(make_imm):
+    path = make_imm(np.full((2, 1, 4), 3, np.uint16))
+    ds = ImmDataset(path)
+    with open(path, "ab") as f:
+        f.write(b"\1" * 700)  # part of the next frame
+    np.testing.assert_array_equal(ds.get_scattering(num_frames=0), np.full((1, 4), 3.0))
+    assert ds.read_range == (0, 2, 2)
+
+
 def test_a_file_cut_off_between_two_frame_reads_raises(make_imm):
     path = make_imm(np.ones((2, 2, 2), np.uint16))
     size, calls = os.path.getsize(path), []
@@ -228,7 +249,7 @@ def test_a_file_cut_off_between_two_frame_reads_raises(make_imm):
             os.truncate(path, size - 2)
 
     ds = ImmDataset(path)
-    with pytest.raises(OSError, match="truncated"):
+    with pytest.raises(OSError, match="changed while being read"):
         ds.get_scattering(num_frames=0, check_cancelled=cut_before_frame_1)
 
 
@@ -236,7 +257,7 @@ def test_an_empty_frame_cut_off_after_indexing_raises(make_imm_raw):
     path = make_imm_raw(rows=1, cols=4, frames=[([1], [6]), ([], [])])
     ds = ImmDataset(path)
     os.truncate(path, os.path.getsize(path) - 500)  # inside the empty frame's header
-    with pytest.raises(OSError, match="truncated"):
+    with pytest.raises(OSError, match="changed while being read"):
         ds.get_scattering(num_frames=0)
 
 
