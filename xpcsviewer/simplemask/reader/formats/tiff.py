@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
-import logging
 import struct
-import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -14,52 +11,6 @@ import tifffile
 
 from ..io_utils import assert_unchanged, file_revision, resolve_frame_range
 from .base import ScatteringDataset
-
-# tifffile logs these and still returns an image: zero-filled or with frames gone.
-# A cut file is also caught without its logger, by the two checks below.
-_LOST_DATA = (
-    "padded",
-    "Missing data are filled",
-    "invalid page offset",
-    "invalid offset to",
-    "missing data",
-    "incompletely written",
-)
-
-
-class _LostData(logging.Handler):
-    """Collect this thread's tifffile messages that mean image data is missing."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.thread = threading.get_ident()
-        self.messages: list[str] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        message = record.getMessage()
-        if record.thread == self.thread and any(m in message for m in _LOST_DATA):
-            self.messages.append(message)
-
-
-@contextlib.contextmanager
-def _decoding(fname: str) -> Iterator[None]:
-    """Turn a tifffile failure, raised or only logged, into an error naming the file.
-
-    Decode with ``maxworkers=1`` inside, so every message comes from this thread.
-    """
-    handler = _LostData()
-    log = logging.getLogger("tifffile")
-    log.addHandler(handler)
-    try:
-        yield
-    except OSError:  # names the file itself; includes InterruptedError
-        raise
-    except Exception as exc:
-        raise ValueError(f"cannot read TIFF file {fname}: {exc}") from exc
-    finally:
-        log.removeHandler(handler)
-    if handler.messages:
-        raise ValueError(f"cannot read TIFF file {fname}: {handler.messages[0]}")
 
 
 def _check_chain(tif: tifffile.TiffFile) -> None:
@@ -93,23 +44,27 @@ class TiffDataset(ScatteringDataset):
 
     def __init__(self, fname: str, **kwargs: Any) -> None:
         super().__init__(fname)
-        self._revisions = {fname: file_revision(fname)}
-        with _decoding(fname), tifffile.TiffFile(fname) as tif:
-            all_series = tif.series
-            if all_series:
-                series = all_series[0]
-                axes, shape, dtype = series.axes, series.shape, series.dtype
-                pages = [page for page in series.pages if page is not None]
-                if len(pages) != len(series.pages):
-                    raise ValueError("frames are missing")
-                _check_chain(tif)
-                for page in (*pages, tif.pages[len(tif.pages) - 1]):
-                    _check_stored(page)
-                # a multi-file OME stack has pages in other files
-                files = [page.parent.filehandle.path for page in pages]
-                main = tif.filehandle.path
-                # a damaged ImageJ stack is otherwise read as its first frame
-                bad_imagej = tif.is_imagej and series.kind in ("generic", "uniform")
+        self._revision = file_revision(fname)
+        try:
+            with tifffile.TiffFile(fname) as tif:
+                all_series = tif.series
+                if all_series:
+                    series = all_series[0]
+                    axes, shape, dtype = series.axes, series.shape, series.dtype
+                    pages = [page for page in series.pages if page is not None]
+                    if len(pages) != len(series.pages):
+                        raise ValueError("frames are missing")
+                    if any(page.parent is not tif for page in pages):
+                        raise ValueError("its frames are spread over several files")
+                    _check_chain(tif)
+                    for page in (*pages, tif.pages[len(tif.pages) - 1]):
+                        _check_stored(page)
+                    # a cut ImageJ stack with one page entry reads as its first frame
+                    bad_imagej = tif.is_imagej and series.kind in ("generic", "uniform")
+        except OSError:  # names the file itself
+            raise
+        except Exception as exc:
+            raise ValueError(f"cannot read TIFF file {fname}: {exc}") from exc
 
         if not all_series:
             raise ValueError(f"no pages in TIFF file {fname}")
@@ -129,19 +84,12 @@ class TiffDataset(ScatteringDataset):
         self.frame_count = shape[0] if len(shape) == 3 else None
         # False for a volume in one page, or an ImageJ stack with one page entry
         self._paged = len(pages) == (self.frame_count or 1)
-        self.backing_files = tuple(dict.fromkeys(f for f in files if f != main))
-        for path in self.backing_files:
-            self._revisions[path] = file_revision(path)
         if len(all_series) > 1:
             self.notes.append(
                 f"TIFF file has {len(all_series) - 1} further image series; "
                 "they were ignored."
             )
-        self._assert_unchanged()
-
-    def _assert_unchanged(self) -> None:
-        for path, revision in self._revisions.items():
-            assert_unchanged(path, revision)
+        assert_unchanged(fname, self._revision)
 
     def _sum(
         self,
@@ -157,10 +105,9 @@ class TiffDataset(ScatteringDataset):
                 if check_cancelled is not None:
                     check_cancelled()
                 page = series.pages[index]
-                if page is None:
-                    raise ValueError(f"frame {index} is missing")
+                assert page is not None  # refused at construction
                 _check_stored(page)
-                frame = page.asarray(maxworkers=1)
+                frame = page.asarray()
                 if frame.shape[-2:] != self.det_size:
                     raise ValueError(f"frame {index} has shape {frame.shape}")
                 total += frame.reshape(self.det_size)
@@ -169,7 +116,7 @@ class TiffDataset(ScatteringDataset):
             check_cancelled()
         # shortcut: frames without pages of their own are decoded whole, so memory
         # is the whole volume; read by segment if such a volume does not fit
-        volume = series.asarray(maxworkers=1).reshape(-1, *self.det_size)
+        volume = series.asarray().reshape(-1, *self.det_size)
         if len(volume) < end_idx:
             raise ValueError(f"only {len(volume)} frames are stored")
         return total + volume[begin_idx:end_idx].sum(axis=0, dtype=np.float64)
@@ -182,12 +129,15 @@ class TiffDataset(ScatteringDataset):
     ) -> np.ndarray:
         """Return the float64 mean of the frames in ``[begin_idx, end_idx)``."""
         try:
-            with _decoding(self.fname), tifffile.TiffFile(self.fname) as tif:
+            with tifffile.TiffFile(self.fname) as tif:
                 total = self._sum(tif.series[0], begin_idx, end_idx, check_cancelled)
-        except ValueError:
-            self._assert_unchanged()  # a changed file is the likelier cause
+        except OSError:  # includes InterruptedError
             raise
-        self._assert_unchanged()
+        except Exception as exc:
+            # a changed file is the likelier cause
+            assert_unchanged(self.fname, self._revision)
+            raise ValueError(f"cannot read TIFF file {self.fname}: {exc}") from exc
+        assert_unchanged(self.fname, self._revision)
         return total / (end_idx - begin_idx)
 
     def get_scattering(

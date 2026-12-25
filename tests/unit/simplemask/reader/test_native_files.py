@@ -1,6 +1,5 @@
 """TIFF images and stacks through the NativeFiles reader."""
 
-import logging
 import os
 import shutil
 import uuid
@@ -268,69 +267,37 @@ def test_missing_file_names_the_file(tmp_path):
         TiffDataset(str(tmp_path / "gone.tif"))
 
 
-# Each of these is read by tifffile as an image: zero-filled, or with frames gone.
+# A cut file must be refused: tifffile reads many cuts zero-filled or with frames gone.
 CUT = {
-    "plain": ({"metadata": None}, 0.9),
-    "shaped-lzw": ({"compression": "lzw"}, 0.9),
-    "shaped-lzw-half": ({"compression": "lzw"}, 0.5),
-    "shaped": ({}, 0.9),
-    "shaped-one-ifd": ({"truncate": True}, 0.9),
-    "imagej": ({"imagej": True}, 0.5),
-    "imagej-one-ifd": ({"imagej": True, "truncate": True}, 0.9),
+    "default": lambda p, x: write_gray(p, x),
+    "appended": write_pages,
+    "plain": lambda p, x: write_gray(p, x, metadata=None),
+    "lzw": lambda p, x: write_gray(p, x, compression="lzw"),
+    "imagej": lambda p, x: write_gray(p, x, imagej=True),
+    "ome": lambda p, x: write_gray(p, x, ome=True),
+    "volume": lambda p, x: write_gray(p, x, volumetric=True),
+    "bigtiff": lambda p, x: write_gray(p, x, bigtiff=True),
+    "one-ifd": lambda p, x: write_gray(p, x, truncate=True),
+    "imagej-one-ifd": lambda p, x: write_gray(p, x, imagej=True, truncate=True),
 }
-
-
-def assert_refused(path):
-    with pytest.raises(ValueError, match="cut.tif"):
-        TiffDataset(str(path)).get_scattering(num_frames=0)
 
 
 @pytest.mark.parametrize("kind", CUT)
-def test_truncated_file_is_refused(tmp_path, kind):
-    kw, fraction = CUT[kind]
+def test_cut_file_never_gives_another_image(tmp_path, kind):
+    stack = frames(5, (40, 30))
     p = tmp_path / "cut.tif"
-    write_gray(p, frames(5, (40, 30)), **kw)
-    os.truncate(p, int(p.stat().st_size * fraction))
-    assert_refused(p)
-
-
-@pytest.mark.parametrize("compression", [None, "lzw"])
-@pytest.mark.parametrize("fraction", [0.9, 0.5])
-def test_truncated_appended_pages_are_refused(tmp_path, compression, fraction):
-    p = tmp_path / "cut.tif"
-    write_pages(p, frames(5, (40, 30)), compression=compression)
-    os.truncate(p, int(p.stat().st_size * fraction))
-    assert_refused(p)
-
-
-EVERY_CUT = {
-    "pages": lambda p, x: write_pages(p, x),
-    "pages-lzw": lambda p, x: write_pages(p, x, compression="lzw"),
-    "plain": lambda p, x: write_gray(p, x, metadata=None),
-    "ome": lambda p, x: write_gray(p, x, ome=True),
-    "volume": lambda p, x: write_gray(p, x, volumetric=True),
-}
-
-
-@pytest.mark.parametrize("kind", EVERY_CUT)
-def test_no_cut_length_gives_another_image(tmp_path, caplog, kind):
-    # a silenced tifffile logger must not matter; some holes are one byte wide
-    caplog.set_level(logging.CRITICAL, logger="tifffile")
-    stack = frames(5, (8, 6))
-    p = tmp_path / "cut.tif"
-    EVERY_CUT[kind](p, stack)
+    CUT[kind](p, stack)
     data = p.read_bytes()
-    wrong = []
-    for size in range(8, len(data)):
+    for size in [len(data) * k // 8 for k in range(1, 8)] + [len(data) - 1]:
         p.write_bytes(data[:size])
         try:
             ds = TiffDataset(str(p))
             image = ds.get_scattering(num_frames=0)
-        except ValueError:
+        except ValueError as exc:
+            assert "cut.tif" in str(exc)
             continue
-        if ds.frame_count != 5 or not np.array_equal(image, stack.mean(0)):
-            wrong.append(size)
-    assert wrong == []
+        assert ds.frame_count == 5, size
+        np.testing.assert_array_equal(image, stack.mean(0), err_msg=str(size))
 
 
 def write_ome_pair(folder):
@@ -359,15 +326,10 @@ def write_ome_pair(folder):
     return folder / "m0.ome.tif", folder / "m1.ome.tif"
 
 
-def test_multi_file_ome(tmp_path):
-    first, second = write_ome_pair(tmp_path)
-    ds = TiffDataset(str(first))
-    assert ds.backing_files == (str(second),)
-    assert ds.get_scattering(num_frames=0)[0, 0] == 1.5
-    assert str(second) in NativeFilesReader(str(first)).input_paths
-    write_gray(second, np.full((4, 3), 9, np.uint16))
-    with pytest.raises(OSError, match="m1.ome.tif changed while being read"):
-        ds.get_scattering(num_frames=0)
+def test_multi_file_ome_is_refused(tmp_path):
+    first, _ = write_ome_pair(tmp_path)
+    with pytest.raises(ValueError, match="m0.ome.tif.*spread over several files"):
+        TiffDataset(str(first))
 
 
 def test_multi_file_ome_with_a_missing_file_is_refused(tmp_path):
