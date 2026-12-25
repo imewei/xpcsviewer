@@ -641,24 +641,48 @@ def test_ome_file_whose_frames_are_all_elsewhere_is_refused(tmp_path):
         TiffDataset(str(p))
 
 
-def test_ome_file_whose_first_image_is_missing_is_refused(tmp_path):
-    p = tmp_path / "two.ome.tif"
-    pixels = (
-        '<Pixels ID="Pixels:{0}" DimensionOrder="XYZCT" Type="uint16" SizeX="3" '
-        'SizeY="4" SizeZ="1" SizeC="1" SizeT="1"><Channel ID="Channel:{0}" '
-        'SamplesPerPixel="1"/><TiffData IFD="0" PlaneCount="1">{1}</TiffData></Pixels>'
+def write_ome_images(path, *references):
+    """One local page and one OME image for each reference."""
+    images = "".join(
+        f'<Image ID="Image:{k}"><Pixels ID="Pixels:{k}" DimensionOrder="XYZCT" '
+        'Type="uint16" SizeX="3" SizeY="4" SizeZ="1" SizeC="1" SizeT="1">'
+        f'<Channel ID="Channel:{k}" SamplesPerPixel="1"/>'
+        f'<TiffData IFD="0" PlaneCount="1">{reference}</TiffData></Pixels></Image>'
+        for k, reference in enumerate(references)
     )
-    absent = f'<UUID FileName="absent.ome.tif">{uuid.uuid4().urn}</UUID>'
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06" '
-        f'UUID="{uuid.uuid4().urn}">'
-        f'<Image ID="Image:0">{pixels.format(0, absent)}</Image>'
-        f'<Image ID="Image:1">{pixels.format(1, "")}</Image></OME>'
+        f'UUID="{uuid.uuid4().urn}">{images}</OME>'
     )
-    write_gray(p, np.ones((4, 3), np.uint16), description=xml, metadata=None)
-    with pytest.raises(ValueError, match="two.ome.tif.*failed to read"):
-        TiffDataset(str(p))
+    write_gray(path, np.ones((4, 3), np.uint16), description=xml, metadata=None)
+
+
+@pytest.mark.parametrize("local", [0, 1])
+def test_ome_images_in_missing_files_are_noted(tmp_path, local):
+    p = tmp_path / "position.ome.tif"
+    references = [f'<UUID FileName="absent.ome.tif">{uuid.uuid4().urn}</UUID>'] * 2
+    references[local] = ""
+    write_ome_images(p, *references)
+    ds = TiffDataset(str(p))  # as upstream
+    assert ds.get_scattering()[0, 0] == 1
+    (note,) = ds.notes
+    assert "OME set could not be read" in note
+
+
+def test_file_of_an_ignored_ome_image_is_listed(tmp_path):
+    p, other = tmp_path / "a.ome.tif", tmp_path / "b.ome.tif"
+    other_id = uuid.uuid4().urn
+    write_gray(
+        other,
+        np.ones((4, 3), np.uint16),
+        metadata=None,
+        description=ome_xml(3, 4, 1).replace(" xmlns", f' UUID="{other_id}" xmlns'),
+    )
+    write_ome_images(p, "", f'<UUID FileName="b.ome.tif">{other_id}</UUID>')
+    ds = TiffDataset(str(p))
+    assert ds.backing_files == (str(other),)
+    assert ds.notes == ["TIFF file has 1 further image series; they were ignored."]
 
 
 def test_multi_file_ome_with_a_missing_file_is_refused(tmp_path):

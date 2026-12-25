@@ -126,8 +126,9 @@ class TiffDataset(ScatteringDataset):
             with tifffile.TiffFile(fname) as tif:
                 with _logged_errors() as errors:
                     all_series = list(tif.series)  # tifffile builds them on use
-                if errors and tif.is_ome:
-                    # a missing file of the set can drop images or all of them
+                incomplete = bool(errors) and tif.is_ome
+                if incomplete and all_series[0].kind != "ome":
+                    # the frames are in other files, and tifffile found none of them
                     raise ValueError(errors[0])
                 if all_series:
                     series = all_series[0]
@@ -137,7 +138,12 @@ class TiffDataset(ScatteringDataset):
                     if len(pages) != len(series.pages):
                         raise ValueError("frames are missing")
                     # a multi-file OME stack has pages in other files
-                    files = [page.parent.filehandle.path for page in pages]
+                    files = [
+                        page.parent.filehandle.path
+                        for other in all_series
+                        for page in other.pages
+                        if page is not None
+                    ]
                     main = tif.filehandle.path
                     _check_chain(tif)
                     for page in pages:
@@ -188,6 +194,11 @@ class TiffDataset(ScatteringDataset):
         self.backing_files = tuple(dict.fromkeys(f for f in files if f != main))
         for path in self.backing_files:
             self._revisions[path] = file_revision(path)
+        if incomplete:
+            self.notes.append(
+                "Other images of the OME set could not be read (the log names the "
+                "files); the image shown may not be the first of the set."
+            )
         if len(all_series) > 1:
             self.notes.append(
                 f"TIFF file has {len(all_series) - 1} further image series; "
