@@ -168,7 +168,11 @@ class TiffDataset(ScatteringDataset):
                     pages = [page for page in series.pages if page is not None]
                     if len(pages) != len(series.pages):
                         raise ValueError("frames are missing")
+                    self._kind = series.kind
                     plain = series.kind in _PLAIN
+                    if errors and not plain:
+                        raise ValueError(errors[0])  # such as a missing page
+                    samples = series.keyframe.samplesperpixel if plain else 1
                     # pages in other files can change while this one does not
                     self._is_set = tif.is_ome or not plain
                     self._sources = _sources(series)
@@ -212,10 +216,17 @@ class TiffDataset(ScatteringDataset):
                 "its ImageJ description does not match the data"
             )
         colour = photometric in _COLOUR
-        if colour or len(shape) not in (2, 3) or not axes.endswith("YX") or "S" in axes:
+        if (
+            colour
+            or samples > 1
+            or len(shape) not in (2, 3)
+            or not axes.endswith("YX")
+            or "S" in axes
+        ):
             raise ValueError(
                 f"unsupported TIFF layout: axes {axes!r}, shape {shape}"
-                f"{f', {tifffile.PHOTOMETRIC(photometric).name}' if colour else ''} in {fname}"
+                f"{f', {tifffile.PHOTOMETRIC(photometric).name}' if colour else ''}"
+                f"{f', {samples} samples per pixel' if samples > 1 else ''} in {fname}"
             )
         if dtype.kind not in "biuf":
             raise ValueError(f"unsupported TIFF pixel type {dtype} in {fname}")
@@ -294,7 +305,10 @@ class TiffDataset(ScatteringDataset):
         try:
             with tifffile.TiffFile(self.fname) as tif:
                 # only an OME file can have pages in other files
-                if self._is_set and _sources(tif.series[0]) != self._sources:
+                now = tif.series[0]
+                if now.kind != self._kind or (
+                    self._is_set and _sources(now) != self._sources
+                ):
                     self._assert_unchanged()  # names the file if one was rewritten
                     raise OSError(
                         f"the files of {Path(self.fname).name} changed; reopen it"

@@ -155,6 +155,19 @@ def test_colour_labelled_as_frames_is_refused(tmp_path, photometric, planes):
         TiffDataset(str(p))
 
 
+def test_gray_with_alpha_labelled_as_frames_is_refused(tmp_path):
+    p = tmp_path / "a.tif"
+    write_gray(
+        p,
+        np.ones((2, 4, 3), np.uint8),
+        planarconfig="separate",
+        extrasamples=("unassalpha",),
+        metadata={"axes": "CYX"},
+    )
+    with pytest.raises(ValueError, match="TIFF layout: .*2 samples"):
+        TiffDataset(str(p))
+
+
 def ome_xml(width, height, count):
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
@@ -359,6 +372,29 @@ def test_ndtiff_index_that_changes_is_noticed(tmp_path):
     write_ndtiff(tmp_path, order=(2, 1, 0))
     with pytest.raises(OSError, match="changed.*reopen"):
         ds.get_frames_mean(0, 1)
+
+
+def test_ndtiff_index_that_arrives_later_is_noticed(tmp_path):
+    p, stack = write_ndtiff(tmp_path, order=(2, 0, 1))
+    index = tmp_path / "NDTiff.index"
+    data = index.read_bytes()
+    index.unlink()
+    ds = TiffDataset(str(p))
+    np.testing.assert_array_equal(ds.get_frames_mean(0, 1), stack[0])
+    index.write_bytes(data)
+    with pytest.raises(OSError, match="changed; reopen"):
+        ds.get_frames_mean(0, 1)
+
+
+def test_vendor_file_with_a_missing_page_is_refused(tmp_path):
+    p, _ = write_ndtiff(tmp_path)
+    index = tmp_path / "NDTiff.index"
+    # tifffile skips the entry with an error and goes on
+    index.write_bytes(
+        index.read_bytes().replace(b"s_NDTiffStack_1.tif", b"s/NDTiffStack_1.tif")
+    )
+    with pytest.raises(ValueError, match="s_NDTiffStack.tif.*NDTiff.index"):
+        TiffDataset(str(p))
 
 
 def test_vendor_formats_are_decoded_as_tifffile_does(tmp_path, monkeypatch):
