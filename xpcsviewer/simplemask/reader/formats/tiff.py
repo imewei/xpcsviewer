@@ -46,7 +46,7 @@ def _check_chain(tif: tifffile.TiffFile) -> None:
 # Layouts whose pages are checked and read one by one. The others are formats of
 # microscope makers: tifffile repairs or infers their page tables, so they are
 # decoded whole, as upstream does.
-_PLAIN = {"generic", "uniform", "shaped", "imagej", "ome"}
+_PLAIN = {"generic", "uniform", "shaped", "imagej", "ome", "geotiff"}
 
 
 @contextlib.contextmanager
@@ -193,7 +193,14 @@ class TiffDataset(ScatteringDataset):
                         index = Path(main).with_name("NDTiff.index")
                         _check_ndtiff_index(index.read_bytes())
                         files.append(str(index))
-                    if not plain and any(0 in page.dataoffsets for page in pages):
+                    # offset and count both 0 is a legal empty segment
+                    if not plain and any(
+                        offset == 0 and count
+                        for page in pages
+                        for offset, count in zip(
+                            page.dataoffsets, page.databytecounts, strict=False
+                        )
+                    ):
                         raise ValueError("a frame points into the file header")
                 bad_imagej, unread, declared = False, 0, 0
                 if all_series and plain:
@@ -203,14 +210,13 @@ class TiffDataset(ScatteringDataset):
                             _check_stored(own)
                     with _own_page(tif.pages[len(tif.pages) - 1]) as own:
                         _check_stored(own, needed=False)
-                    # a cut ImageJ stack with one page entry reads as its first frame
-                    bad_imagej = (
-                        tif.is_imagej
-                        and len(tif.pages) == 1
-                        and series.kind in ("generic", "uniform")
-                    )
-                    if series.kind == "imagej" and len(tif.pages) == 1:
-                        declared = int((tif.imagej_metadata or {}).get("images", 0))
+                    if tif.is_imagej and len(tif.pages) == 1:
+                        metadata = tif.imagej_metadata or {}
+                        counts = ("images", "channels", "slices", "frames")
+                        declared = max(int(metadata.get(key, 0)) for key in counts)
+                        # a cut stack with one page entry reads as its first frame
+                        fallback = series.kind in ("generic", "uniform")
+                        bad_imagej = fallback and declared > 1
                     # a description can list fewer pages than the file holds
                     if series.kind in ("ome", "imagej"):
                         read = {

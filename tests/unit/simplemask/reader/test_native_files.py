@@ -630,6 +630,44 @@ def test_imagej_frames_are_counted_by_their_pages(tmp_path, pages, lines):
     assert ds.read_range == (0, pages, pages)
 
 
+@pytest.mark.parametrize("line", ["images=0", "images=1", "unit=micron"])
+def test_complete_one_page_imagej_file_opens(tmp_path, line):
+    p = tmp_path / "i.tif"
+    page = frames(1)[0]
+    write_imagej(p, page[None], line)
+    ds = TiffDataset(str(p))
+    np.testing.assert_array_equal(ds.get_scattering(num_frames=0), page)
+    assert ds.notes == []
+
+
+@pytest.mark.parametrize("compression", [None, "lzw"])
+def test_sparse_geotiff(tmp_path, compression):
+    p = tmp_path / "g.tif"
+    page = np.zeros((32, 32), np.uint16)
+    page[:, 16:] = 7
+    keys = (1, 1, 0, 1, 1024, 0, 1, 1)  # GeoKeyDirectory: a projected model
+    write_gray(
+        p,
+        page,
+        tile=(16, 16),
+        compression=compression,
+        metadata=None,
+        extratags=[
+            (33550, "d", 3, (1.0, 1.0, 0.0), True),
+            (33922, "d", 6, (0.0,) * 6, True),
+            (34735, "H", len(keys), keys, True),
+        ],
+    )
+    with tifffile.TiffFile(p, mode="r+") as tif:
+        tags = tif.pages[0].tags
+        for name in ("TileOffsets", "TileByteCounts"):  # as SPARSE_OK=YES writes it
+            value = tags[name].value
+            tags[name].overwrite((0, value[1], 0, value[3]))
+    with tifffile.TiffFile(p) as tif:
+        assert tif.series[0].kind == "geotiff"
+    np.testing.assert_array_equal(TiffDataset(str(p)).get_scattering(), page)
+
+
 def test_one_page_imagej_stack_that_reads_as_one_frame_is_noted(tmp_path):
     p = tmp_path / "i.tif"
     data = frames(3).astype(">u2")
