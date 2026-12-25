@@ -2546,10 +2546,12 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             # as "every target", so its detector gaps and the user's edits reach all.
             # A result file seeds its own mask, so it is named: the other targets
             # then get only the user's edits, not this file's exclusions.
-            seed, source = None, None
-            if not self._raw_source_path or self._raw_source_is_result:
-                seed = self.kernel.seed_mask
-                source = self.kernel.metadata.get("source_file")
+            seed = self.kernel.seed_mask
+            source = self.kernel.metadata.get("source_file")
+            if self._raw_source_path and (
+                not self._raw_source_is_result or seed is None
+            ):
+                seed, source = None, None
             self.mask_applied.emit(mask, seed, source)
             logger.info("Mask exported to viewer")
             self.status_bar.showMessage("Mask exported to XPCS Viewer")
