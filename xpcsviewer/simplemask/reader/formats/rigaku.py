@@ -79,9 +79,9 @@ def _read_word(f: BinaryIO, n: int) -> int:
     return int.from_bytes(word, "little")
 
 
-def _read_chunk(f: BinaryIO, lo: int, n: int) -> np.ndarray:
-    """Return ``n`` words of the open file from word ``lo``, as a writable array."""
-    words = np.empty(n, dtype="<u8")
+def _read_chunk(f: BinaryIO, lo: int, n: int, buffer: np.ndarray) -> np.ndarray:
+    """Read ``n`` words from word ``lo`` into ``buffer``; return the filled part."""
+    words = buffer[:n]
     f.seek(lo * _WORD_BYTES)
     if f.readinto(words) != words.nbytes:  # type: ignore[attr-defined]
         raise _short_read(f)
@@ -110,11 +110,12 @@ def _frame_index(
     frames: list[np.ndarray] = []
     starts: list[np.ndarray] = []
     previous = None  # frame of the last event of the chunk before
+    buffer = np.empty(min(_CHUNK_EVENTS, num_events), dtype="<u8")
     with open(fname, "rb") as f:
         for lo in range(0, num_events, _CHUNK_EVENTS):
             if check_cancelled is not None:
                 check_cancelled()
-            frame = _read_chunk(f, lo, min(_CHUNK_EVENTS, num_events - lo))
+            frame = _read_chunk(f, lo, min(_CHUNK_EVENTS, num_events - lo), buffer)
             frame >>= layout.frame_shift
             change = np.flatnonzero(frame[1:] != frame[:-1]) + 1
             if previous is None or frame[0] != previous:
@@ -206,12 +207,16 @@ class RigakuDataset(ScatteringDataset):
         begin, end = index.offset(begin_idx), index.offset(end_idx)
         rows, cols = self.det_size
         total = np.zeros(rows * cols, dtype=np.float64)
+        # two buffers per call: the load and preview threads run at once
+        buffer = np.empty(min(_CHUNK_EVENTS, end - begin), dtype="<u8")
+        pixels = np.empty_like(buffer)
         with open(self.fname, "rb") as f:
             for lo in range(begin, end, _CHUNK_EVENTS):
                 if check_cancelled is not None:
                     check_cancelled()
-                words = _read_chunk(f, lo, min(_CHUNK_EVENTS, end - lo))
-                pixel = words >> layout.index_shift
+                words = _read_chunk(f, lo, min(_CHUNK_EVENTS, end - lo), buffer)
+                pixel = pixels[: words.size]
+                np.right_shift(words, layout.index_shift, out=pixel)
                 pixel &= (1 << layout.index_bits) - 1
                 if self.index_offset:
                     # an index below the offset wraps to a huge one
@@ -223,7 +228,7 @@ class RigakuDataset(ScatteringDataset):
                     )
                 words &= (1 << layout.count_bits) - 1
                 total += np.bincount(
-                    pixel.view(np.int64), weights=words, minlength=total.size
+                    pixel.view("<i8"), weights=words, minlength=total.size
                 )
         self.assert_unchanged()
         return total
