@@ -160,7 +160,7 @@ def test_truncated_header_raises(make_imm, tail):
     path = make_imm(np.ones((1, 2, 2), np.uint16))
     with open(path, "ab") as f:
         f.write(b"\0" * tail)
-    with pytest.raises(OSError, match="truncated header"):
+    with pytest.raises(OSError, match="frame 1 has a truncated header"):
         ImmDataset(path)
 
 
@@ -216,6 +216,20 @@ def test_a_cancelled_average_clears_the_previous_range(make_imm):
     with pytest.raises(InterruptedError):
         ds.get_scattering(num_frames=0, check_cancelled=cancel)
     assert ds.read_range is None
+
+
+def test_a_file_cut_off_between_two_frame_reads_raises(make_imm):
+    path = make_imm(np.ones((2, 2, 2), np.uint16))
+    size, calls = os.path.getsize(path), []
+
+    def cut_before_frame_1():
+        calls.append(1)
+        if len(calls) == 2:  # frame 1 is already in the read buffer
+            os.truncate(path, size - 2)
+
+    ds = ImmDataset(path)
+    with pytest.raises(OSError, match="truncated"):
+        ds.get_scattering(num_frames=0, check_cancelled=cut_before_frame_1)
 
 
 def test_an_empty_frame_cut_off_after_indexing_raises(make_imm_raw):

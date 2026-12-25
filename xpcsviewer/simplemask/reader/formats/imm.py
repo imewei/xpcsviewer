@@ -111,10 +111,10 @@ class ImmDataset(ScatteringDataset):
             while pos < size:
                 f.seek(pos)
                 buf = f.read(IMM_HEADER.size)
-                if len(buf) < IMM_HEADER.size:
-                    raise OSError("IMM file is corrupted (truncated header)")
-                header = dict(zip(_IMM_FIELDNAMES, IMM_HEADER.unpack(buf), strict=True))
                 frame = f"IMM file is corrupted: frame {len(toc)}"
+                if len(buf) < IMM_HEADER.size:
+                    raise OSError(f"{frame} has a truncated header")
+                header = dict(zip(_IMM_FIELDNAMES, IMM_HEADER.unpack(buf), strict=True))
                 rows, cols = header["rows"], header["cols"]
                 if rows <= 0 or cols <= 0 or rows * cols > _MAX_PIXELS:
                     raise OSError(f"{frame} has invalid dimensions {rows} x {cols}")
@@ -143,8 +143,8 @@ class ImmDataset(ScatteringDataset):
         length = dlen * (_SPARSE_EVENT_BYTES if self.is_sparse else _DENSE_PIXEL_BYTES)
         f.seek(start)
         buf = f.read(length)
-        # The size check catches an empty frame that is gone: it reads 0 bytes either way.
-        if len(buf) != length or os.fstat(f.fileno()).st_size < start:
+        # The size too: an empty frame, or one still in the read buffer, can be gone.
+        if len(buf) != length or os.fstat(f.fileno()).st_size < start + length:
             raise OSError(f"IMM file is truncated at frame {index}")
         if not self.is_sparse:
             accum += np.frombuffer(buf, "<u2")
