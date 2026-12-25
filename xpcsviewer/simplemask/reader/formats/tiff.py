@@ -126,8 +126,8 @@ class TiffDataset(ScatteringDataset):
             with tifffile.TiffFile(fname) as tif:
                 with _logged_errors() as errors:
                     all_series = list(tif.series)  # tifffile builds them on use
-                if errors and tif.is_ome and all_series[0].kind != "ome":
-                    # the frames are in other files, and tifffile found none of them
+                if errors and tif.is_ome:
+                    # a missing file of the set can drop images or all of them
                     raise ValueError(errors[0])
                 if all_series:
                     series = all_series[0]

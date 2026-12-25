@@ -641,6 +641,26 @@ def test_ome_file_whose_frames_are_all_elsewhere_is_refused(tmp_path):
         TiffDataset(str(p))
 
 
+def test_ome_file_whose_first_image_is_missing_is_refused(tmp_path):
+    p = tmp_path / "two.ome.tif"
+    pixels = (
+        '<Pixels ID="Pixels:{0}" DimensionOrder="XYZCT" Type="uint16" SizeX="3" '
+        'SizeY="4" SizeZ="1" SizeC="1" SizeT="1"><Channel ID="Channel:{0}" '
+        'SamplesPerPixel="1"/><TiffData IFD="0" PlaneCount="1">{1}</TiffData></Pixels>'
+    )
+    absent = f'<UUID FileName="absent.ome.tif">{uuid.uuid4().urn}</UUID>'
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06" '
+        f'UUID="{uuid.uuid4().urn}">'
+        f'<Image ID="Image:0">{pixels.format(0, absent)}</Image>'
+        f'<Image ID="Image:1">{pixels.format(1, "")}</Image></OME>'
+    )
+    write_gray(p, np.ones((4, 3), np.uint16), description=xml, metadata=None)
+    with pytest.raises(ValueError, match="two.ome.tif.*failed to read"):
+        TiffDataset(str(p))
+
+
 def test_multi_file_ome_with_a_missing_file_is_refused(tmp_path):
     first, second = write_ome_pair(tmp_path)
     second.unlink()
