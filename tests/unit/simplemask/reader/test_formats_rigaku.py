@@ -661,8 +661,12 @@ def test_3m_path_through_a_symlinked_folder(make_rigaku_3m, tmp_path):
     symlink_or_skip(tmp_path / "home" / "link", tmp_path / "data" / "run")
     make_rigaku_3m(dict.fromkeys(range(6), [(0, 0, 5)]), name="data/s")
     make_rigaku_3m(dict.fromkeys(range(6), [(0, 0, 9)]), name="home/s")
-    ds = Rigaku3MDataset(str(tmp_path / "home/link/../s.bin.000"))  # data/s, not home/s
-    assert ds.get_scattering(num_frames=0)[0, 0] == 5
+    picked = str(tmp_path / "home/link/../s.bin.000")
+    # data/s where ".." follows the link; Windows drops "link/.." first: home/s
+    in_data = os.path.samefile(picked, tmp_path / "data/s.bin.000")
+    assert in_data or os.name == "nt"
+    image = Rigaku3MDataset(picked).get_scattering(num_frames=0)
+    assert np.unique(image[image > 0]).tolist() == [5 if in_data else 9]
 
 
 def test_3m_note_for_a_single_missing_frame(make_rigaku_3m):
