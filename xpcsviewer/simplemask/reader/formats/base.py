@@ -1,7 +1,6 @@
 """Abstract base class for low-level scattering-format loaders.
 
-A format loader turns a raw detector file (HDF5 today; IMM/Rigaku land in
-PR3) into a 2-D mean scattering image.
+A format loader turns a raw detector file into a 2-D mean scattering image.
 """
 
 from __future__ import annotations
