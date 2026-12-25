@@ -43,6 +43,8 @@ def assert_unchanged(path: str, revision: FileRevision) -> None:
     """Raise unless ``path`` still holds the data it had at ``revision``.
 
     Growth is allowed, so a file still being written can be read as indexed.
+    shortcut: a grown file is compared by its first KiB only, hash the indexed part
+    if some writer rewrites earlier frames while appending.
 
     Raises:
         OSError: The file is gone, replaced, shorter, or rewritten in place.
