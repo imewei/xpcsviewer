@@ -195,7 +195,7 @@ class TiffDataset(ScatteringDataset):
                         files.append(str(index))
                     if not plain and any(0 in page.dataoffsets for page in pages):
                         raise ValueError("a frame points into the file header")
-                bad_imagej, unread = False, 0
+                bad_imagej, unread, declared = False, 0, 0
                 if all_series and plain:
                     _check_chain(tif)
                     for page in pages:
@@ -209,6 +209,8 @@ class TiffDataset(ScatteringDataset):
                         and len(tif.pages) == 1
                         and series.kind in ("generic", "uniform")
                     )
+                    if series.kind == "imagej" and len(tif.pages) == 1:
+                        declared = int((tif.imagej_metadata or {}).get("images", 0))
                     # a description can list fewer pages than the file holds
                     if series.kind in ("ome", "imagej"):
                         read = {
@@ -265,6 +267,12 @@ class TiffDataset(ScatteringDataset):
             self.notes.append(
                 f"TIFF file has {len(all_series) - 1} further image series; "
                 "they were ignored."
+            )
+        if declared > (self.frame_count or 1):
+            # frames after the first are found only by "slices" or the like
+            self.notes.append(
+                f"The ImageJ description declares {declared} images; "
+                f"{self.frame_count or 1} was read."
             )
         if unread > 0:
             self.notes.append(

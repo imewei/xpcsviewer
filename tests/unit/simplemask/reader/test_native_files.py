@@ -630,6 +630,24 @@ def test_imagej_frames_are_counted_by_their_pages(tmp_path, pages, lines):
     assert ds.read_range == (0, pages, pages)
 
 
+def test_one_page_imagej_stack_that_reads_as_one_frame_is_noted(tmp_path):
+    p = tmp_path / "i.tif"
+    data = frames(3).astype(">u2")
+    description = "ImageJ=1.53t\nimages=3\n"  # no slices, channels or frames
+    write_gray(
+        p,
+        data[0],
+        byteorder=">",
+        metadata=None,
+        description=description,
+        software=False,
+    )
+    p.write_bytes(p.read_bytes() + data[1:].tobytes())
+    ds = TiffDataset(str(p))
+    np.testing.assert_array_equal(ds.get_scattering(), data[0])  # as upstream
+    assert ds.notes == ["The ImageJ description declares 3 images; 1 was read."]
+
+
 def test_longer_whole_volume_is_refused(tmp_path, monkeypatch):
     p = tmp_path / "v.tif"
     write_gray(p, frames(3), volumetric=True)
