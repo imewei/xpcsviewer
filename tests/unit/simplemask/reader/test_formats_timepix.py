@@ -2,6 +2,7 @@
 
 import os
 import sys
+import types
 
 import numpy as np
 import pytest
@@ -73,37 +74,53 @@ def test_read_arguments_and_cancel_reach_the_package(fake_timepix, tmp_path):
     seen = []
     fake_timepix(
         det_size=(2, 3),
-        get_scattering=lambda self, *a: seen.append(a) or IMAGE,
+        get_scattering=lambda self, *a, **k: seen.append((a, k)) or IMAGE,
     )
     ds = get_format_loader(_touch(tmp_path))
     ds.get_scattering(5, 2, 1, check_cancelled=lambda: seen.append("checked"))
-    assert seen == ["checked", (5, 2, 1)]
+    # by name and without num_processes, the only call upstream makes
+    assert seen == ["checked", ((), {"begin_idx": 2, "num_frames": 5})]
 
 
 @pytest.mark.parametrize(
     "returned",
     [
         np.ones((1, 2, 3)),
-        np.ones((3, 2)),
         np.ones(6),
-        np.ones((1, 3)),
         np.ones((2, 3), np.complex128),
         None,
     ],
 )
 def test_wrong_image_is_refused(fake_timepix, tmp_path, returned):
-    fake_timepix(det_size=(2, 3), get_scattering=lambda self, *a: returned)
+    fake_timepix(det_size=(2, 3), get_scattering=lambda self, **k: returned)
     ds = get_format_loader(_touch(tmp_path))
     shape = str(np.shape(returned)).replace("(", r"\(").replace(")", r"\)")
-    with pytest.raises(RawDataReadError, match=rf"a\.tpx.*{shape}.*\(2, 3\)"):
+    with pytest.raises(RawDataReadError, match=rf"a\.tpx.*{shape}"):
         ds.get_scattering(num_frames=0)
 
 
 def test_load_names_the_file_once(fake_timepix, tmp_path):
-    fake_timepix(det_size=(2, 3), get_scattering=lambda self, *a: np.ones((3, 2)))
+    fake_timepix(det_size=(2, 3), get_scattering=lambda self, **k: np.ones(6))
     with pytest.raises(RawDataReadError) as exc:
         load_raw_average(_touch(tmp_path), "APS_8IDI", num_frames=0)
     assert str(exc.value).count("failed to read raw data file") == 1
+
+
+def test_image_size_comes_from_the_image(fake_timepix, tmp_path):
+    fake_timepix(det_size=(2, 3), get_scattering=lambda self, **k: np.ones((3, 2)))
+    path = _touch(tmp_path)
+    out = load_raw_average(path, "APS_8IDI", num_frames=0)  # as upstream
+    assert out["scattering"].shape == (3, 2)
+    assert out["metadata"]["shape"] == (3, 2)
+    ds = get_format_loader(path)
+    ds.get_scattering()
+    assert ds.det_size == (3, 2)
+
+
+def test_broken_package_says_why(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "timepix_dataset", types.ModuleType("x"))
+    with pytest.raises(ImportError, match="to be installed .*timepix_dataset.dataset"):
+        get_format_loader(_touch(tmp_path))
 
 
 def test_loader_keywords_are_ignored(fake_timepix, tmp_path):
@@ -113,7 +130,7 @@ def test_loader_keywords_are_ignored(fake_timepix, tmp_path):
 
 
 def test_image_must_be_two_dimensional(fake_timepix, tmp_path):
-    fake_timepix(det_size=(6,), get_scattering=lambda self, *a: np.ones(6))
+    fake_timepix(det_size=(6,), get_scattering=lambda self, **k: np.ones(6))
     ds = get_format_loader(_touch(tmp_path))
     with pytest.raises(RawDataReadError, match=r"shape \(6,\)"):
         ds.get_scattering(num_frames=0)
@@ -157,7 +174,7 @@ def test_file_changed_during_the_read(fake_timepix, tmp_path, changed, when):
     first = _touch(tmp_path, "a.tpx.000")
     _touch(tmp_path, "a.tpx.001")
 
-    def rewrite(self, *args):
+    def rewrite(self, *args, **kwargs):
         (tmp_path / changed).write_bytes(b"new")
         return IMAGE if when == "get_scattering" else None  # __init__ returns None
 
@@ -170,7 +187,7 @@ def test_file_changed_during_the_read(fake_timepix, tmp_path, changed, when):
 def test_growing_file_is_read(fake_timepix, tmp_path):
     path = _touch(tmp_path)
 
-    def grow(self, *args):
+    def grow(self, *args, **kwargs):
         with open(path, "ab") as f:
             f.write(b"more")
         return IMAGE

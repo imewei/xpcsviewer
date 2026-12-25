@@ -47,7 +47,8 @@ class TimepixDataset(ScatteringDataset):
             from timepix_dataset.dataset import TimepixRawDataset
         except ImportError as err:
             raise ImportError(
-                "Timepix files require the 'timepix_dataset' package to be installed"
+                "Timepix files require the 'timepix_dataset' package to be installed "
+                f"({err})"
             ) from err
         # The package may read the whole numbered set, and cannot be asked.
         self.backing_files = _numbered_set(fname)
@@ -74,26 +75,26 @@ class TimepixDataset(ScatteringDataset):
     ) -> np.ndarray:
         """Return the package's mean image as float64. See the base class.
 
+        ``num_processes`` is not passed on: upstream calls the package with the
+        frame range alone, by name. The size of the image is the detector size.
+
         Raises:
             OSError: A file of the set changed while the package read it.
-            RawDataReadError: The package did not return a real ``det_size`` image.
+            RawDataReadError: The package did not return a real 2-D image.
         """
         if check_cancelled is not None:
             check_cancelled()
-        image = self._inner.get_scattering(num_frames, begin_idx, num_processes)
+        image = self._inner.get_scattering(begin_idx=begin_idx, num_frames=num_frames)
         for path, revision in self._revisions.items():
             assert_unchanged(path, revision)
         image = np.asarray(image)
-        if (
-            image.ndim != 2
-            or image.shape != self.det_size
-            or image.dtype.kind not in "biuf"
-        ):
+        if image.ndim != 2 or image.dtype.kind not in "biuf":
             raise RawDataReadError(
                 self.fname,
                 ValueError(
                     f"timepix_dataset returned {image.dtype} data of shape "
-                    f"{image.shape}, expected a real image of shape {self.det_size}"
+                    f"{image.shape}, expected a real 2-D image"
                 ),
             )
+        self.det_size = image.shape
         return image.astype(np.float64)
