@@ -197,11 +197,15 @@ def test_damaged_strip_table_is_refused(tmp_path, rows, offsets, counts, compres
         TiffDataset(str(p))
 
 
-def test_strips_that_start_in_the_header_are_refused(tmp_path):
+@pytest.mark.parametrize(
+    ("rows", "offsets", "bigtiff"),
+    [(2, (0, 12), False), (4, 4, False), (2, (4, 16), False), (4, 8, True)],
+)
+def test_strips_that_start_in_the_header_are_refused(tmp_path, rows, offsets, bigtiff):
     p = tmp_path / "z.tif"
-    write_gray(p, np.ones((4, 3), np.uint16), rowsperstrip=2)
+    write_gray(p, np.ones((4, 3), np.uint16), rowsperstrip=rows, bigtiff=bigtiff)
     with tifffile.TiffFile(p, mode="r+") as tif:
-        tif.pages[0].tags["StripOffsets"].overwrite((0, 12))
+        tif.pages[0].tags["StripOffsets"].overwrite(offsets)
     with pytest.raises(ValueError, match="z.tif.*strip"):
         TiffDataset(str(p))
 
@@ -277,6 +281,24 @@ def test_ome_pages_with_mixed_compression(tmp_path):
     ds = TiffDataset(str(p))
     assert ds.frame_count == 3
     np.testing.assert_array_equal(ds.get_scattering(num_frames=0), stack.mean(0))
+
+
+def test_ome_stack_with_a_small_compressed_last_page(tmp_path):
+    p = tmp_path / "m.tif"
+    stack = np.zeros((2, 64, 64), np.uint16)
+    stack[0] = 7
+    with tifffile.TiffWriter(p) as writer:
+        for k, page in enumerate(stack):
+            writer.write(
+                page,
+                photometric="minisblack",
+                metadata=None,
+                compression="zlib" if k else None,
+                description=ome_xml(64, 64, 2) if k == 0 else None,
+                contiguous=False,
+            )
+    ds = TiffDataset(str(p))
+    np.testing.assert_array_equal(ds.get_scattering(num_frames=0), 3.5)
 
 
 def test_later_page_with_strips_in_another_order(tmp_path):

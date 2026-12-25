@@ -43,9 +43,24 @@ def _check_chain(tif: tifffile.TiffFile) -> None:
         raise ValueError("the file is cut off")
 
 
-def _is_stub(page: tifffile.TiffPage | tifffile.TiffFrame) -> bool:
-    """Return whether tifffile assumes that a page is laid out like the first one."""
-    return isinstance(page, tifffile.TiffFrame) and not page.is_virtual
+@contextlib.contextmanager
+def _own_page(
+    page: tifffile.TiffPage | tifffile.TiffFrame,
+) -> Iterator[tifffile.TiffPage | tifffile.TiffFrame]:
+    """Open the page's file and give the page with the layout it has itself.
+
+    tifffile assumes that later pages are laid out like the first one, and closes
+    the other files of a set.
+    """
+    handle = page.parent.filehandle
+    closed = handle.closed
+    handle.open()
+    try:
+        stub = isinstance(page, tifffile.TiffFrame) and not page.is_virtual
+        yield page.aspage() if stub else page
+    finally:
+        if closed:
+            handle.close()
 
 
 def _check_stored(
@@ -59,12 +74,12 @@ def _check_stored(
     size = page.parent.filehandle.size
     if any(o + n > size for o, n in zip(offsets, counts, strict=False)):
         raise ValueError("image data is cut off")
+    if any(0 < o < (16 if page.parent.is_bigtiff else 8) for o in offsets):
+        raise ValueError("the strip table points into the file header")
     if not needed:
         return
     if not any(offsets):
         raise ValueError("image data is missing from the strip table")
-    if _is_stub(page):
-        return  # its own layout is not known before it is read
     keyframe = page.keyframe
     assert keyframe is not None  # set for every page of a series
     segments = math.prod(keyframe.chunked)
@@ -152,8 +167,10 @@ class TiffDataset(ScatteringDataset):
                     main = tif.filehandle.path
                     _check_chain(tif)
                     for page in pages:
-                        _check_stored(page)
-                    _check_stored(tif.pages[len(tif.pages) - 1], needed=False)
+                        with _own_page(page) as own:
+                            _check_stored(own)
+                    with _own_page(tif.pages[len(tif.pages) - 1]) as own:
+                        _check_stored(own, needed=False)
                     # a cut ImageJ stack with one page entry reads as its first frame
                     bad_imagej = (
                         tif.is_imagej
@@ -236,17 +253,9 @@ class TiffDataset(ScatteringDataset):
                     check_cancelled()
                 page = series.pages[index]
                 assert page is not None  # refused at construction
-                handle = page.parent.filehandle
-                sibling = handle.closed  # tifffile closes the other files of a set
-                handle.open()
-                try:
-                    if _is_stub(page):
-                        page = page.aspage()
-                    _check_stored(page)
-                    frame = page.asarray(maxworkers=1)
-                finally:
-                    if sibling:
-                        handle.close()
+                with _own_page(page) as own:
+                    _check_stored(own)
+                    frame = own.asarray(maxworkers=1)
                 if frame.shape[-2:] != self.det_size:
                     raise ValueError(f"frame {index} has shape {frame.shape}")
                 total += frame.reshape(self.det_size)
