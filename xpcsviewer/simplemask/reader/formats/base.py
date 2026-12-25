@@ -49,7 +49,7 @@ class ScatteringDataset(abc.ABC):
     @abc.abstractmethod
     def get_scattering(
         self,
-        num_frames: int = -1,
+        num_frames: int | None = -1,
         begin_idx: int = 0,
         num_processes: int | None = None,
         *,

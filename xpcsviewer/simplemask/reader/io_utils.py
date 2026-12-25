@@ -25,13 +25,21 @@ from xpcsviewer.utils.process_pool import create_pool, worker_count
 logger = logging.getLogger(__name__)
 
 
-def file_revision(path: str) -> tuple[int, int, int, int]:
-    """Return ``(st_dev, st_ino, st_size, st_mtime_ns)`` for `assert_unchanged`."""
-    st = os.stat(path)
-    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+FileRevision = tuple[int, int, int, int, bytes]
 
 
-def assert_unchanged(path: str, revision: tuple[int, int, int, int]) -> None:
+def file_revision(path: str) -> FileRevision:
+    """Return ``(st_dev, st_ino, st_size, st_mtime_ns, first KiB)`` of ``path``.
+
+    The first KiB tells a file that grew from one overwritten by a longer file.
+    """
+    with open(path, "rb") as f:
+        head = f.read(1024)
+        st = os.stat(path)
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, head
+
+
+def assert_unchanged(path: str, revision: FileRevision) -> None:
     """Raise unless ``path`` still holds the data it had at ``revision``.
 
     Growth is allowed, so a file still being written can be read as indexed.
@@ -40,8 +48,8 @@ def assert_unchanged(path: str, revision: tuple[int, int, int, int]) -> None:
         OSError: The file is gone, replaced, shorter, or rewritten in place.
     """
     now = file_revision(path)
-    grown = now[:2] == revision[:2] and now[2] > revision[2]
-    if now != revision and not grown:
+    same_start = now[:2] == revision[:2] and now[4].startswith(revision[4])
+    if now != revision and not (same_start and now[2] > revision[2]):
         raise OSError(f"{os.path.basename(path)} changed while being read; reopen it")
 
 
@@ -380,7 +388,7 @@ def average_frames_parallel(
     file_path: str,
     dataset_name: str = "/entry/data/data",
     start_frame: int = 0,
-    num_frames: int = -1,
+    num_frames: int | None = -1,
     chunk_size: int = 32,
     num_processes: int | None = None,
     *,

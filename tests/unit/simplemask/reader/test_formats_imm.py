@@ -218,6 +218,14 @@ def test_a_cancelled_average_clears_the_previous_range(make_imm):
     assert ds.read_range is None
 
 
+def test_a_file_overwritten_by_a_longer_one_raises(make_imm):
+    path = make_imm(np.ones((1, 1, 4), np.uint16))
+    ds = ImmDataset(path)
+    make_imm(np.ones((2, 2, 2), np.uint16))  # same path and inode, larger
+    with pytest.raises(OSError, match="changed while being read"):
+        ds.get_scattering(num_frames=0)
+
+
 @pytest.mark.parametrize("change", ["cut", "replace"])
 def test_a_file_changed_after_indexing_raises(make_imm, change):
     path = make_imm(np.ones((2, 1, 4), np.uint16))
