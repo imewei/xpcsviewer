@@ -5,6 +5,7 @@ import shutil
 import struct
 import uuid
 import warnings
+import weakref
 
 import numpy as np
 import pytest
@@ -136,15 +137,44 @@ def test_complex_pixels_refused(tmp_path):
         TiffDataset(str(p))
 
 
+def test_rgb_labelled_as_frames_is_refused(tmp_path):
+    p = tmp_path / "c.tif"
+    tifffile.imwrite(
+        p,
+        np.zeros((3, 4, 3), np.uint8),
+        photometric="rgb",
+        planarconfig="separate",
+        metadata={"axes": "CYX"},
+    )
+    with pytest.raises(ValueError, match="unsupported TIFF layout: .*RGB"):
+        TiffDataset(str(p))
+
+
+@pytest.mark.parametrize("compression", [None, "lzw"])
+def test_strip_without_a_byte_count(tmp_path, compression):
+    p = tmp_path / "z.tif"
+    write_gray(p, np.ones((4, 3), np.uint16), compression=compression)
+    with tifffile.TiffFile(p, mode="r+") as tif:
+        tif.pages[0].tags["StripByteCounts"].overwrite(0)
+    if compression is None:  # the size follows from the shape
+        assert TiffDataset(str(p)).get_scattering()[0, 0] == 1
+    else:  # tifffile would return zeros
+        with pytest.raises(ValueError, match="z.tif.*no byte count"):
+            TiffDataset(str(p))
+
+
 def test_reads_only_requested_pages_one_at_a_time(tmp_path, monkeypatch):
     p = tmp_path / "s.tif"
     write_gray(p, np.ones((6, 4, 3), np.uint16))
-    decoded, asked = [], []
+    decoded, asked, frames_out = [], [], []
     for cls in (tifffile.TiffPage, tifffile.TiffFrame):
 
         def spy(self, *a, _real=cls.asarray, **k):
+            assert all(ref() is None for ref in frames_out)  # one frame in memory
             decoded.append(self.index)
-            return _real(self, *a, **k)
+            frame = _real(self, *a, **k)
+            frames_out.append(weakref.ref(frame))
+            return frame
 
         monkeypatch.setattr(cls, "asarray", spy)
 

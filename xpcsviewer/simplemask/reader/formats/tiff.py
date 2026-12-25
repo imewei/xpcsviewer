@@ -39,6 +39,11 @@ def _check_stored(
     ends = map(sum, zip(page.dataoffsets, page.databytecounts, strict=False))
     if (needed and not page.dataoffsets) or max(ends, default=0) > size:
         raise ValueError("image data is cut off")
+    segments = zip(page.dataoffsets, page.databytecounts, strict=False)
+    # offset and count both 0 is a legal empty segment
+    lost = any(offset and not count for offset, count in segments)
+    if lost and page.keyframe is not None and page.keyframe.compression != 1:
+        raise ValueError("compressed image data has no byte count")
 
 
 class TiffDataset(ScatteringDataset):
@@ -57,6 +62,7 @@ class TiffDataset(ScatteringDataset):
                 if all_series:
                     series = all_series[0]
                     axes, shape, dtype = series.axes, series.shape, series.dtype
+                    rgb = series.keyframe.photometric == tifffile.PHOTOMETRIC.RGB
                     pages = [page for page in series.pages if page is not None]
                     if len(pages) != len(series.pages):
                         raise ValueError("frames are missing")
@@ -93,9 +99,10 @@ class TiffDataset(ScatteringDataset):
                 f"cannot read TIFF file {fname}: "
                 "its ImageJ description does not match the data"
             )
-        if len(shape) not in (2, 3) or not axes.endswith("YX") or "S" in axes:
+        if rgb or len(shape) not in (2, 3) or not axes.endswith("YX") or "S" in axes:
             raise ValueError(
-                f"unsupported TIFF layout: axes {axes!r}, shape {shape} in {fname}"
+                f"unsupported TIFF layout: axes {axes!r}, shape {shape}"
+                f"{', RGB' if rgb else ''} in {fname}"
             )
         if dtype.kind not in "biuf":
             raise ValueError(f"unsupported TIFF pixel type {dtype} in {fname}")
@@ -152,6 +159,7 @@ class TiffDataset(ScatteringDataset):
                 if frame.shape[-2:] != self.det_size:
                     raise ValueError(f"frame {index} has shape {frame.shape}")
                 total += frame.reshape(self.det_size)
+                del frame  # before the next one is decoded
             return total
         if check_cancelled is not None:
             check_cancelled()
