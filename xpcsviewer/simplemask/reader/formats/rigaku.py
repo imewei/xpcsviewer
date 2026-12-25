@@ -114,7 +114,7 @@ def _frame_index(
     if cached is not None:
         return cached
 
-    num_events = revision[2] // _WORD_BYTES
+    num_events = revision.identity.size // _WORD_BYTES
     frames: list[np.ndarray] = []
     starts: list[np.ndarray] = []
     previous = None  # frame of the last event of the chunk before
@@ -208,7 +208,7 @@ class RigakuDataset(_RigakuStack):
         self.det_size = layout.module_shape
         self.default_frame_average = _DEFAULT_FRAME_AVERAGE
         self.revision = file_revision(fname)
-        size = self.revision[2]
+        size = self.revision.identity.size
         if size < _WORD_BYTES:
             raise ValueError(f"{fname} is smaller than one 8-byte event")
         self.num_events = size // _WORD_BYTES
@@ -221,7 +221,7 @@ class RigakuDataset(_RigakuStack):
             last = _read_word(f, self.num_events - 1)
         assert_unchanged(fname, self.revision)
         # the first event is in the revision's first KiB
-        first = int.from_bytes(self.revision[4][:_WORD_BYTES], "little")
+        first = int.from_bytes(self.revision.head[:_WORD_BYTES], "little")
         first_index = (first >> layout.index_shift) & ((1 << layout.index_bits) - 1)
         self.index_offset = (
             _MODULE_INDEX_OFFSET if first_index >= _MODULE_INDEX_OFFSET else 0

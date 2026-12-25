@@ -14,29 +14,35 @@ import logging
 import os
 import posixpath
 from collections.abc import Callable, Iterable
-from typing import cast
+from typing import NamedTuple, cast
 
 import h5py
 import hdf5plugin  # noqa: F401  # registers HDF5 compression plugins
 import numpy as np
 
+from xpcsviewer.utils.atomic_publish import FileIdentity, file_identity
 from xpcsviewer.utils.process_pool import create_pool, worker_count
 
 logger = logging.getLogger(__name__)
 
 
-FileRevision = tuple[int, int, int, int, bytes]
+class FileRevision(NamedTuple):
+    """The package's file identity plus the first KiB of the file."""
+
+    identity: FileIdentity
+    head: bytes
 
 
 def file_revision(path: str) -> FileRevision:
-    """Return ``(st_dev, st_ino, st_size, st_mtime_ns, first KiB)`` of ``path``.
+    """Return the revision of ``path`` that ``assert_unchanged`` compares with.
 
     The first KiB tells a file that grew from one overwritten by a longer file.
     """
-    st = os.stat(path)
     with open(path, "rb") as f:
-        head = f.read(min(1024, st.st_size))  # not what was appended since
-    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, head
+        identity = file_identity(f.fileno())
+        assert identity is not None  # the file is open
+        head = f.read(min(1024, identity.size))  # not what was appended since
+    return FileRevision(identity, head)
 
 
 def assert_unchanged(path: str, revision: FileRevision) -> None:
@@ -50,8 +56,9 @@ def assert_unchanged(path: str, revision: FileRevision) -> None:
         OSError: The file is gone, replaced, shorter, or rewritten in place.
     """
     now = file_revision(path)
-    same_start = now[:2] == revision[:2] and now[4].startswith(revision[4])
-    if now != revision and not (same_start and now[2] > revision[2]):
+    new, old = now.identity, revision.identity
+    grown = (new.dev, new.ino) == (old.dev, old.ino) and new.size > old.size
+    if now != revision and not (grown and now.head.startswith(revision.head)):
         raise OSError(f"{os.path.basename(path)} changed while being read; reopen it")
 
 

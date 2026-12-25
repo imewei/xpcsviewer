@@ -1,6 +1,7 @@
 """Unit tests for reader/io_utils.py frame-range resolution and averaging."""
 
 import os
+import time
 from pathlib import Path
 
 import h5py
@@ -559,6 +560,18 @@ class TestFileRevision:
             f.write(b"9")
         io_utils.assert_unchanged(str(path), revision)
 
+    @pytest.mark.skipif(os.name == "nt", reason="Windows has no inode change time")
+    def test_rewrite_with_the_timestamp_put_back(self, tmp_path):
+        path = tmp_path / "a.bin"
+        path.write_bytes(bytes(4096))
+        before = path.stat()
+        revision = io_utils.file_revision(str(path))
+        time.sleep(0.05)  # past one tick of the clock behind the change time
+        path.write_bytes(bytes(4095) + b"1")  # behind the first KiB
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        with pytest.raises(OSError, match="changed while being read"):
+            io_utils.assert_unchanged(str(path), revision)
+
     @pytest.mark.parametrize("append", ["before stat", "after stat"])
     def test_append_while_the_revision_is_taken(self, tmp_path, monkeypatch, append):
         path, real_stat, calls = self._file(tmp_path), os.stat, []
@@ -573,7 +586,7 @@ class TestFileRevision:
 
         monkeypatch.setattr(io_utils.os, "stat", stat_with_append)
         revision = io_utils.file_revision(str(path))
-        assert len(revision[4]) == revision[2]
+        assert len(revision.head) == revision.identity.size
         io_utils.assert_unchanged(str(path), revision)
 
     @pytest.mark.parametrize("change", ["shorter", "rewritten", "replaced"])
@@ -583,7 +596,7 @@ class TestFileRevision:
         if change == "shorter":
             os.truncate(path, 4)
         elif change == "rewritten":  # same size, newer time
-            os.utime(path, ns=(0, revision[3] + 1))
+            os.utime(path, ns=(0, revision.identity.mtime_ns + 1))
         else:
             os.replace(self._file(tmp_path, "b.bin"), path)
         with pytest.raises(OSError, match="a.bin changed while being read"):

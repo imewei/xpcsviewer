@@ -106,7 +106,7 @@ class ImmDataset(ScatteringDataset):
         toc: list[tuple[int, int]] = []
         first: tuple[int, int, bool] | None = None
         with open(self.fname, "rb") as f:
-            size = self._revision[2]
+            size = self._revision.identity.size
             pos = 0
             while pos < size:
                 f.seek(pos)
