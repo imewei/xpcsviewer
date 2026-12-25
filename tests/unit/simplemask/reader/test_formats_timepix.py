@@ -90,6 +90,7 @@ def test_read_arguments_and_cancel_reach_the_package(fake_timepix, tmp_path):
     [
         np.ones((1, 2, 3)),
         np.ones(6),
+        np.ones((0, 3)),
         np.ones((2, 3), np.complex128),
         None,
     ],

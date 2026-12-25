@@ -86,12 +86,12 @@ class TimepixDataset(ScatteringDataset):
             check_cancelled()
         image = self._inner.get_scattering(begin_idx=begin_idx, num_frames=num_frames)
         image = np.asarray(image)
-        if image.ndim != 2 or image.dtype.kind not in "biuf":
+        if image.ndim != 2 or not image.size or image.dtype.kind not in "biuf":
             raise RawDataReadError(
                 self.fname,
                 ValueError(
                     f"timepix_dataset returned {image.dtype} data of shape "
-                    f"{image.shape}, expected a real 2-D image"
+                    f"{image.shape}, expected a nonempty real 2-D image"
                 ),
             )
         # copied before the check: the package may return a view of the file
