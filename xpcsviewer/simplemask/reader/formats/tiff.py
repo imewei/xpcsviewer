@@ -111,11 +111,26 @@ def _check_ndtiff_index(data: bytes) -> None:
         raise ValueError("NDTiff.index is cut off")
 
 
-def _sources(series: tifffile.TiffPageSeries) -> list[tuple[str, Any, Any]]:
+def _pages(series: tifffile.TiffPageSeries) -> list[Any]:
+    """Return the pages of a series.
+
+    An ImageJ stack can be stored whole behind its first page. tifffile then lists
+    whatever pages follow in the file as its frames; they are left out here.
+    """
+    start = series.dataoffset if series.kind == "imagej" else None
+    if start is not None and len(series.pages) > 1:
+        first, second = series.pages[0], series.pages[1]
+        assert first is not None and second is not None  # it has a dataoffset
+        if second.dataoffsets[:1] != (start + first.nbytes,):
+            return [first]
+    return list(series.pages)
+
+
+def _sources(pages: list[Any]) -> list[tuple[str, Any, Any]]:
     """Return the file and place of each page; a set can have several files."""
     return [
         (page.parent.filehandle.path, page.offset, page.dataoffsets)
-        for page in series.pages
+        for page in pages
         if page is not None
     ]
 
@@ -176,8 +191,10 @@ class TiffDataset(ScatteringDataset):
                     series = all_series[0]
                     axes, shape, dtype = series.axes, series.shape, series.dtype
                     photometric = series.keyframe.photometric
-                    pages = [page for page in series.pages if page is not None]
-                    if len(pages) != len(series.pages):
+                    every = [_pages(each) for each in all_series]
+                    found = every[0]
+                    pages = [page for page in found if page is not None]
+                    if len(pages) != len(found):
                         raise ValueError("frames are missing")
                     self._kind = series.kind
                     plain = series.kind in _PLAIN
@@ -186,8 +203,8 @@ class TiffDataset(ScatteringDataset):
                     samples = series.keyframe.samplesperpixel if plain else 1
                     # pages in other files can change while this one does not
                     self._is_set = tif.is_ome or not plain
-                    self._sources = _sources(series)
-                    files = [source[0] for s in all_series for source in _sources(s)]
+                    self._sources = _sources(found)
+                    files = [source[0] for each in every for source in _sources(each)]
                     main = tif.filehandle.path
                     if series.kind == "ndtiff":
                         index = Path(main).with_name("NDTiff.index")
@@ -222,8 +239,8 @@ class TiffDataset(ScatteringDataset):
                     described = series.kind in ("ome", "imagej")
                     read = {
                         (page.offset, page.index)
-                        for other in all_series
-                        for page in other.pages
+                        for other in every
+                        for page in other
                         if page is not None and page.parent is tif
                     }
                     for page in tif.pages:
@@ -343,7 +360,7 @@ class TiffDataset(ScatteringDataset):
                 # only an OME file can have pages in other files
                 now = tif.series[0]
                 if now.kind != self._kind or (
-                    self._is_set and _sources(now) != self._sources
+                    self._is_set and _sources(_pages(now)) != self._sources
                 ):
                     self._assert_unchanged()  # names the file if one was rewritten
                     raise OSError(

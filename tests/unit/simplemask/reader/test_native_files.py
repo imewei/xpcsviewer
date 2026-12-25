@@ -706,6 +706,27 @@ def append_directory(path, *tags):
     path.write_bytes(data)
 
 
+@pytest.mark.parametrize("n", [2, 3])
+@pytest.mark.parametrize("further", [1, 2])
+def test_images_after_a_one_block_imagej_stack_are_not_frames(tmp_path, n, further):
+    p = tmp_path / "i.tif"
+    stack = frames(n, (4, 5)).astype("<u2")
+    write_gray(p, stack, imagej=True, truncate=True, byteorder="<")
+    for value in range(101, 101 + further):
+        start = p.stat().st_size
+        p.write_bytes(p.read_bytes() + np.full((4, 5), value, "<u2").tobytes())
+        size = [(256, 5), (257, 4), (258, 16), (259, 1), (262, 1)]
+        append_directory(p, *size, (273, start), (277, 1), (278, 4), (279, 40))
+    ds = TiffDataset(str(p))
+    assert ds.frame_count == n
+    np.testing.assert_array_equal(ds.get_scattering(num_frames=0), stack.mean(0))
+    np.testing.assert_array_equal(ds.get_frames_mean(1, 2), stack[1])
+    np.testing.assert_array_equal(tifffile.imread(p), stack)  # what upstream reads
+    assert ds.notes == [
+        f"TIFF pages not in the file's description were not read: {further}."
+    ]
+
+
 @pytest.mark.parametrize("tag", ["ImageWidth", "ImageLength"])
 def test_page_that_the_library_leaves_out_is_noted(tmp_path, tag):
     p = tmp_path / "m.tif"
