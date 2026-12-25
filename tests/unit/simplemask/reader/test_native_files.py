@@ -641,13 +641,13 @@ def test_ome_file_whose_frames_are_all_elsewhere_is_refused(tmp_path):
         TiffDataset(str(p))
 
 
-def write_ome_images(path, *references):
+def write_ome_images(path, *references, ifds=(0, 0)):
     """One local page and one OME image for each reference."""
     images = "".join(
         f'<Image ID="Image:{k}"><Pixels ID="Pixels:{k}" DimensionOrder="XYZCT" '
         'Type="uint16" SizeX="3" SizeY="4" SizeZ="1" SizeC="1" SizeT="1">'
         f'<Channel ID="Channel:{k}" SamplesPerPixel="1"/>'
-        f'<TiffData IFD="0" PlaneCount="1">{reference}</TiffData></Pixels></Image>'
+        f'<TiffData IFD="{ifds[k]}" PlaneCount="1">{reference}</TiffData></Pixels></Image>'
         for k, reference in enumerate(references)
     )
     xml = (
@@ -685,6 +685,31 @@ def test_ome_file_that_arrives_later_is_not_mixed_in(tmp_path):
     with pytest.raises(OSError, match="files of position.ome.tif changed; reopen"):
         ds.get_scattering()
     assert TiffDataset(str(p)).get_scattering()[0, 0] == 9
+
+
+def test_ome_file_that_grows_does_not_switch_the_image(tmp_path):
+    p, other = tmp_path / "a.ome.tif", tmp_path / "b.ome.tif"
+    other_id = uuid.uuid4().urn
+    description = ome_xml(3, 4, 1).replace(" xmlns", f' UUID="{other_id}" xmlns')
+    with tifffile.TiffWriter(other) as writer:  # the last link lies past the first KiB
+        for _ in range(8):
+            writer.write(
+                np.ones((4, 3), np.uint16),
+                photometric="minisblack",
+                metadata=None,
+                contiguous=False,
+                description=description,
+            )
+    reference = f'<UUID FileName="b.ome.tif">{other_id}</UUID>'
+    write_ome_images(p, reference, reference, ifds=(8, 0))
+    ds = TiffDataset(str(p))
+    assert ds.get_scattering()[0, 0] == 1
+    with tifffile.TiffWriter(other, append="force") as writer:
+        writer.write(
+            np.full((4, 3), 9, np.uint16), photometric="minisblack", metadata=None
+        )
+    with pytest.raises(OSError, match="files of a.ome.tif changed; reopen"):
+        ds.get_scattering()
 
 
 def test_file_of_an_ignored_ome_image_is_listed(tmp_path):

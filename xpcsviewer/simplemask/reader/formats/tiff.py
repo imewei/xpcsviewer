@@ -7,7 +7,7 @@ import logging
 import math
 import struct
 import threading
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -79,12 +79,13 @@ def _check_stored(
         raise ValueError("the strip table has an entry without its offset or size")
 
 
-def _files(all_series: Sequence[tifffile.TiffPageSeries]) -> list[str]:
-    """Return the files that hold the pages; an OME set can have several."""
-    pages = (page for series in all_series for page in series.pages)
-    return list(
-        dict.fromkeys(page.parent.filehandle.path for page in pages if page is not None)
-    )
+def _sources(series: tifffile.TiffPageSeries) -> list[tuple[str, int | None]]:
+    """Return the file and place of each page; an OME set can have several files."""
+    return [
+        (page.parent.filehandle.path, page.offset)
+        for page in series.pages
+        if page is not None
+    ]
 
 
 class _Errors(logging.Handler):
@@ -146,7 +147,8 @@ class TiffDataset(ScatteringDataset):
                     pages = [page for page in series.pages if page is not None]
                     if len(pages) != len(series.pages):
                         raise ValueError("frames are missing")
-                    self._files = _files(all_series)
+                    self._sources = _sources(series)
+                    files = [path for each in all_series for path, _ in _sources(each)]
                     main = tif.filehandle.path
                     _check_chain(tif)
                     for page in pages:
@@ -194,7 +196,7 @@ class TiffDataset(ScatteringDataset):
             self.frame_count = len(pages) if len(pages) > 1 else shape[0]
         # False for a volume in one page, or an ImageJ stack with one page entry
         self._paged = len(pages) == (self.frame_count or 1)
-        self.backing_files = tuple(f for f in self._files if f != main)
+        self.backing_files = tuple(dict.fromkeys(f for f in files if f != main))
         for path in self.backing_files:
             self._revisions[path] = file_revision(path)
         if incomplete:
@@ -225,8 +227,8 @@ class TiffDataset(ScatteringDataset):
         check_cancelled: Callable[[], None] | None,
     ) -> np.ndarray:
         """Return the float64 sum of the frames in ``[begin_idx, end_idx)``."""
-        total = np.zeros(self.det_size, dtype=np.float64)
         if self._paged:
+            total = np.zeros(self.det_size, dtype=np.float64)
             for index in range(begin_idx, end_idx):
                 if check_cancelled is not None:
                     check_cancelled()
@@ -255,7 +257,7 @@ class TiffDataset(ScatteringDataset):
         volume = series.asarray(maxworkers=1).reshape(-1, *self.det_size)
         if len(volume) != (self.frame_count or 1):
             raise ValueError(f"only {len(volume)} frames are stored")
-        return total + volume[begin_idx:end_idx].sum(axis=0, dtype=np.float64)
+        return volume[begin_idx:end_idx].sum(axis=0, dtype=np.float64)
 
     def _mean(
         self,
@@ -267,7 +269,7 @@ class TiffDataset(ScatteringDataset):
         try:
             with tifffile.TiffFile(self.fname) as tif:
                 # only an OME file can have pages in other files
-                if tif.is_ome and _files(tif.series) != self._files:
+                if tif.is_ome and _sources(tif.series[0]) != self._sources:
                     raise OSError(
                         f"the files of {Path(self.fname).name} changed; reopen it"
                     )
