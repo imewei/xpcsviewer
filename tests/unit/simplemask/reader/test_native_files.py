@@ -670,6 +670,23 @@ def test_ome_images_in_missing_files_are_noted(tmp_path, local):
     assert "OME set could not be read" in note
 
 
+def test_ome_file_that_arrives_later_is_not_mixed_in(tmp_path):
+    p = tmp_path / "position.ome.tif"
+    late_id = uuid.uuid4().urn
+    write_ome_images(p, f'<UUID FileName="late.ome.tif">{late_id}</UUID>', "")
+    ds = TiffDataset(str(p))
+    assert ds.get_scattering()[0, 0] == 1
+    write_gray(
+        tmp_path / "late.ome.tif",
+        np.full((4, 3), 9, np.uint16),
+        metadata=None,
+        description=ome_xml(3, 4, 1).replace(" xmlns", f' UUID="{late_id}" xmlns'),
+    )
+    with pytest.raises(OSError, match="files of position.ome.tif changed; reopen"):
+        ds.get_scattering()
+    assert TiffDataset(str(p)).get_scattering()[0, 0] == 9
+
+
 def test_file_of_an_ignored_ome_image_is_listed(tmp_path):
     p, other = tmp_path / "a.ome.tif", tmp_path / "b.ome.tif"
     other_id = uuid.uuid4().urn
