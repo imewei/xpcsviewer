@@ -138,17 +138,29 @@ def test_complex_pixels_refused(tmp_path):
         TiffDataset(str(p))
 
 
-def test_rgb_labelled_as_frames_is_refused(tmp_path):
+@pytest.mark.parametrize(("photometric", "planes"), [("rgb", 3), ("separated", 4)])
+def test_colour_labelled_as_frames_is_refused(tmp_path, photometric, planes):
     p = tmp_path / "c.tif"
     tifffile.imwrite(
         p,
-        np.zeros((3, 4, 3), np.uint8),
-        photometric="rgb",
+        np.zeros((planes, 4, 3), np.uint8),
+        photometric=photometric,
         planarconfig="separate",
         metadata={"axes": "CYX"},
     )
-    with pytest.raises(ValueError, match="unsupported TIFF layout: .*RGB"):
+    with pytest.raises(ValueError, match=f"TIFF layout: .*{photometric.upper()}"):
         TiffDataset(str(p))
+
+
+def ome_xml(width, height, count):
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06">'
+        '<Image ID="Image:0"><Pixels ID="Pixels:0" DimensionOrder="XYZCT" '
+        f'Type="uint16" SizeX="{width}" SizeY="{height}" SizeZ="1" SizeC="1" '
+        f'SizeT="{count}"><Channel ID="Channel:0" SamplesPerPixel="1"/>'
+        "<TiffData/></Pixels></Image></OME>"
+    )
 
 
 def write_strips(path, offsets, counts, **kwargs):
@@ -223,6 +235,24 @@ def test_strip_without_a_byte_count_past_the_end(tmp_path):
     p.write_bytes(p.read_bytes()[:-1])
     with pytest.raises(ValueError, match="z.tif.*cut off"):
         TiffDataset(str(p))
+
+
+def test_ome_pages_with_mixed_compression(tmp_path):
+    stack = frames(3, (8, 16))
+    p = tmp_path / "m.tif"
+    with tifffile.TiffWriter(p) as writer:
+        for k, page in enumerate(stack):
+            writer.write(
+                page,
+                photometric="minisblack",
+                metadata=None,
+                compression="zlib" if k == 1 else None,
+                description=ome_xml(16, 8, 3) if k == 0 else None,
+                contiguous=False,
+            )
+    ds = TiffDataset(str(p))
+    assert ds.frame_count == 3
+    np.testing.assert_array_equal(ds.get_scattering(num_frames=0), stack.mean(0))
 
 
 def test_later_page_with_strips_in_another_order(tmp_path):
@@ -454,15 +484,6 @@ def test_trailing_directory_without_image_data(tmp_path):
         TiffDataset(str(p))
 
 
-OME_TWO_FRAMES = (
-    '<?xml version="1.0" encoding="UTF-8"?>'
-    '<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06">'
-    '<Image ID="Image:0"><Pixels ID="Pixels:0" DimensionOrder="XYZCT" Type="uint16" '
-    'SizeX="3" SizeY="4" SizeZ="1" SizeC="1" SizeT="2">'
-    '<Channel ID="Channel:0" SamplesPerPixel="1"/><TiffData/></Pixels></Image></OME>'
-)
-
-
 def test_ome_pages_left_out_are_noted(tmp_path):
     stack = frames(5)
     p = tmp_path / "o.tif"
@@ -472,7 +493,7 @@ def test_ome_pages_left_out_are_noted(tmp_path):
                 page,
                 photometric="minisblack",
                 metadata=None,
-                description=OME_TWO_FRAMES if k == 0 else None,
+                description=ome_xml(3, 4, 2) if k == 0 else None,
                 contiguous=False,
             )
     ds = TiffDataset(str(p))
@@ -589,6 +610,20 @@ def test_multi_file_ome(tmp_path):
     write_gray(second, np.full((4, 3), 9, np.uint16))
     with pytest.raises(OSError, match="m1.ome.tif changed while being read"):
         ds.get_scattering(num_frames=0)
+
+
+def test_ome_file_whose_frames_are_all_elsewhere_is_refused(tmp_path):
+    first, second = write_ome_pair(tmp_path)
+    with tifffile.TiffFile(first) as tif:
+        own_id = tif.ome_metadata.split('UUID="')[1][:45]
+    data = first.read_bytes()
+    first.unlink()
+    second.unlink()
+    p = tmp_path / "meta.ome.tif"
+    # same length: a file of the set that no frame refers to
+    p.write_bytes(data.replace(own_id.encode(), uuid.uuid4().urn.encode(), 1))
+    with pytest.raises(ValueError, match="meta.ome.tif.*failed to read"):
+        TiffDataset(str(p))
 
 
 def test_multi_file_ome_with_a_missing_file_is_refused(tmp_path):

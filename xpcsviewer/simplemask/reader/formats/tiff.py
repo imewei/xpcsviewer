@@ -16,6 +16,16 @@ import tifffile
 from ..io_utils import assert_unchanged, file_revision, resolve_frame_range
 from .base import ScatteringDataset
 
+_COLOUR = {
+    tifffile.PHOTOMETRIC.RGB,
+    tifffile.PHOTOMETRIC.SEPARATED,
+    tifffile.PHOTOMETRIC.YCBCR,
+    tifffile.PHOTOMETRIC.CIELAB,
+    tifffile.PHOTOMETRIC.ICCLAB,
+    tifffile.PHOTOMETRIC.ITULAB,
+    tifffile.PHOTOMETRIC.LOGLUV,
+}
+
 
 def _check_chain(tif: tifffile.TiffFile) -> None:
     """Raise unless every image directory reads and the last one ends the chain.
@@ -32,6 +42,11 @@ def _check_chain(tif: tifffile.TiffFile) -> None:
         raise ValueError("the file is cut off")
 
 
+def _is_stub(page: tifffile.TiffPage | tifffile.TiffFrame) -> bool:
+    """Return whether tifffile assumes that a page is laid out like the first one."""
+    return isinstance(page, tifffile.TiffFrame) and not page.is_virtual
+
+
 def _check_stored(
     page: tifffile.TiffPage | tifffile.TiffFrame, *, needed: bool = True
 ) -> None:
@@ -45,10 +60,14 @@ def _check_stored(
         raise ValueError("image data is cut off")
     if not needed:
         return
+    if not any(offsets):
+        raise ValueError("image data is missing from the strip table")
+    if _is_stub(page):
+        return  # its own layout is not known before it is read
     keyframe = page.keyframe
     assert keyframe is not None  # set for every page of a series
     segments = math.prod(keyframe.chunked)
-    if min(len(offsets), len(counts)) < segments or not any(offsets):
+    if min(len(offsets), len(counts)) < segments:
         raise ValueError("image data is missing from the strip table")
     if keyframe.is_contiguous:  # tifffile takes the size from the shape
         if offsets[0] + keyframe.nbytes > size:
@@ -73,8 +92,8 @@ class _Errors(logging.Handler):
 
 
 @contextlib.contextmanager
-def _logged_errors_raise() -> Iterator[None]:
-    """Raise if tifffile logs an error: it pads short data and carries on.
+def _logged_errors() -> Iterator[list[str]]:
+    """Collect tifffile's logged errors: it fills in lost data and carries on.
 
     Decode with ``maxworkers=1`` inside, so that this thread logs it.
     shortcut: blind when the log is set above ERROR; compare decoded sizes with
@@ -84,11 +103,9 @@ def _logged_errors_raise() -> Iterator[None]:
     errors = _Errors()
     log.addHandler(errors)
     try:
-        yield
+        yield errors.messages
     finally:
         log.removeHandler(errors)
-    if errors.messages:
-        raise ValueError(errors.messages[0])
 
 
 class TiffDataset(ScatteringDataset):
@@ -103,11 +120,15 @@ class TiffDataset(ScatteringDataset):
         self._revisions = {fname: file_revision(fname)}
         try:
             with tifffile.TiffFile(fname) as tif:
-                all_series = tif.series
+                with _logged_errors() as errors:
+                    all_series = list(tif.series)  # tifffile builds them on use
+                if errors and tif.is_ome and all_series[0].kind != "ome":
+                    # the frames are in other files, and tifffile found none of them
+                    raise ValueError(errors[0])
                 if all_series:
                     series = all_series[0]
                     axes, shape, dtype = series.axes, series.shape, series.dtype
-                    rgb = series.keyframe.photometric == tifffile.PHOTOMETRIC.RGB
+                    photometric = series.keyframe.photometric
                     pages = [page for page in series.pages if page is not None]
                     if len(pages) != len(series.pages):
                         raise ValueError("frames are missing")
@@ -144,10 +165,11 @@ class TiffDataset(ScatteringDataset):
                 f"cannot read TIFF file {fname}: "
                 "its ImageJ description does not match the data"
             )
-        if rgb or len(shape) not in (2, 3) or not axes.endswith("YX") or "S" in axes:
+        colour = photometric in _COLOUR
+        if colour or len(shape) not in (2, 3) or not axes.endswith("YX") or "S" in axes:
             raise ValueError(
                 f"unsupported TIFF layout: axes {axes!r}, shape {shape}"
-                f"{', RGB' if rgb else ''} in {fname}"
+                f"{f', {tifffile.PHOTOMETRIC(photometric).name}' if colour else ''} in {fname}"
             )
         if dtype.kind not in "biuf":
             raise ValueError(f"unsupported TIFF pixel type {dtype} in {fname}")
@@ -192,17 +214,13 @@ class TiffDataset(ScatteringDataset):
                     check_cancelled()
                 page = series.pages[index]
                 assert page is not None  # refused at construction
-                _check_stored(page)
-                ends = map(
-                    sum, zip(page.dataoffsets, page.databytecounts, strict=False)
-                )
-                if any(o != end for o, end in zip(page.dataoffsets[1:], ends)):
-                    # tifffile judges the strip order of a stack by its first page
-                    page = page.aspage()
                 handle = page.parent.filehandle
                 sibling = handle.closed  # tifffile closes the other files of a set
                 handle.open()
                 try:
+                    if _is_stub(page):
+                        page = page.aspage()
+                    _check_stored(page)
                     frame = page.asarray(maxworkers=1)
                 finally:
                     if sibling:
@@ -231,8 +249,10 @@ class TiffDataset(ScatteringDataset):
         try:
             with tifffile.TiffFile(self.fname) as tif:
                 series = tif.series[0]
-                with _logged_errors_raise():
+                with _logged_errors() as errors:
                     total = self._sum(series, begin_idx, end_idx, check_cancelled)
+                if errors:
+                    raise ValueError(errors[0])
         except OSError:  # includes InterruptedError
             raise
         except Exception as exc:
