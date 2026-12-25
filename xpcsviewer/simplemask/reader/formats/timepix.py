@@ -24,12 +24,11 @@ def _numbered_set(fname: str) -> tuple[str, ...]:
     stem, ending = os.path.splitext(name)
     if not re.fullmatch(r"\.[0-9]{3}", ending):
         return ()
-    member = re.compile(re.escape(stem) + r"\.[0-9]{3}")
-    return tuple(
-        os.path.join(folder, other)
-        for other in sorted(os.listdir(folder or "."))
-        if member.fullmatch(other) and os.path.isfile(os.path.join(folder, other))
-    )
+    member = re.compile(re.escape(stem) + r"(\.[0-9]{3})", re.IGNORECASE)
+    found = filter(None, map(member.fullmatch, os.listdir(folder or ".")))
+    # spelled as the opened name, so the file system applies its own case rules
+    paths = {os.path.join(folder, stem + match[1]) for match in found}
+    return tuple(sorted(filter(os.path.isfile, paths)))
 
 
 class TimepixDataset(ScatteringDataset):

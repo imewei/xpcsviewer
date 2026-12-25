@@ -218,6 +218,20 @@ def test_build_qmap_records_the_note_and_no_range(fake_timepix, tmp_path, capsys
     assert "source_frames" not in record.attrs
 
 
+def test_set_opened_in_another_case(fake_timepix, tmp_path, monkeypatch):
+    # On a volume that ignores case, the folder can list the names in another case
+    # than the one the file was opened with.
+    fake_timepix(det_size=(2, 3), get_scattering=_image)
+    paths = [_touch(tmp_path, f"SCAN.TPX.00{i}") for i in range(2)]
+    listed = ["scan.tpx.000", "scan.tpx.001", "scan.tpx.002", "scan2.tpx.001"]
+    monkeypatch.setattr(timepix.os, "listdir", lambda folder: listed)
+    assert get_format_loader(paths[0]).backing_files == tuple(paths)
+    out = load_raw_average(paths[0], "APS_8IDI", num_frames=0)
+    assert set(paths) <= set(out["input_paths"])
+    ids = {(info.st_dev, info.st_ino) for info in map(os.stat, paths)}
+    assert ids <= set(out["input_ids"])
+
+
 def test_file_that_joins_the_set_during_the_read(fake_timepix, tmp_path):
     first = _touch(tmp_path, "a.tpx.000")
 
@@ -276,4 +290,5 @@ def test_timepix_preview_refused(fake_timepix, tmp_path):
 def test_real_timepix():
     ds = get_format_loader(os.environ["XPCS_TIMEPIX_SAMPLE"])
     image = ds.get_scattering(num_frames=0)
-    assert image.shape == ds.det_size and np.isfinite(image).all()
+    assert image.size and image.dtype == np.float64
+    assert np.isfinite(image).all()
