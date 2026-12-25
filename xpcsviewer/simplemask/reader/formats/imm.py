@@ -172,7 +172,8 @@ class ImmDataset(ScatteringDataset):
                     check_cancelled()
                 self._add_frame(f, index, accum)
         assert_unchanged(self.fname, self._revision)
-        return (accum / (end_idx - begin_idx)).reshape(self.det_size)
+        accum /= end_idx - begin_idx
+        return accum.reshape(self.det_size)
 
     def get_scattering(
         self,
