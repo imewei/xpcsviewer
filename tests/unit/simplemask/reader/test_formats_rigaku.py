@@ -109,6 +109,49 @@ def test_event_below_the_module_offset_raises(make_rigaku):
         ds.get_scattering(num_frames=0)
 
 
+@pytest.mark.parametrize("layout", [LAYOUT_500K, LAYOUT_BIX])
+def test_last_pixel_of_the_module(make_rigaku, layout):
+    rows, cols = layout.module_shape
+    path = make_rigaku([(0, rows * cols - 1, 3)], layout)
+    img = RigakuDataset(path, layout).get_scattering(num_frames=0)
+    assert img[-1, -1] == 3 and img.sum() == 3
+
+
+def test_rewritten_with_events_outside_the_module_raises_changed(make_rigaku):
+    path = make_rigaku([(0, 0, 1), (1, 0, 1)])
+    ds = RigakuDataset(path)
+    ds.get_frames_mean(0, 1)  # index cached
+    make_rigaku([(0, 2**21 - 1, 1), (1, 0, 1)])  # same name and size
+    with pytest.raises(OSError, match="changed while being read"):
+        ds.get_frames_mean(0, 1)
+
+
+def test_rewritten_out_of_order_before_the_scan_raises_changed(make_rigaku):
+    path = make_rigaku([(0, 0, 1), (1, 0, 1)])
+    ds = RigakuDataset(path)
+    make_rigaku([(1, 0, 1), (0, 0, 1)])
+    with pytest.raises(OSError, match="changed while being read"):
+        ds.get_frames_mean(0, 1)
+
+
+def test_index_lock_is_free_during_the_scan(make_rigaku):
+    path = make_rigaku([(0, 0, 1)])
+    held = []
+    rigaku._frame_index(
+        path,
+        LAYOUT_500K,
+        file_revision(path),
+        lambda: held.append(rigaku._INDEX_LOCK.locked()),
+    )
+    assert held == [False]
+
+
+def test_sum_frames_takes_the_callback_by_name(make_rigaku):
+    ds = RigakuDataset(make_rigaku([(0, 0, 1)]))
+    with pytest.raises(TypeError):
+        ds.sum_frames(0, 1, None)
+
+
 def test_out_of_order_frames_raise(make_rigaku):
     with pytest.raises(ValueError, match="frame order"):
         RigakuDataset(make_rigaku([(1, 0, 1), (0, 0, 1)])).get_scattering(num_frames=0)

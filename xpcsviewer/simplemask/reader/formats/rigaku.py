@@ -62,6 +62,8 @@ class _FrameIndex:
 
 
 _INDEX_CACHE: dict[tuple[object, ...], _FrameIndex] = {}
+# shortcut: limited by entries, not bytes (16 bytes per frame with events); limit
+# bytes if files with few events per frame make the cache large.
 _INDEX_CACHE_SIZE = 8
 _INDEX_LOCK = threading.Lock()  # the load and preview threads share the cache
 
@@ -124,6 +126,7 @@ def _frame_index(
             sequence = np.concatenate(([first], frame[change]))
             down = np.flatnonzero(sequence[1:] < sequence[:-1])
             if down.size:
+                assert_unchanged(fname, revision)  # a rewrite, not a bad file
                 event = lo + int(change[down[0]])
                 raise ValueError(f"{fname}: frame order decreases at event {event}")
             frames.append(sequence[1:])
@@ -190,6 +193,7 @@ class RigakuDataset(ScatteringDataset):
         self,
         begin_idx: int,
         end_idx: int,
+        *,
         check_cancelled: Callable[[], None] | None = None,
     ) -> np.ndarray:
         """Return the flat float64 sum over the frames ``[begin_idx, end_idx)``.
@@ -217,6 +221,7 @@ class RigakuDataset(ScatteringDataset):
                     # an index below the offset wraps to a huge one
                     pixel -= self.index_offset
                 if pixel.max() >= total.size:
+                    self.assert_unchanged()  # a rewrite, not a bad file
                     raise ValueError(
                         f"{self.fname}: an event index is outside the "
                         f"{rows}x{cols} module"
@@ -234,7 +239,7 @@ class RigakuDataset(ScatteringDataset):
         end_idx: int,
         check_cancelled: Callable[[], None] | None,
     ) -> np.ndarray:
-        image = self.sum_frames(begin_idx, end_idx, check_cancelled)
+        image = self.sum_frames(begin_idx, end_idx, check_cancelled=check_cancelled)
         image /= end_idx - begin_idx
         return image.reshape(self.det_size)
 
