@@ -727,6 +727,44 @@ def test_images_after_a_one_block_imagej_stack_are_not_frames(tmp_path, n, furth
     ]
 
 
+@pytest.mark.parametrize("further", [0, 1, 2])
+def test_one_block_imagej_stack_with_some_frame_pages(tmp_path, further):
+    p = tmp_path / "i.tif"
+    stack = frames(3, (4, 5)).astype("<u2")
+    write_gray(p, stack, imagej=True, truncate=True, byteorder="<")
+    with tifffile.TiffFile(p) as tif:
+        second = tif.pages[0].dataoffsets[0] + 40
+    size = [(256, 5), (257, 4), (258, 16), (259, 1), (262, 1)]
+    append_directory(p, *size, (273, second), (277, 1), (278, 4), (279, 40))
+    for value in range(101, 101 + further):
+        start = p.stat().st_size
+        p.write_bytes(p.read_bytes() + np.full((4, 5), value, "<u2").tobytes())
+        append_directory(p, *size, (273, start), (277, 1), (278, 4), (279, 40))
+    ds = TiffDataset(str(p))
+    assert ds.frame_count == 3
+    np.testing.assert_array_equal(ds.get_scattering(num_frames=0), stack.mean(0))
+    np.testing.assert_array_equal(ds.get_frames_mean(2, 3), stack[2])
+    np.testing.assert_array_equal(tifffile.imread(p), stack)  # what upstream reads
+
+
+def test_image_after_a_one_block_tifffile_stack_is_not_a_frame(tmp_path):
+    p = tmp_path / "s.tif"
+    stack = frames(2, (4, 5)).astype("<u2")
+    shape = '{"shape": [2, 4, 5]}'
+    write_gray(p, stack[0], byteorder="<", metadata=None, description=shape)
+    p.write_bytes(p.read_bytes() + stack[1].tobytes())
+    start = p.stat().st_size
+    p.write_bytes(p.read_bytes() + np.full((4, 5), 101, "<u2").tobytes())
+    size = [(256, 5), (257, 4), (258, 16), (259, 1), (262, 1)]
+    append_directory(p, *size, (273, start), (277, 1), (278, 4), (279, 40))
+    with tifffile.TiffFile(p) as tif:
+        assert tif.series[0].kind == "shaped"
+    ds = TiffDataset(str(p))
+    np.testing.assert_array_equal(ds.get_scattering(num_frames=0), stack.mean(0))
+    np.testing.assert_array_equal(tifffile.imread(p), stack)  # what upstream reads
+    assert ds.notes == ["TIFF pages not in the file's description were not read: 1."]
+
+
 @pytest.mark.parametrize("tag", ["ImageWidth", "ImageLength"])
 def test_page_that_the_library_leaves_out_is_noted(tmp_path, tag):
     p = tmp_path / "m.tif"

@@ -114,15 +114,21 @@ def _check_ndtiff_index(data: bytes) -> None:
 def _pages(series: tifffile.TiffPageSeries) -> list[Any]:
     """Return the pages of a series.
 
-    An ImageJ stack can be stored whole behind its first page. tifffile then lists
-    whatever pages follow in the file as its frames; they are left out here.
+    ImageJ and tifffile can store a stack whole behind its first page. The library
+    then lists whatever pages follow in the file as frames; they are left out here.
     """
-    start = series.dataoffset if series.kind == "imagej" else None
-    if start is not None and len(series.pages) > 1:
-        first, second = series.pages[0], series.pages[1]
-        assert first is not None and second is not None  # it has a dataoffset
-        if second.dataoffsets[:1] != (start + first.nbytes,):
+    one_block = series.kind in ("imagej", "shaped")
+    start = series.dataoffset if one_block else None
+    count = len(series.pages)
+    if start is not None and count > 1:
+        first, tif = series.pages[0], series.parent
+        assert first is not None and tif is not None  # it has a dataoffset
+        index = int(first.index)
+        following = tif.pages[index : index + count]
+        places = [page.dataoffsets[:1] for page in following]
+        if places != [(start + k * first.nbytes,) for k in range(count)]:
             return [first]
+        return list(following)
     return list(series.pages)
 
 
@@ -236,7 +242,7 @@ class TiffDataset(ScatteringDataset):
                         bad_imagej = fallback and declared > 1
                     # a description can list fewer pages than the file holds, and
                     # tifffile leaves out a page whose width or height is 0
-                    described = series.kind in ("ome", "imagej")
+                    described = series.kind in ("ome", "imagej", "shaped")
                     read = {
                         (page.offset, page.index)
                         for other in every
