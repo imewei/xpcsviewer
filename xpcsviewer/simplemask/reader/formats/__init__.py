@@ -1,7 +1,7 @@
 """Scattering-format loaders and extension-based dispatch.
 
-HDF5, IMM, Rigaku 500k (``.bin``), ``.bix`` and Rigaku 3M module sets
-(``.bin.000`` to ``.bin.005``) are supported.
+HDF5, IMM, Rigaku 500k (``.bin``), ``.bix``, Rigaku 3M module sets
+(``.bin.000`` to ``.bin.005``) and TIFF are supported.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from .base import ScatteringDataset
 from .hdf import HdfDataset
 from .imm import ImmDataset
 from .rigaku import LAYOUT_500K, LAYOUT_BIX, Rigaku3MDataset, RigakuDataset
+from .tiff import TiffDataset
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,7 @@ __all__ = [
     "Rigaku3MDataset",
     "RigakuDataset",
     "ScatteringDataset",
+    "TiffDataset",
     "get_format_loader",
 ]
 
@@ -34,7 +36,8 @@ def get_format_loader(fname: str, **kwargs: Any) -> ScatteringDataset:
     """Return a scattering-format loader appropriate for ``fname``'s extension.
 
     Recognized extensions: ``.h5``/``.hdf5``/``.hdf``, ``.imm``,
-    ``.bin.000`` to ``.bin.005``, ``.bin`` and ``.bix``.
+    ``.bin.000`` to ``.bin.005``, ``.bin``, ``.bix`` and ``.tif``/``.tiff``, in any
+    case.
 
     Raises:
         ValueError: If the extension is not recognized.
@@ -54,7 +57,10 @@ def get_format_loader(fname: str, **kwargs: Any) -> ScatteringDataset:
     if fname.casefold().endswith(".bix"):
         logger.info("Rigaku .bix dataset")
         return RigakuDataset(fname, LAYOUT_BIX, **kwargs)
+    if fname.casefold().endswith((".tif", ".tiff")):
+        logger.info("TIFF dataset")
+        return TiffDataset(fname, **kwargs)
     raise ValueError(
         f"unsupported dataset file: {fname} "
-        "(expected .h5, .hdf5, .hdf, .imm, .bin, .bin.000-.005 or .bix)"
+        "(expected .h5, .hdf5, .hdf, .imm, .bin, .bin.000-.005, .bix, .tif or .tiff)"
     )

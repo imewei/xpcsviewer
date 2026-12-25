@@ -1,0 +1,417 @@
+"""TIFF images and stacks through the NativeFiles reader."""
+
+import logging
+import os
+import shutil
+import uuid
+
+import numpy as np
+import pytest
+import tifffile
+
+from xpcsviewer.simplemask.raw_file_worker import load_raw_average
+from xpcsviewer.simplemask.reader import get_reader
+from xpcsviewer.simplemask.reader.beamlines.native_files import NativeFilesReader
+from xpcsviewer.simplemask.reader.formats import get_format_loader
+from xpcsviewer.simplemask.reader.formats.tiff import TiffDataset
+
+
+def write_gray(path, arr, **kw):
+    # without photometric, (5, 4, 3) is one 3-sample page, not five frames
+    tifffile.imwrite(path, arr, photometric="minisblack", **kw)
+
+
+def frames(n=5, shape=(4, 3), dtype=np.uint16):
+    size = n * shape[0] * shape[1]
+    return (np.arange(size) + 1).reshape(n, *shape).astype(dtype)
+
+
+def write_pages(path, stack, **kw):
+    """One write per page and no description, as acquisition software appends."""
+    with tifffile.TiffWriter(path) as writer:
+        for page in stack:
+            writer.write(page, photometric="minisblack", metadata=None, **kw)
+
+
+def test_fixture_is_a_page_stack(tmp_path):
+    p = tmp_path / "s.tif"
+    write_gray(p, np.zeros((5, 4, 3), np.uint16))
+    with tifffile.TiffFile(p) as t:
+        assert len(t.series) == 1 and len(t.series[0].pages) == 5
+
+
+def test_single_image(tmp_path):
+    p = tmp_path / "a.tif"
+    img = frames(1)[0]
+    write_gray(p, img)
+    ds = TiffDataset(str(p))
+    out = ds.get_scattering(num_frames=0)
+    assert out.dtype == np.float64 and ds.det_size == (4, 3)
+    assert ds.frame_count is None and ds.read_range is None and ds.notes == []
+    np.testing.assert_array_equal(out, img)
+    np.testing.assert_array_equal(ds.get_scattering(), img)  # the -1 default
+    with pytest.raises(ValueError, match="start_frame"):
+        ds.get_scattering(begin_idx=1)
+    with pytest.raises(ValueError, match="cannot browse frames"):
+        ds.get_frames_mean(0, 1)
+    assert NativeFilesReader(str(p)).input_paths == (str(p),)
+
+
+@pytest.mark.parametrize("name", ["a.tif", "b.TIF", "c.tiff", "d.TiFf"])
+def test_dispatches_tiff_in_any_case(tmp_path, name):
+    p = tmp_path / name
+    write_gray(p, np.zeros((4, 3), np.uint16))
+    assert isinstance(get_format_loader(str(p)), TiffDataset)
+
+
+def test_registered_reader(tmp_path):
+    p = tmp_path / "a.tif"
+    write_gray(p, np.zeros((4, 3), np.uint16))
+    r = get_reader("NativeFiles", str(p), data_path="/ignored")
+    assert isinstance(r, NativeFilesReader)
+    assert r.ftype == "NativeFiles" and r.stype == "Transmission"
+
+
+def test_stack_mean_and_placeholder_geometry(tmp_path):
+    stack = np.random.default_rng(0).integers(0, 1000, (5, 4, 3)).astype(np.int32)
+    p = tmp_path / "s.tif"
+    write_gray(p, stack)
+    r = NativeFilesReader(str(p))
+    r.prepare_data(num_frames=0)
+    np.testing.assert_array_equal(r.scat, stack.mean(0, dtype=np.float64))
+    assert r.metadata_is_placeholder is True and r.averaged_frames == (0, 5, 5)
+
+
+@pytest.mark.parametrize("n", [1, 5])
+def test_load_raw_average(tmp_path, n):
+    p = tmp_path / "s.tif"
+    write_gray(p, frames(n) if n > 1 else frames(1)[0])
+    load = load_raw_average(str(p), "NativeFiles")
+    assert load["metadata_is_placeholder"] is True
+    assert load["frame_count"] == (None if n == 1 else n)
+    assert load["frame_range"] == (None if n == 1 else (0, n))
+    assert load["frame_note"] == "" and load["notes"] == []
+
+
+def test_frame_range_honoured(tmp_path):
+    stack = frames()
+    p = tmp_path / "s.tif"
+    write_gray(p, stack)
+    ds = TiffDataset(str(p))
+    out = ds.get_scattering(num_frames=2, begin_idx=1)
+    np.testing.assert_array_equal(out, stack[1:3].mean(0))
+    assert ds.read_range == (1, 3, 5)
+    out = ds.get_scattering(num_frames=None, begin_idx=3)
+    np.testing.assert_array_equal(out, stack[3:].mean(0))
+    np.testing.assert_array_equal(ds.get_frames_mean(3, 99), stack[3:].mean(0))
+
+
+def test_no_sentinel_decoding(tmp_path):
+    p = tmp_path / "a.tif"
+    write_gray(p, np.full((2, 2), 65535, np.uint16))
+    assert TiffDataset(str(p)).get_scattering(num_frames=0)[0, 0] == 65535.0
+
+
+def test_non_finite_floats_pass_through(tmp_path):
+    stack = np.ones((2, 4, 3), np.float32)
+    stack[0, 0, 0], stack[1, 0, 1] = np.nan, np.inf
+    p = tmp_path / "s.tif"
+    write_gray(p, stack)
+    out = TiffDataset(str(p)).get_scattering(num_frames=0)
+    assert np.isnan(out[0, 0]) and out[0, 1] == np.inf and out[1, 1] == 1
+
+
+def test_bilevel_image_loads(tmp_path):
+    p = tmp_path / "b.tif"
+    img = np.eye(4, dtype=bool)
+    write_gray(p, img)
+    np.testing.assert_array_equal(TiffDataset(str(p)).get_scattering(), img)
+
+
+def test_complex_pixels_refused(tmp_path):
+    p = tmp_path / "c.tif"
+    write_gray(p, np.zeros((4, 3), np.complex64))
+    with pytest.raises(ValueError, match="pixel type complex64"):
+        TiffDataset(str(p))
+
+
+def test_reads_only_requested_pages_one_at_a_time(tmp_path, monkeypatch):
+    p = tmp_path / "s.tif"
+    write_gray(p, np.ones((6, 4, 3), np.uint16))
+    decoded, asked = [], []
+    for cls in (tifffile.TiffPage, tifffile.TiffFrame):
+
+        def spy(self, *a, _real=cls.asarray, **k):
+            decoded.append(self.index)
+            return _real(self, *a, **k)
+
+        monkeypatch.setattr(cls, "asarray", spy)
+
+    def forbidden(*a, **k):
+        raise AssertionError("whole-stack read")
+
+    monkeypatch.setattr(tifffile, "imread", forbidden)
+    monkeypatch.setattr(tifffile.TiffFile, "asarray", forbidden)
+    monkeypatch.setattr(tifffile.TiffPageSeries, "asarray", forbidden)
+    ds = TiffDataset(str(p))
+    ds.get_frames_mean(1, 3, check_cancelled=lambda: asked.append(len(decoded)))
+    assert decoded == [1, 2] and asked == [0, 1]  # asked before each page
+    decoded.clear()
+    ds.get_scattering(num_frames=0)
+    assert decoded == list(range(6))
+
+
+@pytest.mark.parametrize("volumetric", [False, True])
+def test_cancel_leaves_no_range(tmp_path, volumetric):
+    p = tmp_path / "s.tif"
+    write_gray(p, frames(), volumetric=volumetric)
+    ds = TiffDataset(str(p))
+    ds.get_scattering(num_frames=0)
+
+    def cancel():
+        raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        ds.get_scattering(num_frames=0, check_cancelled=cancel)
+    assert ds.read_range is None
+
+
+STACKS = {
+    "shaped": ({}, "QYX"),
+    "plain": ({"metadata": None}, "IYX"),
+    "time": ({"metadata": {"axes": "TYX"}}, "TYX"),
+    "channel": ({"metadata": {"axes": "CYX"}}, "CYX"),
+    "depth": ({"metadata": {"axes": "ZYX"}}, "ZYX"),
+    "imagej": ({"imagej": True}, "CYX"),
+    "ome": ({"ome": True}, "CYX"),
+    "lzw": ({"compression": "lzw"}, "QYX"),
+    # fewer pages than frames: decoded whole
+    "volume": ({"volumetric": True}, "ZYX"),
+    "one-ifd": ({"truncate": True}, "QYX"),
+    "imagej-one-ifd": ({"imagej": True, "truncate": True}, "CYX"),
+}
+
+
+@pytest.mark.parametrize("kind", STACKS)
+def test_accepted_stack_layouts(tmp_path, kind):
+    kw, axes = STACKS[kind]
+    stack = frames(3)
+    p = tmp_path / "s.tif"
+    write_gray(p, stack, **kw)
+    with tifffile.TiffFile(p) as t:
+        assert t.series[0].axes == axes  # guards the fixture
+        pages = 1 if kind in ("volume", "one-ifd", "imagej-one-ifd") else 3
+        assert len(t.series[0].pages) == pages
+    ds = TiffDataset(str(p))
+    assert ds.frame_count == 3 and ds.det_size == (4, 3) and ds.notes == []
+    np.testing.assert_array_equal(ds.get_scattering(num_frames=0), stack.mean(0))
+    for k in range(3):
+        np.testing.assert_array_equal(ds.get_frames_mean(k, k + 1), stack[k])
+
+
+def test_single_frame_stack(tmp_path):
+    # tifffile writes a one-frame volume as the same ordinary page
+    p = tmp_path / "s.tif"
+    write_gray(p, frames(1), volumetric=True)
+    ds = TiffDataset(str(p))
+    assert ds.frame_count == 1 and ds.det_size == (4, 3)
+    np.testing.assert_array_equal(ds.get_scattering(), frames(1)[0])
+    assert ds.read_range == (0, 1, 1)
+
+
+def test_first_of_several_series(tmp_path):
+    p = tmp_path / "x.tif"
+    with tifffile.TiffWriter(p) as writer:
+        for value in (1, 2, 3):
+            writer.write(np.full((4, 3), value, np.uint16), photometric="minisblack")
+    ds = TiffDataset(str(p))
+    assert ds.notes == ["TIFF file has 2 further image series; they were ignored."]
+    assert ds.frame_count is None and ds.get_scattering()[0, 0] == 1
+    assert load_raw_average(str(p), "NativeFiles")["notes"] == ds.notes
+
+
+@pytest.mark.parametrize(
+    "kind,axes",
+    [("rgb", "YXS"), ("planar", "SYX"), ("rgb_stack", "QYXS"), ("4d", "QQYX")],
+)
+def test_unsupported_layouts_rejected(tmp_path, kind, axes):
+    p = tmp_path / "x.tif"
+    if kind == "rgb":
+        tifffile.imwrite(p, np.zeros((4, 3, 3), np.uint8), photometric="rgb")
+    elif kind == "planar":
+        tifffile.imwrite(
+            p,
+            np.zeros((3, 4, 3), np.uint8),
+            photometric="rgb",
+            planarconfig="separate",
+        )
+    elif kind == "rgb_stack":
+        tifffile.imwrite(p, np.zeros((2, 4, 3, 3), np.uint8), photometric="rgb")
+    else:
+        write_gray(p, np.zeros((2, 3, 4, 3), np.uint16))
+    with pytest.raises(ValueError, match=rf"unsupported TIFF layout: axes '{axes}'"):
+        TiffDataset(str(p))
+
+
+@pytest.mark.parametrize(
+    "content", [b"", b"not a tiff at all", b"II*\x00\x00\x00\x00\x00"]
+)
+def test_not_a_tiff_names_the_file(tmp_path, content):
+    p = tmp_path / "junk.tif"
+    p.write_bytes(content)
+    with pytest.raises(ValueError, match="junk.tif"):
+        TiffDataset(str(p))
+
+
+def test_missing_file_names_the_file(tmp_path):
+    with pytest.raises(FileNotFoundError, match="gone.tif"):
+        TiffDataset(str(tmp_path / "gone.tif"))
+
+
+# Each of these is read by tifffile as an image: zero-filled, or with frames gone.
+CUT = {
+    "plain": ({"metadata": None}, 0.9),
+    "shaped-lzw": ({"compression": "lzw"}, 0.9),
+    "shaped-lzw-half": ({"compression": "lzw"}, 0.5),
+    "shaped": ({}, 0.9),
+    "shaped-one-ifd": ({"truncate": True}, 0.9),
+    "imagej": ({"imagej": True}, 0.5),
+    "imagej-one-ifd": ({"imagej": True, "truncate": True}, 0.9),
+}
+
+
+def assert_refused(path):
+    with pytest.raises(ValueError, match="cut.tif"):
+        TiffDataset(str(path)).get_scattering(num_frames=0)
+
+
+@pytest.mark.parametrize("kind", CUT)
+def test_truncated_file_is_refused(tmp_path, kind):
+    kw, fraction = CUT[kind]
+    p = tmp_path / "cut.tif"
+    write_gray(p, frames(5, (40, 30)), **kw)
+    os.truncate(p, int(p.stat().st_size * fraction))
+    assert_refused(p)
+
+
+@pytest.mark.parametrize("compression", [None, "lzw"])
+@pytest.mark.parametrize("fraction", [0.9, 0.5])
+def test_truncated_appended_pages_are_refused(tmp_path, compression, fraction):
+    p = tmp_path / "cut.tif"
+    write_pages(p, frames(5, (40, 30)), compression=compression)
+    os.truncate(p, int(p.stat().st_size * fraction))
+    assert_refused(p)
+
+
+EVERY_CUT = {
+    "pages": lambda p, x: write_pages(p, x),
+    "pages-lzw": lambda p, x: write_pages(p, x, compression="lzw"),
+    "plain": lambda p, x: write_gray(p, x, metadata=None),
+    "ome": lambda p, x: write_gray(p, x, ome=True),
+    "volume": lambda p, x: write_gray(p, x, volumetric=True),
+}
+
+
+@pytest.mark.parametrize("kind", EVERY_CUT)
+def test_no_cut_length_gives_another_image(tmp_path, caplog, kind):
+    # a silenced tifffile logger must not matter; some holes are one byte wide
+    caplog.set_level(logging.CRITICAL, logger="tifffile")
+    stack = frames(5, (8, 6))
+    p = tmp_path / "cut.tif"
+    EVERY_CUT[kind](p, stack)
+    data = p.read_bytes()
+    wrong = []
+    for size in range(8, len(data)):
+        p.write_bytes(data[:size])
+        try:
+            ds = TiffDataset(str(p))
+            image = ds.get_scattering(num_frames=0)
+        except ValueError:
+            continue
+        if ds.frame_count != 5 or not np.array_equal(image, stack.mean(0)):
+            wrong.append(size)
+    assert wrong == []
+
+
+def write_ome_pair(folder):
+    """A two-frame OME stack whose second frame is in a second file."""
+    ids = [uuid.uuid4().urn for _ in range(2)]
+    data = "".join(
+        f'<TiffData FirstT="{i}" IFD="0" PlaneCount="1">'
+        f'<UUID FileName="m{i}.ome.tif">{ids[i]}</UUID></TiffData>'
+        for i in range(2)
+    )
+    for i in range(2):
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06" '
+            f'UUID="{ids[i]}"><Image ID="Image:0"><Pixels ID="Pixels:0" '
+            'DimensionOrder="XYZCT" Type="uint16" SizeX="3" SizeY="4" SizeZ="1" '
+            'SizeC="1" SizeT="2"><Channel ID="Channel:0" SamplesPerPixel="1"/>'
+            f"{data}</Pixels></Image></OME>"
+        )
+        write_gray(
+            folder / f"m{i}.ome.tif",
+            np.full((4, 3), i + 1, np.uint16),
+            description=xml,
+            metadata=None,
+        )
+    return folder / "m0.ome.tif", folder / "m1.ome.tif"
+
+
+def test_multi_file_ome(tmp_path):
+    first, second = write_ome_pair(tmp_path)
+    ds = TiffDataset(str(first))
+    assert ds.backing_files == (str(second),)
+    assert ds.get_scattering(num_frames=0)[0, 0] == 1.5
+    assert str(second) in NativeFilesReader(str(first)).input_paths
+    write_gray(second, np.full((4, 3), 9, np.uint16))
+    with pytest.raises(OSError, match="m1.ome.tif changed while being read"):
+        ds.get_scattering(num_frames=0)
+
+
+def test_multi_file_ome_with_a_missing_file_is_refused(tmp_path):
+    first, second = write_ome_pair(tmp_path)
+    second.unlink()
+    with pytest.raises(ValueError, match="m0.ome.tif"):
+        TiffDataset(str(first))
+
+
+@pytest.mark.parametrize("change", ["shrunk", "junk", "replaced", "rewritten"])
+def test_changed_file_is_refused(tmp_path, change):
+    p = tmp_path / "s.tif"
+    write_gray(p, frames(5, (40, 30)))
+    ds = TiffDataset(str(p))
+    if change == "shrunk":
+        os.truncate(p, p.stat().st_size // 2)
+    elif change == "junk":
+        p.write_bytes(b"x" * p.stat().st_size)
+    elif change == "replaced":
+        shutil.copy(p, tmp_path / "other.tif")
+        os.replace(tmp_path / "other.tif", p)
+    else:
+        with open(p, "r+b") as f:
+            f.seek(-8, os.SEEK_END)
+            f.write(b"\xff" * 8)
+        os.utime(p, ns=(0, 0))
+    with pytest.raises(OSError, match="s.tif changed while being read"):
+        ds.get_scattering(num_frames=0)
+    assert ds.read_range is None
+
+
+def test_change_during_the_read_is_refused(tmp_path):
+    p = tmp_path / "s.tif"
+    write_gray(p, frames(5, (40, 30)))
+    ds = TiffDataset(str(p))
+    with pytest.raises(OSError, match="changed while being read"):
+        ds.get_scattering(num_frames=0, check_cancelled=lambda: os.utime(p, ns=(0, 0)))
+
+
+def test_file_that_only_grew_is_read_as_inspected(tmp_path):
+    stack = frames(5, (40, 30))
+    p = tmp_path / "s.tif"
+    write_pages(p, stack[:3])
+    ds = TiffDataset(str(p))
+    write_gray(p, stack[3], metadata=None, append=True)
+    np.testing.assert_array_equal(ds.get_scattering(num_frames=0), stack[:3].mean(0))
+    assert ds.read_range == (0, 3, 3)

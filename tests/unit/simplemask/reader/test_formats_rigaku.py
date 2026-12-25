@@ -605,6 +605,23 @@ def test_3m_cancel_with_nothing_to_read(make_rigaku_3m):
         ds.get_frames_mean(1, 2, check_cancelled=cancel)
 
 
+def test_3m_cancel_at_the_second_module_with_nothing_to_read(make_rigaku_3m):
+    events = [(0, 0, 1), (2, 0, 1)]  # nothing in frame 1
+    ds = Rigaku3MDataset(make_rigaku_3m(dict.fromkeys(range(6), events)) + ".000")
+    ds.get_scattering(num_frames=1, begin_idx=1)  # every index is cached
+    assert ds.read_range == (1, 2, 3)
+    calls = []
+
+    def cancel():
+        calls.append(1)
+        if len(calls) == 2:
+            raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        ds.get_scattering(num_frames=1, begin_idx=1, check_cancelled=cancel)
+    assert len(calls) == 2 and ds.read_range is None
+
+
 def test_3m_relative_name_gives_absolute_module_paths(make_rigaku_3m, monkeypatch):
     stem = Path(make_rigaku_3m())
     monkeypatch.chdir(stem.parent)
