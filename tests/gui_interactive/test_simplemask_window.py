@@ -25,7 +25,11 @@ from tests.unit.simplemask.conftest import (
     _write_raw_scan,
     symlink_or_skip,
 )
-from tests.unit.simplemask.reader.conftest import raw_frame, rigaku_words
+from tests.unit.simplemask.reader.conftest import (  # noqa: F401 (a fixture)
+    fake_timepix,
+    raw_frame,
+    rigaku_words,
+)
 from xpcsviewer.simplemask import SimpleMaskWindow, simplemask_kernel
 from xpcsviewer.simplemask.partition_file import (
     PartitionUnavailableError,
@@ -2499,6 +2503,21 @@ def test_unshowable_specular_spot_is_marked_and_kept(window):
     window.spin_alpha_i.setValue(0.3)
     window._on_generate_qmap()
     assert window.kernel.metadata["specular_x"] == 2e6
+
+
+@pytest.mark.parametrize("name", ["a.tpx", "a.tpx.000"])
+def test_timepix_load_shows_the_note_and_no_preview(
+    window, tmp_path, fake_timepix, name
+):
+    image = np.arange(15.0).reshape(5, 3)
+    fake_timepix(det_size=(5, 3), get_scattering=lambda self, **k: image)
+    path = tmp_path / name
+    path.write_bytes(b"data")
+    deliver(window, load_raw_average(str(path), "APS_8IDI"))
+    np.testing.assert_array_equal(window._detector_image, image)
+    message = window.status_bar.currentMessage()
+    assert message.endswith("; averaged frame range unknown")
+    assert not window.raw_frame_display.isEnabled()
 
 
 def _rigaku_load(tmp_path, n):

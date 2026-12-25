@@ -8,16 +8,19 @@ import numpy as np
 import pytest
 
 from tests.unit.cli.test_build_qmap import run
+from tests.unit.simplemask.conftest import _write_raw_scan
+from xpcsviewer.simplemask.partition_file import read_partition_file
 from xpcsviewer.simplemask.raw_file_worker import (
     RawFramePreviewWorker,
     load_raw_average,
 )
 from xpcsviewer.simplemask.reader import RAW_SOURCES
 from xpcsviewer.simplemask.reader.exceptions import RawDataReadError
-from xpcsviewer.simplemask.reader.formats import get_format_loader
+from xpcsviewer.simplemask.reader.formats import get_format_loader, timepix
 from xpcsviewer.simplemask.reader.formats.timepix import TimepixDataset
+from xpcsviewer.simplemask.reader.io_utils import assert_unchanged
 
-IMAGE = np.arange(6, dtype=np.float32).reshape(2, 3)
+IMAGE = np.arange(6, dtype=np.float64).reshape(2, 3) + 0.1  # not a float32 value
 
 
 def _image(self, *args, **kwargs):
@@ -182,6 +185,37 @@ def test_file_changed_during_the_read(fake_timepix, tmp_path, changed, when):
     fake_timepix(**(members | {when: rewrite}))
     with pytest.raises(OSError, match=f"{changed} changed while being read"):
         get_format_loader(first).get_scattering(num_frames=0)
+
+
+def test_mapped_image_is_copied_before_the_check(fake_timepix, tmp_path, monkeypatch):
+    path = tmp_path / "a.tpx"
+    path.write_bytes(IMAGE.tobytes())
+
+    def mapped(self, **kwargs):
+        return np.memmap(path, np.float64, "r", shape=IMAGE.shape)
+
+    def check_then_rewrite(*args):
+        assert_unchanged(*args)
+        with open(path, "r+b") as f:
+            f.write(bytes(IMAGE.nbytes))
+
+    fake_timepix(det_size=(2, 3), get_scattering=mapped)
+    ds = get_format_loader(str(path))
+    monkeypatch.setattr(timepix, "assert_unchanged", check_then_rewrite)
+    np.testing.assert_array_equal(ds.get_scattering(num_frames=0), IMAGE)
+
+
+@pytest.mark.parametrize("name", ["a.tpx", "a.tpx.000"])
+def test_build_qmap_records_the_note_and_no_range(fake_timepix, tmp_path, capsys, name):
+    fake_timepix(det_size=(8, 8), get_scattering=lambda self, **k: np.ones((8, 8)))
+    _write_raw_scan(tmp_path / "scan_metadata.hdf", np.zeros((8, 8)))
+    out = tmp_path / "q.h5"
+    bins = ["--dq-num", "2", "--sq-num", "4", "--dp-num", "1", "--sp-num", "1"]
+    assert run([_touch(tmp_path, name), "-o", str(out), *bins]) == 0
+    assert "averaged frame range unknown" in capsys.readouterr().err
+    record = read_partition_file(out)
+    assert record.frame_note == "averaged frame range unknown"
+    assert "source_frames" not in record.attrs
 
 
 def test_file_that_joins_the_set_during_the_read(fake_timepix, tmp_path):
