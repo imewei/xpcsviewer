@@ -63,3 +63,36 @@ def make_imm_raw(tmp_path):
         return str(path)
 
     return _make
+
+
+def rigaku_words(events, layout=None):
+    """Pack ``[(frame, flat_index, count), ...]`` into ``<u8`` words (500k by default)."""
+    if layout is None:
+        # inside the function: the conftest loads without the Rigaku loader
+        from xpcsviewer.simplemask.reader.formats.rigaku import LAYOUT_500K
+
+        layout = LAYOUT_500K
+    words = []
+    for frame, index, count in events:
+        if not (
+            0 <= frame < 1 << (64 - layout.frame_shift)
+            and 0 <= index < 1 << layout.index_bits
+            and 0 <= count < 1 << layout.count_bits
+        ):
+            raise ValueError(f"event {(frame, index, count)} does not fit {layout}")
+        words.append(
+            (frame << layout.frame_shift) | (index << layout.index_shift) | count
+        )
+    return np.array(words, dtype="<u8")
+
+
+@pytest.fixture
+def make_rigaku(tmp_path):
+    """``make_rigaku(events, layout=None, name="a.bin") -> path``, events in order given."""
+
+    def _make(events, layout=None, name="a.bin"):
+        path = tmp_path / name
+        path.write_bytes(rigaku_words(events, layout).tobytes())
+        return str(path)
+
+    return _make
