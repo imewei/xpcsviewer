@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import struct
 from collections.abc import Callable
 from typing import Any
@@ -35,15 +36,22 @@ def _check_stored(
 
     ``needed`` False lets a directory that lists no data pass.
     """
+    offsets, counts = page.dataoffsets, page.databytecounts
     size = page.parent.filehandle.size
-    ends = map(sum, zip(page.dataoffsets, page.databytecounts, strict=False))
-    if (needed and not page.dataoffsets) or max(ends, default=0) > size:
+    if any(o + n > size for o, n in zip(offsets, counts, strict=False)):
         raise ValueError("image data is cut off")
-    segments = zip(page.dataoffsets, page.databytecounts, strict=False)
+    if not needed:
+        return
+    keyframe = page.keyframe
+    assert keyframe is not None  # set for every page of a series
+    segments = math.prod(keyframe.chunked)
+    if min(len(offsets), len(counts)) < segments or not any(offsets):
+        raise ValueError("image data is missing from the strip table")
+    if segments == 1 and keyframe.compression == 1:
+        return  # tifffile takes the size from the shape
     # offset and count both 0 is a legal empty segment
-    lost = any(offset and not count for offset, count in segments)
-    if lost and page.keyframe is not None and page.keyframe.compression != 1:
-        raise ValueError("compressed image data has no byte count")
+    if any((o == 0) != (n == 0) for o, n in zip(offsets, counts, strict=False)):
+        raise ValueError("the strip table has an entry without its offset or size")
 
 
 class TiffDataset(ScatteringDataset):

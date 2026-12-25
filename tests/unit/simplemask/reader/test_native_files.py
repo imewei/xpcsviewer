@@ -150,17 +150,55 @@ def test_rgb_labelled_as_frames_is_refused(tmp_path):
         TiffDataset(str(p))
 
 
+def write_strips(path, offsets, counts, **kwargs):
+    """A 4x3 image of ones whose strip table is edited; None keeps a column."""
+    write_gray(path, np.ones((4, 3), np.uint16), **kwargs)
+    with tifffile.TiffFile(path, mode="r+") as tif:
+        tags = tif.pages[0].tags
+        for name, edit in (("StripOffsets", offsets), ("StripByteCounts", counts)):
+            if edit is not None:
+                old = tags[name].value
+                tags[name].overwrite(
+                    tuple(v * k for v, k in zip(old, edit, strict=False))
+                )
+
+
 @pytest.mark.parametrize("compression", [None, "lzw"])
-def test_strip_without_a_byte_count(tmp_path, compression):
+@pytest.mark.parametrize(
+    ("rows", "offsets", "counts"),
+    [
+        (4, (0,), (0,)),  # as left by a writer that crashed
+        (4, (0,), None),
+        (2, (0, 0), (0, 0)),
+        (2, None, (0, 1)),
+        (2, (0, 1), None),
+        (2, (1,), None),
+        (2, None, (1,)),
+        (2, (1,), (1,)),
+    ],
+)
+def test_damaged_strip_table_is_refused(tmp_path, rows, offsets, counts, compression):
     p = tmp_path / "z.tif"
-    write_gray(p, np.ones((4, 3), np.uint16), compression=compression)
-    with tifffile.TiffFile(p, mode="r+") as tif:
-        tif.pages[0].tags["StripByteCounts"].overwrite(0)
-    if compression is None:  # the size follows from the shape
-        assert TiffDataset(str(p)).get_scattering()[0, 0] == 1
-    else:  # tifffile would return zeros
-        with pytest.raises(ValueError, match="z.tif.*no byte count"):
-            TiffDataset(str(p))
+    write_strips(p, offsets, counts, rowsperstrip=rows, compression=compression)
+    with pytest.raises(ValueError, match="z.tif.*strip"):
+        TiffDataset(str(p))
+
+
+def test_missing_byte_count_of_one_strip(tmp_path):
+    p = tmp_path / "z.tif"
+    write_strips(p, None, (0,))  # uncompressed: the size follows from the shape
+    assert TiffDataset(str(p)).get_scattering()[0, 0] == 1
+    write_strips(p, None, (0,), compression="lzw")
+    with pytest.raises(ValueError, match="z.tif.*strip"):
+        TiffDataset(str(p))
+
+
+def test_empty_strip_reads_as_zeros(tmp_path):
+    p = tmp_path / "z.tif"
+    write_strips(p, (0, 1), (0, 1), rowsperstrip=2)
+    np.testing.assert_array_equal(
+        TiffDataset(str(p)).get_scattering()[:, 0], [0, 0, 1, 1]
+    )
 
 
 def test_reads_only_requested_pages_one_at_a_time(tmp_path, monkeypatch):
