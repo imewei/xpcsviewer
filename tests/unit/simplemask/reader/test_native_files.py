@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import struct
 import uuid
 
 import numpy as np
@@ -267,6 +268,112 @@ def test_missing_file_names_the_file(tmp_path):
         TiffDataset(str(tmp_path / "gone.tif"))
 
 
+def write_imagej(path, stack, *lines):
+    """A page per frame, under an ImageJ description that may miscount them."""
+    description = "\n".join(["ImageJ=1.11a", *lines])
+    with tifffile.TiffWriter(path) as writer:
+        for k, page in enumerate(stack):
+            writer.write(
+                page,
+                photometric="minisblack",
+                metadata=None,
+                description=description if k == 0 else None,
+                contiguous=False,
+            )
+
+
+@pytest.mark.parametrize(
+    "pages,lines",
+    [
+        (5, ("images=2", "slices=2")),
+        (5, ("images=2", "frames=2")),
+        (3, ("images=10", "slices=10")),
+        (3, ("images=0",)),
+    ],
+)
+def test_imagej_frames_are_counted_by_their_pages(tmp_path, pages, lines):
+    stack = frames(pages)
+    p = tmp_path / "i.tif"
+    write_imagej(p, stack, *lines)
+    ds = TiffDataset(str(p))
+    assert ds.frame_count == pages and ds.notes == []
+    np.testing.assert_array_equal(ds.get_scattering(num_frames=0), stack.mean(0))
+    assert ds.read_range == (0, pages, pages)
+
+
+def test_longer_whole_volume_is_refused(tmp_path, monkeypatch):
+    p = tmp_path / "v.tif"
+    write_gray(p, frames(3), volumetric=True)
+    ds = TiffDataset(str(p))
+    monkeypatch.setattr(tifffile.TiffPageSeries, "asarray", lambda self, **k: frames(4))
+    with pytest.raises(ValueError, match="4 frames are stored"):
+        ds.get_scattering(num_frames=0)
+
+
+def append_directory(path, *tags):
+    """Chain one more directory of inline LONG ``(code, value)`` tags to a TIFF."""
+    with tifffile.TiffFile(path) as tif:
+        last = tif.pages[len(tif.pages) - 1].offset
+    data = bytearray(path.read_bytes())
+    pointer = last + 2 + 12 * int.from_bytes(data[last : last + 2], "little")
+    data += bytes(len(data) % 2)
+    data[pointer : pointer + 4] = len(data).to_bytes(4, "little")
+    data += len(tags).to_bytes(2, "little")
+    for code, value in tags:
+        data += struct.pack("<HHII", code, 4, 1, value)
+    data += bytes(4)
+    path.write_bytes(data)
+
+
+def test_trailing_directory_without_image_data(tmp_path):
+    stack = frames(3)
+    p = tmp_path / "t.tif"
+    write_gray(p, stack)
+    append_directory(p, (254, 0))
+    ds = TiffDataset(str(p))
+    assert ds.frame_count == 3 and ds.notes == []
+    np.testing.assert_array_equal(ds.get_scattering(num_frames=0), stack.mean(0))
+    # one whose data would lie past the end of the file is still a cut file
+    write_gray(p, stack)
+    append_directory(p, (273, 10**6), (279, 24))  # StripOffsets, StripByteCounts
+    with pytest.raises(ValueError, match="t.tif: image data is cut off"):
+        TiffDataset(str(p))
+
+
+OME_TWO_FRAMES = (
+    '<?xml version="1.0" encoding="UTF-8"?>'
+    '<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06">'
+    '<Image ID="Image:0"><Pixels ID="Pixels:0" DimensionOrder="XYZCT" Type="uint16" '
+    'SizeX="3" SizeY="4" SizeZ="1" SizeC="1" SizeT="2">'
+    '<Channel ID="Channel:0" SamplesPerPixel="1"/><TiffData/></Pixels></Image></OME>'
+)
+
+
+def test_ome_pages_left_out_are_noted(tmp_path):
+    stack = frames(5)
+    p = tmp_path / "o.tif"
+    with tifffile.TiffWriter(p) as writer:
+        for k, page in enumerate(stack):
+            writer.write(
+                page,
+                photometric="minisblack",
+                metadata=None,
+                description=OME_TWO_FRAMES if k == 0 else None,
+                contiguous=False,
+            )
+    ds = TiffDataset(str(p))
+    assert ds.frame_count == 2
+    assert ds.notes == ["TIFF pages not in the OME description were not read: 3."]
+    np.testing.assert_array_equal(ds.get_scattering(num_frames=0), stack[:2].mean(0))
+    # the reduced images of a pyramid are not pages left out
+    for kw in ({"ome": True}, {}):
+        with tifffile.TiffWriter(p, **kw) as writer:
+            writer.write(stack, photometric="minisblack", subifds=1)
+            writer.write(stack[:, ::2, ::2], photometric="minisblack", subfiletype=1)
+        ds = TiffDataset(str(p))
+        assert ds.frame_count == 5 and ds.notes == []
+
+
 # A cut file must be refused: tifffile reads many cuts zero-filled or with frames gone.
 CUT = {
     "default": lambda p, x: write_gray(p, x),
@@ -298,6 +405,26 @@ def test_cut_file_never_gives_another_image(tmp_path, kind):
             continue
         assert ds.frame_count == 5, size
         np.testing.assert_array_equal(image, stack.mean(0), err_msg=str(size))
+
+
+def test_cut_that_leads_to_a_stray_directory_is_refused(tmp_path):
+    # Some cuts of an LZW stack chain a half-written directory to garbage that
+    # reads as one without data, so every length is tried.
+    stack = frames(5, (8, 6))
+    p = tmp_path / "cut.tif"
+    write_gray(p, stack, compression="lzw")
+    data = p.read_bytes()
+    wrong = []
+    for size in range(8, len(data)):
+        p.write_bytes(data[:size])
+        try:
+            ds = TiffDataset(str(p))
+            image = ds.get_scattering(num_frames=0)
+        except ValueError:
+            continue
+        if ds.frame_count != 5 or not np.array_equal(image, stack.mean(0)):
+            wrong.append(size)
+    assert wrong == []
 
 
 def write_ome_pair(folder):

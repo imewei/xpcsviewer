@@ -14,12 +14,13 @@ from .base import ScatteringDataset
 
 
 def _check_chain(tif: tifffile.TiffFile) -> None:
-    """Raise unless the last image directory ends the chain.
+    """Raise unless every image directory reads and the last one ends the chain.
 
     tifffile reads a file cut between two directories as a shorter stack.
     """
     fh, form = tif.filehandle, tif.tiff
-    offset = tif.pages[len(tif.pages) - 1].offset
+    # all of them: a half-written one raises, and can point on to a stray one
+    offset = list(tif.pages)[-1].offset
     fh.seek(offset)
     tags = struct.unpack(form.tagnoformat, fh.read(form.tagnosize))[0]
     fh.seek(offset + form.tagnosize + tags * form.tagsize)
@@ -27,11 +28,16 @@ def _check_chain(tif: tifffile.TiffFile) -> None:
         raise ValueError("the file is cut off")
 
 
-def _check_stored(page: tifffile.TiffPage | tifffile.TiffFrame) -> None:
-    """Raise unless the file holds the page's data; tifffile zero-fills the rest."""
+def _check_stored(
+    page: tifffile.TiffPage | tifffile.TiffFrame, *, needed: bool = True
+) -> None:
+    """Raise unless the file holds the page's data; tifffile zero-fills the rest.
+
+    ``needed`` False lets a directory that lists no data pass.
+    """
     size = page.parent.filehandle.size
     ends = map(sum, zip(page.dataoffsets, page.databytecounts, strict=False))
-    if not page.dataoffsets or max(ends, default=size + 1) > size:
+    if (needed and not page.dataoffsets) or max(ends, default=0) > size:
         raise ValueError("image data is cut off")
 
 
@@ -57,10 +63,19 @@ class TiffDataset(ScatteringDataset):
                     if any(page.parent is not tif for page in pages):
                         raise ValueError("its frames are spread over several files")
                     _check_chain(tif)
-                    for page in (*pages, tif.pages[len(tif.pages) - 1]):
+                    for page in pages:
                         _check_stored(page)
+                    _check_stored(tif.pages[len(tif.pages) - 1], needed=False)
                     # a cut ImageJ stack with one page entry reads as its first frame
-                    bad_imagej = tif.is_imagej and series.kind in ("generic", "uniform")
+                    bad_imagej = (
+                        tif.is_imagej
+                        and len(tif.pages) == 1
+                        and series.kind in ("generic", "uniform")
+                    )
+                    # an OME description can list fewer pages than the file holds
+                    unread = 0
+                    if series.kind == "ome":
+                        unread = len(tif.pages) - sum(len(s.pages) for s in all_series)
         except OSError:  # names the file itself
             raise
         except Exception as exc:
@@ -81,13 +96,20 @@ class TiffDataset(ScatteringDataset):
             raise ValueError(f"unsupported TIFF pixel type {dtype} in {fname}")
 
         self.det_size = (shape[-2], shape[-1])
-        self.frame_count = shape[0] if len(shape) == 3 else None
+        self.frame_count = None
+        if len(shape) == 3:
+            # not shape[0]: an ImageJ description can miscount the pages
+            self.frame_count = len(pages) if len(pages) > 1 else shape[0]
         # False for a volume in one page, or an ImageJ stack with one page entry
         self._paged = len(pages) == (self.frame_count or 1)
         if len(all_series) > 1:
             self.notes.append(
                 f"TIFF file has {len(all_series) - 1} further image series; "
                 "they were ignored."
+            )
+        if unread > 0:
+            self.notes.append(
+                f"TIFF pages not in the OME description were not read: {unread}."
             )
         assert_unchanged(fname, self._revision)
 
@@ -117,7 +139,7 @@ class TiffDataset(ScatteringDataset):
         # shortcut: frames without pages of their own are decoded whole, so memory
         # is the whole volume; read by segment if such a volume does not fit
         volume = series.asarray().reshape(-1, *self.det_size)
-        if len(volume) < end_idx:
+        if len(volume) != (self.frame_count or 1):
             raise ValueError(f"only {len(volume)} frames are stored")
         return total + volume[begin_idx:end_idx].sum(axis=0, dtype=np.float64)
 
