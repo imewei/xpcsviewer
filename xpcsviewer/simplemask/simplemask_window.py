@@ -256,6 +256,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         ) = None
         self._close_after_raw_open = False
         self._raw_source_path: str | None = None
+        self._raw_source_is_result = False  # a result file, not a raw one
         self._raw_source_filter: str | None = None  # last accepted name filter
         self._raw_source_frame_count: int | None = None
         self._raw_input_paths: tuple[str, ...] = ()
@@ -1249,6 +1250,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 input_paths=result["input_paths"],
                 inputs_complete=result["inputs_complete"],
                 input_ids=result["input_ids"],
+                is_result=result["geometry_group"] is not None,
             )
             if result["geometry_group"] is not None:  # a result file
                 self._restore_result_partition(result)
@@ -1328,9 +1330,11 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         input_paths: tuple[str, ...] = (),
         inputs_complete: bool = True,
         input_ids: tuple[tuple[int, int], ...] = (),
+        is_result: bool = False,
     ) -> None:
         self._invalidate_raw_preview()
         self._raw_source_path = path
+        self._raw_source_is_result = is_result
         self._raw_input_paths = tuple(input_paths)
         self._raw_input_ids = tuple(input_ids)
         self._raw_inputs_complete = inputs_complete
@@ -2538,15 +2542,15 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 )
                 return
             self.mask_exported.emit(mask)
-            # A raw file is no viewer target: the viewer treats None as "every target".
+            # A raw file is no viewer target and sends no seed: the viewer treats None
+            # as "every target", so its detector gaps and the user's edits reach all.
             # A result file seeds its own mask, so it is named: the other targets
             # then get only the user's edits, not this file's exclusions.
-            source = (
-                None
-                if self._raw_source_path and self.kernel.seed_mask is None
-                else self.kernel.metadata.get("source_file")
-            )
-            self.mask_applied.emit(mask, self.kernel.seed_mask, source)
+            seed, source = None, None
+            if not self._raw_source_path or self._raw_source_is_result:
+                seed = self.kernel.seed_mask
+                source = self.kernel.metadata.get("source_file")
+            self.mask_applied.emit(mask, seed, source)
             logger.info("Mask exported to viewer")
             self.status_bar.showMessage("Mask exported to XPCS Viewer")
 

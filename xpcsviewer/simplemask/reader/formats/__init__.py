@@ -1,6 +1,7 @@
 """Scattering-format loaders and extension-based dispatch.
 
-HDF5, IMM, Rigaku 500k (``.bin``) and ``.bix`` are supported.
+HDF5, IMM, Rigaku 500k (``.bin``), ``.bix`` and Rigaku 3M module sets
+(``.bin.000`` to ``.bin.005``) are supported.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from typing import Any
 from .base import ScatteringDataset
 from .hdf import HdfDataset
 from .imm import ImmDataset
-from .rigaku import LAYOUT_500K, LAYOUT_BIX, RigakuDataset
+from .rigaku import LAYOUT_500K, LAYOUT_BIX, Rigaku3MDataset, RigakuDataset
 
 logger = logging.getLogger(__name__)
 
@@ -19,19 +20,21 @@ __all__ = [
     "HDF5_SUFFIXES",
     "HdfDataset",
     "ImmDataset",
+    "Rigaku3MDataset",
     "RigakuDataset",
     "ScatteringDataset",
     "get_format_loader",
 ]
 
 HDF5_SUFFIXES: tuple[str, ...] = (".h5", ".hdf5", ".hdf")
+_RIGAKU_3M_SUFFIXES: tuple[str, ...] = tuple(f".bin.00{n}" for n in range(6))
 
 
 def get_format_loader(fname: str, **kwargs: Any) -> ScatteringDataset:
     """Return a scattering-format loader appropriate for ``fname``'s extension.
 
     Recognized extensions: ``.h5``/``.hdf5``/``.hdf``, ``.imm``,
-    ``.bin`` and ``.bix``.
+    ``.bin.000`` to ``.bin.005``, ``.bin`` and ``.bix``.
 
     Raises:
         ValueError: If the extension is not recognized.
@@ -42,6 +45,9 @@ def get_format_loader(fname: str, **kwargs: Any) -> ScatteringDataset:
     if fname.casefold().endswith(".imm"):
         logger.info("IMM dataset")
         return ImmDataset(fname, **kwargs)
+    if fname.casefold().endswith(_RIGAKU_3M_SUFFIXES):
+        logger.info("Rigaku 3M dataset")
+        return Rigaku3MDataset(fname, **kwargs)
     if fname.casefold().endswith(".bin"):
         logger.info("Rigaku 500k dataset")
         return RigakuDataset(fname, LAYOUT_500K, **kwargs)
@@ -50,5 +56,5 @@ def get_format_loader(fname: str, **kwargs: Any) -> ScatteringDataset:
         return RigakuDataset(fname, LAYOUT_BIX, **kwargs)
     raise ValueError(
         f"unsupported dataset file: {fname} "
-        "(expected .h5, .hdf5, .hdf, .imm, .bin or .bix)"
+        "(expected .h5, .hdf5, .hdf, .imm, .bin, .bin.000-.005 or .bix)"
     )

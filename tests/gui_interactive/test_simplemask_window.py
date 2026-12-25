@@ -24,6 +24,7 @@ from tests.unit.simplemask.conftest import (
     _write_raw_scan,
     symlink_or_skip,
 )
+from tests.unit.simplemask.reader.conftest import rigaku_words
 from xpcsviewer.simplemask import SimpleMaskWindow, simplemask_kernel
 from xpcsviewer.simplemask.partition_file import (
     PartitionUnavailableError,
@@ -1717,6 +1718,29 @@ def test_raw_open_records_the_source_file_but_not_for_the_viewer(raw_editor):
     window.mask_applied.connect(lambda mask, seed, src: sent.append(src))
     window.export_mask_to_viewer()
     assert sent == [None]  # a raw file is not a viewer target
+
+
+def test_raw_open_with_detector_gaps_exports_them_to_every_target(
+    window, tmp_path, monkeypatch
+):
+    # the file picker does not offer .bin.00N names yet
+    monkeypatch.setattr(window, "_validate_raw_path", lambda *args: True)
+    for n in range(6):  # a Rigaku 3M set, one event in each module
+        words = rigaku_words([(0, 0, n + 1)])
+        (tmp_path / f"scan.bin.00{n}").write_bytes(words.tobytes())
+    workers = []
+    window.thread_pool = SimpleNamespace(start=workers.append)
+    window.load_from_raw_file(str(tmp_path / "scan.bin.000"), "APS_8IDI")
+    workers.pop().run()
+    assert window.kernel.seed_mask is not None  # seeded with the gaps
+    sent = []
+    window.mask_applied.connect(lambda *values: sent.append(values))
+    window.export_mask_to_viewer()
+    ((mask, seed, source),) = sent
+    assert seed is None and source is None
+    np.testing.assert_array_equal(mask, window.kernel.mask)
+    assert mask.shape == (1676, 2100) and mask[0, 0]
+    assert not mask[512:582].any() and not mask[:, 1024:1076].any()
 
 
 def test_result_file_with_its_own_mask_is_named_as_the_mask_source(window, tmp_path):

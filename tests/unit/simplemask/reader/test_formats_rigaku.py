@@ -1,5 +1,6 @@
 """Rigaku event-stream loader: 500k ``.bin`` and ``.bix``."""
 
+import io
 import os
 import types
 from pathlib import Path
@@ -12,6 +13,7 @@ from xpcsviewer.simplemask.reader.formats import get_format_loader, rigaku
 from xpcsviewer.simplemask.reader.formats.rigaku import (
     LAYOUT_500K,
     LAYOUT_BIX,
+    Rigaku3MDataset,
     RigakuDataset,
 )
 from xpcsviewer.simplemask.reader.io_utils import file_revision
@@ -387,3 +389,183 @@ def test_dispatch_ignores_options_of_other_formats(make_rigaku, make_imm, name):
     else:
         path = make_rigaku([(0, 0, 1)], name=name)
     assert get_format_loader(path, data_path="/entry/data").frame_count == 1
+
+
+# Rigaku 3M: six module files, file number n at slot SLOT[n] of a 3x2 canvas.
+SLOT = {n: slot for slot, n in enumerate((5, 0, 4, 1, 3, 2))}
+
+
+def corner(image, n):
+    """The first pixel of the module of file number ``n`` in the stitched image."""
+    row, col = divmod(SLOT[n], 2)
+    return image[row * (512 + 70), col * (1024 + 52)]
+
+
+@pytest.mark.parametrize("picked", ["000", "003", "005"])
+def test_any_member_opens_the_set(make_rigaku_3m, picked):
+    stem = make_rigaku_3m()
+    ds = get_format_loader(f"{stem}.{picked}")
+    assert isinstance(ds, Rigaku3MDataset) and ds.det_size == (1676, 2100)
+    assert ds.backing_files == tuple(f"{stem}.00{n}" for n in range(6))
+    assert ds.default_frame_average == 100
+
+
+def test_upper_case_names_open_the_set(tmp_path, make_rigaku_3m):
+    make_rigaku_3m()
+    for n in range(6):
+        os.rename(tmp_path / f"scan.bin.00{n}", tmp_path / f"SCAN.BIN.00{n}")
+    ds = get_format_loader(str(tmp_path / "SCAN.BIN.002"))
+    assert isinstance(ds, Rigaku3MDataset)
+    assert ds.backing_files[5] == str(tmp_path / "SCAN.BIN.005")
+
+
+def test_module_order_and_gaps(make_rigaku_3m):
+    image = Rigaku3MDataset(make_rigaku_3m() + ".000").get_scattering(num_frames=0)
+    assert image.dtype == np.float64 and image.shape == (1676, 2100)
+    assert [corner(image, n) for n in range(6)] == [1, 2, 3, 4, 5, 6]
+
+
+def test_gap_pixels_are_invalid(make_rigaku_3m):
+    valid = Rigaku3MDataset(make_rigaku_3m() + ".000").valid_pixels
+    assert valid.dtype == bool and valid.sum() == 6 * 512 * 1024
+    assert not valid[512:582].any() and not valid[1094:1164].any()
+    assert not valid[:, 1024:1076].any()
+
+
+@pytest.mark.parametrize("n", range(6))
+def test_missing_module_is_named(make_rigaku_3m, n):
+    stem = make_rigaku_3m()
+    os.remove(f"{stem}.00{n}")
+    with pytest.raises(FileNotFoundError, match=rf"scan\.bin\.00{n}"):
+        Rigaku3MDataset(f"{stem}.00{(n + 1) % 6}")
+
+
+def test_module_below_one_event_is_named(make_rigaku_3m):
+    stem = make_rigaku_3m()
+    Path(f"{stem}.004").write_bytes(b"1234567")
+    with pytest.raises(ValueError, match=r"scan\.bin\.004.*smaller than one"):
+        Rigaku3MDataset(f"{stem}.000")
+
+
+def test_common_frame_denominator(make_rigaku_3m):
+    events = {n: [(0, 0, 4)] for n in range(6)} | {0: [(0, 0, 4), (3, 0, 8)]}
+    ds = Rigaku3MDataset(make_rigaku_3m(events) + ".000")
+    assert ds.frame_count == 4
+    image = ds.get_scattering(num_frames=0)
+    assert ds.read_range == (0, 4, 4)
+    assert corner(image, 1) == 4 / 4  # a short module is divided by 4, not by 1
+    assert corner(image, 0) == (4 + 8) / 4
+    np.testing.assert_array_equal(ds.get_frames_mean(0, 9), image)  # end clamped
+    assert corner(ds.get_scattering(num_frames=2, begin_idx=2), 0) == 8 / 2
+    assert ds.read_range == (2, 4, 4)
+
+
+@pytest.mark.parametrize(
+    "n,events",
+    [
+        (2, [(0, 0, 3), (5, 0, 3)]),  # longer: it would raise the common count
+        (0, [(0, 0, 3)]),  # the longest is now shorter: the divisor would be wrong
+    ],
+)
+def test_module_replaced_after_opening_is_refused(
+    make_rigaku_3m, make_rigaku, n, events
+):
+    by_module = {k: [(0, 0, 1)] for k in range(6)} | {0: [(0, 0, 1), (3, 0, 1)]}
+    stem = make_rigaku_3m(by_module)
+    ds = Rigaku3MDataset(f"{stem}.000")
+    assert ds.frame_count == 4
+    os.replace(make_rigaku(events, name="new.bin"), f"{stem}.00{n}")
+    match = rf"scan\.bin\.00{n} changed"
+    with pytest.raises(OSError, match=match):
+        ds.get_scattering(num_frames=0)
+    assert ds.read_range is None
+    with pytest.raises(OSError, match=match):
+        ds.get_frames_mean(0, 1)
+
+
+def test_module_replaced_after_it_was_read_blocks_the_result(
+    make_rigaku_3m, make_rigaku, monkeypatch
+):
+    stem = make_rigaku_3m()
+    ds = Rigaku3MDataset(f"{stem}.000")
+    last = ds._modules[-1]  # .005, read after .000
+    real = last.sum_frames
+
+    def sum_then_replace_first(*args, **kwargs):
+        out = real(*args, **kwargs)
+        os.replace(make_rigaku([(0, 0, 9)], name="new.bin"), f"{stem}.000")
+        return out
+
+    monkeypatch.setattr(last, "sum_frames", sum_then_replace_first)
+    with pytest.raises(OSError, match=r"scan\.bin\.000 changed"):
+        ds.get_scattering(num_frames=0)
+    assert ds.read_range is None
+
+
+def test_module_removed_after_opening_is_named(make_rigaku_3m):
+    stem = make_rigaku_3m()
+    ds = Rigaku3MDataset(f"{stem}.000")
+    os.remove(f"{stem}.003")
+    with pytest.raises(OSError, match=r"scan\.bin\.003"):
+        ds.get_scattering(num_frames=0)
+
+
+def test_module_notes_are_prefixed_and_in_file_order(make_rigaku_3m):
+    events = {n: [(0, 0, 1)] for n in range(6)} | {0: [(0, 0, 1), (3, 0, 1)]}
+    stem = make_rigaku_3m(events)
+    with open(f"{stem}.001", "ab") as f:
+        f.write(b"xyz")
+    notes = Rigaku3MDataset(f"{stem}.000").notes
+    assert notes[:2] == [
+        "scan.bin.001: ignored 3 trailing bytes after the last complete 8-byte event",
+        "scan.bin.001 ends at frame 0 of 4; frames 1-3 are counted as empty",
+    ]
+    assert [note.split()[0] for note in notes[2:]] == [
+        f"scan.bin.00{n}" for n in range(2, 6)
+    ]
+
+
+def test_equal_modules_have_no_notes(make_rigaku_3m):
+    assert Rigaku3MDataset(make_rigaku_3m() + ".000").notes == []
+
+
+@pytest.mark.parametrize(
+    "events,match",
+    [
+        ([(1, 0, 1), (0, 0, 1)], "frame order"),
+        ([(0, 2**19, 1)], "outside the 512x1024 module"),
+    ],
+)
+def test_invalid_module_names_its_file(make_rigaku_3m, events, match):
+    stem = make_rigaku_3m({2: events})
+    with pytest.raises(ValueError, match=rf"scan\.bin\.002.*{match}"):
+        Rigaku3MDataset(f"{stem}.000").get_scattering(num_frames=0)
+
+
+def test_cancel_during_the_set_leaves_no_range(make_rigaku_3m):
+    ds = Rigaku3MDataset(make_rigaku_3m() + ".000")
+    ds.get_scattering(num_frames=0)
+
+    def check():
+        raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        ds.get_scattering(num_frames=0, check_cancelled=check)
+    assert ds.read_range is None
+    with pytest.raises(InterruptedError):
+        ds.get_frames_mean(0, 1, check_cancelled=check)
+
+
+def test_short_read_in_a_chunk_returns_no_image(make_rigaku, monkeypatch):
+    ds = RigakuDataset(make_rigaku([(f, 0, 1) for f in range(3)]))
+    ds.get_scattering(num_frames=0)  # index cached
+
+    class Short(io.FileIO):
+        def readinto(self, buffer):
+            return super().readinto(memoryview(buffer).cast("B")[:-8])
+
+    # the file itself is unchanged, so only the length check of the read can raise
+    monkeypatch.setattr(rigaku, "open", lambda name, mode: Short(name), raising=False)
+    with pytest.raises(OSError, match="changed while being read"):
+        ds.get_scattering(num_frames=0)
+    assert ds.read_range is None

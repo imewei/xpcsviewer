@@ -96,3 +96,22 @@ def make_rigaku(tmp_path):
         return str(path)
 
     return _make
+
+
+@pytest.fixture
+def make_rigaku_3m(tmp_path):
+    """``make_rigaku_3m(events_by_module=None, name="scan") -> stem``.
+
+    Writes ``<name>.bin.000`` to ``.005`` and returns ``<tmp_path>/<name>.bin``.
+    ``events_by_module`` maps a file number to its events; a number it omits gets
+    one event ``(0, 0, number + 1)``, so each module's first pixel tells them apart.
+    """
+
+    def _make(events_by_module=None, name="scan"):
+        given = events_by_module or {}
+        for n in range(6):
+            words = rigaku_words(given.get(n, [(0, 0, n + 1)]))
+            (tmp_path / f"{name}.bin.00{n}").write_bytes(words.tobytes())
+        return str(tmp_path / f"{name}.bin")
+
+    return _make
