@@ -397,6 +397,28 @@ def test_vendor_file_with_a_missing_page_is_refused(tmp_path):
         TiffDataset(str(p))
 
 
+def test_ndtiff_frame_in_the_file_header_is_refused(tmp_path):
+    p, _ = write_ndtiff(tmp_path)
+    index = tmp_path / "NDTiff.index"
+    data = bytearray(index.read_bytes())
+    second = data.index(b"s_NDTiffStack.tif", len(data) // 3) + len("s_NDTiffStack.tif")
+    data[second : second + 4] = bytes(4)
+    index.write_bytes(data)
+    with pytest.raises(ValueError, match="s_NDTiffStack.tif.*header"):
+        TiffDataset(str(p))
+
+
+def test_cut_ndtiff_index_is_refused(tmp_path):
+    p, _ = write_ndtiff(tmp_path)
+    index = tmp_path / "NDTiff.index"
+    data = index.read_bytes()
+    record = len(data) - data.rindex(b"{") + 4  # the last one
+    for size in range(len(data) - record + 1, len(data)):
+        index.write_bytes(data[:size])
+        with pytest.raises(ValueError, match="NDTiff.index is cut off"):
+            TiffDataset(str(p))
+
+
 def test_vendor_formats_are_decoded_as_tifffile_does(tmp_path, monkeypatch):
     # tifffile repairs their page tables itself, so the checks do not apply
     def forbidden(*args, **kwargs):

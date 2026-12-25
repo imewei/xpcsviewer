@@ -100,6 +100,17 @@ def _check_stored(
         raise ValueError("the strip table has an entry without its offset or size")
 
 
+def _check_ndtiff_index(data: bytes) -> None:
+    """Raise unless the last record is complete; tifffile drops it with a warning."""
+    position = 0
+    while position < len(data):
+        for numbers in (0, 32):  # the axes; the file name and eight numbers
+            length = int.from_bytes(data[position : position + 4], "little")
+            position += 4 + length + numbers
+    if position != len(data):
+        raise ValueError("NDTiff.index is cut off")
+
+
 def _sources(series: tifffile.TiffPageSeries) -> list[tuple[str, Any, Any]]:
     """Return the file and place of each page; a set can have several files."""
     return [
@@ -179,7 +190,11 @@ class TiffDataset(ScatteringDataset):
                     files = [source[0] for s in all_series for source in _sources(s)]
                     main = tif.filehandle.path
                     if series.kind == "ndtiff":
-                        files.append(str(Path(main).with_name("NDTiff.index")))
+                        index = Path(main).with_name("NDTiff.index")
+                        _check_ndtiff_index(index.read_bytes())
+                        files.append(str(index))
+                    if not plain and any(0 in page.dataoffsets for page in pages):
+                        raise ValueError("a frame points into the file header")
                 bad_imagej, unread = False, 0
                 if all_series and plain:
                     _check_chain(tif)
