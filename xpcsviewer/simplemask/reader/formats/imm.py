@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import struct
 from collections.abc import Callable
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 import numpy as np
 
@@ -90,7 +90,7 @@ _NEGATIVE_NOTE = "IMM file has negative sparse counts; they are included as stor
 class ImmDataset(ScatteringDataset):
     """Loader for ``.imm`` files (dense or compression-6 sparse)."""
 
-    def __init__(self, fname: str) -> None:
+    def __init__(self, fname: str, **kwargs: Any) -> None:
         super().__init__(fname)
         self._revision = file_revision(fname)
         # int64 (frames, 2): payload offset and dlen.

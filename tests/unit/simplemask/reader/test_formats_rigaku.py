@@ -378,3 +378,12 @@ def test_load_raw_average_records_the_frame_range(make_rigaku):
     assert result["frame_count"] == 3
     assert result["frame_note"] == ""
     assert result["notes"] == []
+
+
+@pytest.mark.parametrize("name", ["a.bin", "a.bix", "a.imm"])
+def test_dispatch_ignores_options_of_other_formats(make_rigaku, make_imm, name):
+    if name == "a.imm":
+        path = make_imm(np.ones((1, 2, 2)), name=name)
+    else:
+        path = make_rigaku([(0, 0, 1)], name=name)
+    assert get_format_loader(path, data_path="/entry/data").frame_count == 1

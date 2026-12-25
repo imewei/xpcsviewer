@@ -12,7 +12,7 @@ import os
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 import numpy as np
 
@@ -154,6 +154,7 @@ class RigakuDataset(ScatteringDataset):
         fname: str,
         layout: _Layout = LAYOUT_500K,
         total_frames: int | None = None,
+        **kwargs: Any,
     ) -> None:
         super().__init__(fname)
         self.layout = layout
