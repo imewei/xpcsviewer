@@ -172,7 +172,7 @@ def write_strips(path, offsets, counts, **kwargs):
             if edit is not None:
                 old = tags[name].value
                 tags[name].overwrite(
-                    tuple(v * k for v, k in zip(old, edit, strict=False))
+                    tuple(int(v * k) for v, k in zip(old, edit, strict=False))
                 )
 
 
@@ -217,6 +217,21 @@ def test_short_strip_is_not_padded(tmp_path, compression):
     with pytest.raises(ValueError, match="z.tif"):
         ds.get_scattering()
     assert logging.getLogger("tifffile").handlers == []
+
+
+def test_short_strip_is_not_padded_when_the_log_is_quiet(tmp_path, monkeypatch):
+    p = tmp_path / "z.tif"
+    write_strips(p, None, (0.5, 1), rowsperstrip=2)
+    # as PYXPCS_LOG_LEVEL=CRITICAL sets it
+    monkeypatch.setattr(logging.getLogger("tifffile"), "level", logging.NOTSET)
+    root = logging.getLogger()
+    before = root.level
+    root.setLevel(logging.CRITICAL)
+    try:
+        with pytest.raises(ValueError, match="z.tif.*padded"):
+            TiffDataset(str(p)).get_scattering()
+    finally:
+        root.setLevel(before)
 
 
 def test_bilevel_strip_without_a_byte_count(tmp_path):

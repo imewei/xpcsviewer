@@ -96,10 +96,14 @@ def _logged_errors() -> Iterator[list[str]]:
     """Collect tifffile's logged errors: it fills in lost data and carries on.
 
     Decode with ``maxworkers=1`` inside, so that this thread logs it.
-    shortcut: blind when the log is set above ERROR; compare decoded sizes with
-    the strip table if that is ever needed.
+    shortcut: blind under ``logging.disable``, which this app never calls; compare
+    decoded sizes with the strip table if that is ever needed.
     """
     log = logging.getLogger("tifffile")
+    if not log.isEnabledFor(logging.ERROR):
+        # the app's log handlers keep their own level, so nothing more is shown;
+        # not set back, as another thread may be decoding
+        log.setLevel(logging.ERROR)
     errors = _Errors()
     log.addHandler(errors)
     try:
@@ -260,7 +264,8 @@ class TiffDataset(ScatteringDataset):
             self._assert_unchanged()
             raise ValueError(f"cannot read TIFF file {self.fname}: {exc}") from exc
         self._assert_unchanged()
-        return total / (end_idx - begin_idx)
+        total /= end_idx - begin_idx  # in place: no second image in memory
+        return total
 
     def get_scattering(
         self,
