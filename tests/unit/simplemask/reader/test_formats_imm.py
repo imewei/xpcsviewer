@@ -78,8 +78,9 @@ def test_all_zero_event_file_is_a_zero_image(make_imm_raw):
 
 @pytest.mark.parametrize("index", [4, -1])
 def test_sparse_index_out_of_range_raises(make_imm_raw, index):
-    path = make_imm_raw(rows=1, cols=4, frames=[([index], [1])])
+    path = make_imm_raw(rows=1, cols=4, frames=[([0], [1]), ([index], [1])])
     ds = ImmDataset(path)
+    ds.get_scattering(num_frames=1)  # a good read, whose range must not survive
     with pytest.raises(OSError, match="outside"):
         ds.get_scattering(num_frames=0)
     assert ds.read_range is None
@@ -204,7 +205,25 @@ def test_cancel_between_frames(make_imm, method):
     args = (0, 3) if method == "get_frames_mean" else (0,)
     with pytest.raises(InterruptedError):
         getattr(ds, method)(*args, check_cancelled=check)
+
+
+def test_a_cancelled_average_clears_the_previous_range(make_imm):
+    def cancel():
+        raise InterruptedError
+
+    ds = ImmDataset(make_imm(np.ones((3, 2, 2), np.uint16)))
+    ds.get_scattering(num_frames=0)
+    with pytest.raises(InterruptedError):
+        ds.get_scattering(num_frames=0, check_cancelled=cancel)
     assert ds.read_range is None
+
+
+def test_an_empty_frame_cut_off_after_indexing_raises(make_imm_raw):
+    path = make_imm_raw(rows=1, cols=4, frames=[([1], [6]), ([], [])])
+    ds = ImmDataset(path)
+    os.truncate(path, os.path.getsize(path) - 500)  # inside the empty frame's header
+    with pytest.raises(OSError, match="truncated"):
+        ds.get_scattering(num_frames=0)
 
 
 @pytest.mark.parametrize("name", ["data.imm", "DATA.IMM"])

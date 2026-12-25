@@ -143,7 +143,8 @@ class ImmDataset(ScatteringDataset):
         length = dlen * (_SPARSE_EVENT_BYTES if self.is_sparse else _DENSE_PIXEL_BYTES)
         f.seek(start)
         buf = f.read(length)
-        if len(buf) != length:
+        # The size check catches an empty frame that is gone: it reads 0 bytes either way.
+        if len(buf) != length or os.fstat(f.fileno()).st_size < start:
             raise OSError(f"IMM file is truncated at frame {index}")
         if not self.is_sparse:
             accum += np.frombuffer(buf, "<u2")
