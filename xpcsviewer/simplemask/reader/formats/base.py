@@ -49,7 +49,12 @@ class ScatteringDataset(abc.ABC):
 
     @abc.abstractmethod
     def get_scattering(
-        self, num_frames: int = -1, begin_idx: int = 0, num_processes: int | None = None
+        self,
+        num_frames: int = -1,
+        begin_idx: int = 0,
+        num_processes: int | None = None,
+        *,
+        check_cancelled: Callable[[], None] | None = None,
     ) -> np.ndarray:
         """Return the per-pixel mean scattering image over a frame range.
 
@@ -58,6 +63,7 @@ class ScatteringDataset(abc.ABC):
             begin_idx: First frame index to include.
             num_processes: Optional worker count; ignored by loaders that
                 don't parallelize.
+            check_cancelled: Called between frames or chunks; raises to stop.
 
         Returns:
             np.ndarray: 2-D image of shape :attr:`det_size`.

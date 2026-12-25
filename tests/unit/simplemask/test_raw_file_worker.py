@@ -534,6 +534,14 @@ def test_valid_pixels_are_anded_with_the_file_mask(monkeypatch, dtype):
     np.testing.assert_array_equal(out["metadata"]["mask"], _VALID & keep)
 
 
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -1.0])
+def test_a_nonfinite_or_negative_file_mask_value_is_masked(monkeypatch, bad):
+    file_mask = np.ones((4, 4))
+    file_mask[0, 0] = bad  # the kernel keeps only finite values above 0
+    out = _load(monkeypatch, file_mask, {"valid_pixels": np.ones((4, 4), bool)})
+    assert np.flatnonzero(~out["metadata"]["mask"]).tolist() == [0]
+
+
 def test_file_mask_alone_is_passed_through(monkeypatch):
     file_mask = np.full((4, 4), 2, np.uint8)
     out = _load(monkeypatch, file_mask)
