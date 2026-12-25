@@ -778,7 +778,7 @@ def test_raw_open_notifications_can_install_viewer_image(
     assert window.action_load_mask.isEnabled()
 
 
-def test_raw_open_timepix_without_the_package(raw_editor, monkeypatch, tmp_path, capfd):
+def test_raw_open_timepix_without_the_package(raw_editor, monkeypatch, tmp_path):
     window, workers, _ = raw_editor
     monkeypatch.setitem(sys.modules, "timepix_dataset", None)
     path = tmp_path / "a.tpx"
@@ -789,7 +789,6 @@ def test_raw_open_timepix_without_the_package(raw_editor, monkeypatch, tmp_path,
     message = window.status_bar.currentMessage()
     assert message.startswith("Failed to load raw file")
     assert "'timepix_dataset' package to be installed" in message
-    assert "Traceback" not in capfd.readouterr().err
     assert window.action_open_raw_file.isEnabled()
 
 

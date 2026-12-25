@@ -87,6 +87,9 @@ class TimepixDataset(ScatteringDataset):
         image = self._inner.get_scattering(begin_idx=begin_idx, num_frames=num_frames)
         for path, revision in self._revisions.items():
             assert_unchanged(path, revision)
+        if _numbered_set(self.fname) != self.backing_files:
+            name = os.path.basename(self.fname)
+            raise OSError(f"the files of {name} changed; reopen it")
         image = np.asarray(image)
         if image.ndim != 2 or image.dtype.kind not in "biuf":
             raise RawDataReadError(

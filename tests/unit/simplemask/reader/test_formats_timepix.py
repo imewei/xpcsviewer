@@ -184,6 +184,29 @@ def test_file_changed_during_the_read(fake_timepix, tmp_path, changed, when):
         get_format_loader(first).get_scattering(num_frames=0)
 
 
+def test_file_that_joins_the_set_during_the_read(fake_timepix, tmp_path):
+    first = _touch(tmp_path, "a.tpx.000")
+
+    def join(self, **kwargs):
+        _touch(tmp_path, "a.tpx.001")
+        return IMAGE
+
+    fake_timepix(det_size=(2, 3), get_scattering=join)
+    with pytest.raises(OSError, match=r"the files of a\.tpx\.000 changed; reopen it"):
+        get_format_loader(first).get_scattering(num_frames=0)
+
+
+def test_average_without_a_finite_pixel_is_refused(fake_timepix, tmp_path):
+    image = np.full((2, 3), np.nan)
+    fake_timepix(det_size=(2, 3), get_scattering=lambda self, **k: image.copy())
+    path = _touch(tmp_path)
+    with pytest.raises(RawDataReadError, match="no finite pixel"):
+        load_raw_average(path, "APS_8IDI", num_frames=0)
+    image[0, 0] = 1.0  # some bad pixels are normal
+    out = load_raw_average(path, "APS_8IDI", num_frames=0)
+    np.testing.assert_array_equal(out["scattering"], image)
+
+
 def test_growing_file_is_read(fake_timepix, tmp_path):
     path = _touch(tmp_path)
 

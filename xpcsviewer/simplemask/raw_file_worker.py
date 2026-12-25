@@ -141,6 +141,8 @@ def load_raw_average(
             or not scattering.size
         ):
             raise ValueError("expected a nonempty 2-D scattering image")
+        if not np.isfinite(scattering).any():
+            raise ValueError("the scattering image has no finite pixel")
         metadata = to_kernel_metadata(reader.metadata, reader.stype)
         if metadata["shape"] != scattering.shape:
             raise ValueError(

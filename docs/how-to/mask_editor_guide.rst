@@ -33,7 +33,9 @@ scattering image.
   **Frame count** to 100, or to the number of frames if there are fewer.
 * **APS 8-ID-I Timepix (optional package)**: ``.tpx`` and ``.tpx.000``. Needs
   the separate package ``timepix_dataset``. The averaged frame range is unknown
-  and there is no frame preview. Not tested with the real package or a real file.
+  and there is no frame preview. The package itself decides which frames
+  **Representative sample** averages. Not tested with the real package or a real
+  file.
 * **TIFF image (enter geometry by hand)**: ``.tif``, ``.tiff``, a single image
   or a grayscale stack. A TIFF carries no geometry, so enter it by hand.
 
