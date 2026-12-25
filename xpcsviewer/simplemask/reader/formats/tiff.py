@@ -43,6 +43,12 @@ def _check_chain(tif: tifffile.TiffFile) -> None:
         raise ValueError("the file is cut off")
 
 
+# Layouts whose pages are checked and read one by one. The others are formats of
+# microscope makers: tifffile repairs or infers their page tables, so they are
+# decoded whole, as upstream does.
+_PLAIN = {"generic", "uniform", "shaped", "imagej", "ome"}
+
+
 @contextlib.contextmanager
 def _own_page(
     page: tifffile.TiffPage | tifffile.TiffFrame,
@@ -94,10 +100,10 @@ def _check_stored(
         raise ValueError("the strip table has an entry without its offset or size")
 
 
-def _sources(series: tifffile.TiffPageSeries) -> list[tuple[str, int | None]]:
-    """Return the file and place of each page; an OME set can have several files."""
+def _sources(series: tifffile.TiffPageSeries) -> list[tuple[str, Any, Any]]:
+    """Return the file and place of each page; a set can have several files."""
     return [
-        (page.parent.filehandle.path, page.offset)
+        (page.parent.filehandle.path, page.offset, page.dataoffsets)
         for page in series.pages
         if page is not None
     ]
@@ -162,9 +168,16 @@ class TiffDataset(ScatteringDataset):
                     pages = [page for page in series.pages if page is not None]
                     if len(pages) != len(series.pages):
                         raise ValueError("frames are missing")
+                    plain = series.kind in _PLAIN
+                    # pages in other files can change while this one does not
+                    self._is_set = tif.is_ome or not plain
                     self._sources = _sources(series)
-                    files = [path for each in all_series for path, _ in _sources(each)]
+                    files = [source[0] for s in all_series for source in _sources(s)]
                     main = tif.filehandle.path
+                    if series.kind == "ndtiff":
+                        files.append(str(Path(main).with_name("NDTiff.index")))
+                bad_imagej, unread = False, 0
+                if all_series and plain:
                     _check_chain(tif)
                     for page in pages:
                         with _own_page(page) as own:
@@ -178,7 +191,6 @@ class TiffDataset(ScatteringDataset):
                         and series.kind in ("generic", "uniform")
                     )
                     # a description can list fewer pages than the file holds
-                    unread = 0
                     if series.kind in ("ome", "imagej"):
                         read = {
                             (page.offset, page.index)
@@ -212,9 +224,9 @@ class TiffDataset(ScatteringDataset):
         self.frame_count = None
         if len(shape) == 3:
             # not shape[0]: an ImageJ description can miscount the pages
-            self.frame_count = len(pages) if len(pages) > 1 else shape[0]
+            self.frame_count = len(pages) if plain and len(pages) > 1 else shape[0]
         # False for a volume in one page, or an ImageJ stack with one page entry
-        self._paged = len(pages) == (self.frame_count or 1)
+        self._paged = plain and len(pages) == (self.frame_count or 1)
         self.backing_files = tuple(dict.fromkeys(f for f in files if f != main))
         for path in self.backing_files:
             self._revisions[path] = file_revision(path)
@@ -265,7 +277,9 @@ class TiffDataset(ScatteringDataset):
             check_cancelled()
         # shortcut: frames without pages of their own are decoded whole, so memory
         # is the whole volume; read by segment if such a volume does not fit
-        volume = series.asarray(maxworkers=1).reshape(-1, *self.det_size)
+        assert series.parent is not None
+        volume = series.parent.asarray(series=series, maxworkers=1)
+        volume = volume.reshape(-1, *self.det_size)
         if len(volume) != (self.frame_count or 1):
             raise ValueError(f"only {len(volume)} frames are stored")
         return volume[begin_idx:end_idx].sum(axis=0, dtype=np.float64)
@@ -280,7 +294,8 @@ class TiffDataset(ScatteringDataset):
         try:
             with tifffile.TiffFile(self.fname) as tif:
                 # only an OME file can have pages in other files
-                if tif.is_ome and _sources(tif.series[0]) != self._sources:
+                if self._is_set and _sources(tif.series[0]) != self._sources:
+                    self._assert_unchanged()  # names the file if one was rewritten
                     raise OSError(
                         f"the files of {Path(self.fname).name} changed; reopen it"
                     )

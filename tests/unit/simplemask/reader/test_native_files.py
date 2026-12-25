@@ -1,5 +1,6 @@
 """TIFF images and stacks through the NativeFiles reader."""
 
+import json
 import logging
 import os
 import shutil
@@ -7,6 +8,7 @@ import struct
 import uuid
 import warnings
 import weakref
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,6 +18,7 @@ from xpcsviewer.simplemask.raw_file_worker import load_raw_average
 from xpcsviewer.simplemask.reader import get_reader
 from xpcsviewer.simplemask.reader.beamlines.native_files import NativeFilesReader
 from xpcsviewer.simplemask.reader.formats import get_format_loader
+from xpcsviewer.simplemask.reader.formats import tiff as tiff_module
 from xpcsviewer.simplemask.reader.formats.tiff import TiffDataset
 
 
@@ -301,6 +304,84 @@ def test_ome_stack_with_a_small_compressed_last_page(tmp_path):
     np.testing.assert_array_equal(ds.get_scattering(num_frames=0), 3.5)
 
 
+def write_ndtiff(folder, order=(0, 1, 2)):
+    """A Micro-Manager NDTiff v2 set: two files, and an index that maps the frames."""
+    stack = frames(3, (4, 5)).astype("<u2")
+    summary = b'{"a":1}\0'
+    entries = []
+    for name, part in (
+        ("s_NDTiffStack.tif", stack[:2]),
+        ("s_NDTiffStack_1.tif", stack[2:]),
+    ):
+        data = struct.pack("<2sHI", b"II", 42, 32)
+        data += struct.pack("<4I", 483729, 2, 2355492, len(summary)) + summary
+        data = data.ljust(32, b"\0")
+        for k, page in enumerate(part):
+            pixels = len(data) + 2 + 10 * 12 + 4
+            tags = [(256, 5), (257, 4), (258, 16), (259, 1), (262, 1), (273, pixels)]
+            tags += [(277, 1), (278, 4), (279, page.nbytes), (51123, 24)]  # the summary
+            following = 0 if k == len(part) - 1 else pixels + page.nbytes
+            data += struct.pack("<H", 10)
+            for code, value in tags:
+                kind, count = (2, len(summary)) if code == 51123 else (4, 1)
+                data += struct.pack("<HHII", code, kind, count, value)
+            data += struct.pack("<I", following) + page.tobytes()
+            entries.append((name, pixels))
+        (folder / name).write_bytes(data)
+    index = b""
+    for time, k in enumerate(order):
+        name, offset = entries[k]
+        axes = json.dumps({"time": time}).encode()
+        index += struct.pack("<I", len(axes)) + axes
+        index += struct.pack("<I", len(name)) + name.encode()
+        index += struct.pack("<IiiiiIii", offset, 5, 4, 1, 0, 0, 0, 0)
+    (folder / "NDTiff.index").write_bytes(index)
+    return folder / "s_NDTiffStack.tif", stack
+
+
+def test_ndtiff_set(tmp_path):
+    p, stack = write_ndtiff(tmp_path)
+    with tifffile.TiffFile(p) as tif:
+        assert tif.series[0].kind == "ndtiff"
+    ds = TiffDataset(str(p))
+    assert ds.frame_count == 3
+    np.testing.assert_array_equal(ds.get_scattering(num_frames=0), stack.mean(0))
+    np.testing.assert_array_equal(ds.get_frames_mean(1, 3), stack[1:].mean(0))
+    assert {Path(f).name for f in ds.backing_files} == {
+        "s_NDTiffStack_1.tif",
+        "NDTiff.index",
+    }
+
+
+def test_ndtiff_index_that_changes_is_noticed(tmp_path):
+    p, _ = write_ndtiff(tmp_path)
+    ds = TiffDataset(str(p))
+    write_ndtiff(tmp_path, order=(2, 1, 0))
+    with pytest.raises(OSError, match="changed.*reopen"):
+        ds.get_frames_mean(0, 1)
+
+
+def test_vendor_formats_are_decoded_as_tifffile_does(tmp_path, monkeypatch):
+    # tifffile repairs their page tables itself, so the checks do not apply
+    def forbidden(*args, **kwargs):
+        raise AssertionError("checked as a plain TIFF")
+
+    p, stack = write_ndtiff(tmp_path)
+    monkeypatch.setattr(tiff_module, "_check_chain", forbidden)
+    monkeypatch.setattr(tiff_module, "_check_stored", forbidden)
+    ds = TiffDataset(str(p))
+    np.testing.assert_array_equal(ds.get_scattering(num_frames=0), stack.mean(0))
+
+
+def test_gel_scan_gives_the_stored_values(tmp_path):
+    p = tmp_path / "g.tif"
+    stored = np.array([[1, 3], [40000, 65535]], np.uint16)
+    extra = [(33445, "I", 1, 2, True), (33446, "2I", 1, (1, 3), True)]
+    write_gray(p, stored, extratags=extra, metadata=None)
+    np.testing.assert_array_equal(TiffDataset(str(p)).get_scattering(), stored)
+    np.testing.assert_array_equal(tifffile.imread(p), stored)  # what upstream reads
+
+
 def test_later_page_with_strips_in_another_order(tmp_path):
     p = tmp_path / "o.tif"
     stack = frames(3, (8, 16))
@@ -495,7 +576,7 @@ def test_longer_whole_volume_is_refused(tmp_path, monkeypatch):
     p = tmp_path / "v.tif"
     write_gray(p, frames(3), volumetric=True)
     ds = TiffDataset(str(p))
-    monkeypatch.setattr(tifffile.TiffPageSeries, "asarray", lambda self, **k: frames(4))
+    monkeypatch.setattr(tifffile.TiffFile, "asarray", lambda self, **k: frames(4))
     with pytest.raises(ValueError, match="4 frames are stored"):
         ds.get_scattering(num_frames=0)
 
