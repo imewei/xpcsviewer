@@ -24,7 +24,7 @@ from tests.unit.simplemask.conftest import (
     _write_raw_scan,
     symlink_or_skip,
 )
-from tests.unit.simplemask.reader.conftest import rigaku_words
+from tests.unit.simplemask.reader.conftest import raw_frame, rigaku_words
 from xpcsviewer.simplemask import SimpleMaskWindow, simplemask_kernel
 from xpcsviewer.simplemask.partition_file import (
     PartitionUnavailableError,
@@ -1720,11 +1720,7 @@ def test_raw_open_records_the_source_file_but_not_for_the_viewer(raw_editor):
     assert sent == [None]  # a raw file is not a viewer target
 
 
-def test_raw_open_with_detector_gaps_exports_them_to_every_target(
-    window, tmp_path, monkeypatch
-):
-    # the file picker does not offer .bin.00N names yet
-    monkeypatch.setattr(window, "_validate_raw_path", lambda *args: True)
+def test_raw_open_with_detector_gaps_exports_them_to_every_target(window, tmp_path):
     for n in range(6):  # a Rigaku 3M set, one event in each module
         words = rigaku_words([(0, 0, n + 1)])
         (tmp_path / f"scan.bin.00{n}").write_bytes(words.tobytes())
@@ -2488,3 +2484,83 @@ def test_unshowable_specular_spot_is_marked_and_kept(window):
     window.spin_alpha_i.setValue(0.3)
     window._on_generate_qmap()
     assert window.kernel.metadata["specular_x"] == 2e6
+
+
+def _rigaku_load(tmp_path, n):
+    path = tmp_path / "a.bin"
+    path.write_bytes(rigaku_words([(f, 0, 1) for f in range(n)]).tobytes())
+    return load_raw_average(str(path), "APS_8IDI")
+
+
+@pytest.mark.parametrize("frames,expected", [(150, 100), (30, 30)])
+def test_rigaku_load_sets_preview_count(window, tmp_path, frames, expected):
+    deliver(window, _rigaku_load(tmp_path, frames))
+    assert window.raw_frame_count.value() == expected
+    assert window._raw_preview_pending is None  # the default queued no preview
+
+
+def test_imm_load_keeps_preview_count_one(window, tmp_path):
+    path = tmp_path / "a.imm"
+    path.write_bytes(raw_frame(4, 4, 0, 16, np.ones(16, "<u2").tobytes()) * 3)
+    deliver(window, load_raw_average(str(path), "APS_8IDI"))
+    assert window.raw_frame_count.value() == 1
+
+
+def test_payload_without_notes_or_default_loads(window, tmp_path):
+    result = _rigaku_load(tmp_path, 3)
+    del result["notes"], result["default_frame_average"]
+    deliver(window, result)
+    assert window.raw_frame_count.value() == 1
+
+
+def test_notes_follow_the_result_file_text(window, tmp_path):
+    result = load_raw_average(make_result_h5(tmp_path, maps=False), "APS_8IDI")
+    deliver(window, {**result, "notes": ["n1", "n2"]})
+    msg = window.status_bar.currentMessage()
+    assert "no saved partition" in msg and msg.endswith("; n1; n2")
+
+
+@pytest.mark.parametrize(
+    "placeholder,notes,warning,expected,timeout",
+    [
+        (False, [], "", "Raw file loaded", 3000),
+        (False, ["n1"], "", "Raw file loaded; n1", 3000),
+        (False, [], "Geometry assumed: energy", None, 0),
+        (False, ["n1"], "Geometry assumed: energy", None, 0),
+        (True, ["n1"], "Geometry assumed: energy", "placeholder", 8000),
+    ],
+)
+def test_plain_load_says_notes_and_warning_at_once(
+    window, tmp_path, monkeypatch, placeholder, notes, warning, expected, timeout
+):
+    result = load_raw_average(make_result_h5(tmp_path, maps=False), "APS_8IDI")
+    monkeypatch.setattr(window, "_geometry_warning", lambda: warning)
+    shown = []
+    monkeypatch.setattr(
+        window.status_bar, "showMessage", lambda text, ms=0: shown.append((text, ms))
+    )
+    deliver(
+        window,
+        {
+            **result,
+            "geometry_group": None,
+            "metadata_is_placeholder": placeholder,
+            "notes": notes,
+        },
+    )
+    text, ms = shown[-1]
+    assert ms == timeout
+    if expected == "placeholder":
+        assert text.startswith("Loaded with placeholder geometry")
+        assert text.endswith("; n1")
+    else:
+        assert text == (expected or "; ".join(["Raw file loaded", *notes, warning]))
+
+
+def test_tiff_source_passes_nativefiles(window, monkeypatch, tmp_path):
+    path = tmp_path / "scan.tif"
+    path.touch()
+    tiff = next(s for s in reader_pkg.RAW_SOURCES if s.beamline == "NativeFiles")
+    loads = _stub_picker(monkeypatch, window, path, reader_pkg.name_filter(tiff))
+    window._on_open_raw_file()
+    assert loads == [(str(path), "NativeFiles")]

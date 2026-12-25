@@ -2098,3 +2098,23 @@ def test_result_file_with_a_broken_partition_says_the_mask_was_applied(
     assert run([source, "-o", str(tmp_path / "q.h5"), *bins]) == 0
     err = capsys.readouterr().err
     assert "static_index_mapping" in err and "(file mask applied)" in err
+
+
+def test_loader_notes_are_printed(tmp_path, raw, monkeypatch, capsys):
+    wrap_load(monkeypatch, notes=["n1", "n2"])
+    assert run([str(raw), "-o", str(tmp_path / "q.h5"), *BINS]) == 0
+    assert capsys.readouterr().err.startswith("build-qmap: n1. n2")
+
+
+def test_loader_notes_survive_a_failed_report(tmp_path, raw, monkeypatch, capsys):
+    wrap_load(monkeypatch, notes=["n1"])
+    monkeypatch.setattr(
+        build_qmap,
+        "render_partition_report",
+        Mock(side_effect=OSError("full")),
+        raising=False,
+    )
+    argv = [str(raw), "-o", str(tmp_path / "q.h5"), *BINS]
+    assert run([*argv, "--report", str(tmp_path / "q.pdf")]) == 1
+    err = capsys.readouterr().err
+    assert "report not written: full. n1" in err and err.count("\n") == 1

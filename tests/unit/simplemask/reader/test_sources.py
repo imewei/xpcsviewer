@@ -1,22 +1,62 @@
 """The raw-source table behind the mask editor's file picker."""
 
+import numpy as np
 import pytest
 
+from tests.unit.simplemask.conftest import _write_raw_scan
 from xpcsviewer.simplemask import reader
 from xpcsviewer.simplemask.reader import (
     RAW_SOURCES,
+    SUPPORTED_BEAMLINES,
     RawSource,
     name_filter,
     source_for_filter,
 )
+from xpcsviewer.simplemask.reader.formats import get_format_loader
+from xpcsviewer.simplemask.reader.formats.rigaku import LAYOUT_BIX
 
 
-def test_table_offers_both_aps_beamlines():
+def test_table_offers_each_raw_format():
     suffixes = (".h5", ".hdf5", ".hdf")
     assert RAW_SOURCES == (
         RawSource("APS 8-ID-I HDF5", "APS_8IDI", suffixes),
         RawSource("APS 9-ID-D HDF5 (reflection)", "APS_9IDD", suffixes),
+        RawSource("APS 8-ID-I IMM", "APS_8IDI", (".imm",)),
+        RawSource(
+            "APS 8-ID-I Rigaku",
+            "APS_8IDI",
+            (".bin", *(f".bin.00{i}" for i in range(6)), ".bix"),
+        ),
+        RawSource(
+            "TIFF image (enter geometry by hand)", "NativeFiles", (".tif", ".tiff")
+        ),
     )
+
+
+def test_every_source_suffix_dispatches(
+    tmp_path, make_imm, make_rigaku, make_rigaku_3m
+):
+    frames = np.ones((2, 4, 4), np.uint16)
+    stem = make_rigaku_3m()
+    for source in RAW_SOURCES:
+        if source.beamline == "NativeFiles":
+            continue
+        for suffix in source.suffixes:
+            if suffix.startswith(".bin."):
+                path = stem.removesuffix(".bin") + suffix
+            elif suffix == ".imm":
+                path = make_imm(frames)
+            elif suffix == ".bin":
+                path = make_rigaku([(0, 0, 1)])
+            elif suffix == ".bix":
+                path = make_rigaku([(0, 0, 1)], LAYOUT_BIX, name="a.bix")
+            else:
+                path = _write_raw_scan(tmp_path / f"scan{suffix}", frames)
+            assert get_format_loader(path).frame_count, suffix
+
+
+def test_every_source_beamline_supported():
+    assert {s.beamline for s in RAW_SOURCES} <= set(SUPPORTED_BEAMLINES)
 
 
 def test_name_filter_lists_every_suffix():

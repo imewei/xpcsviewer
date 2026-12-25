@@ -14,17 +14,13 @@ import numpy as np
 import pytest
 import tifffile
 
+from tests.unit.simplemask.reader.conftest import write_gray
 from xpcsviewer.simplemask.raw_file_worker import load_raw_average
 from xpcsviewer.simplemask.reader import get_reader
 from xpcsviewer.simplemask.reader.beamlines.native_files import NativeFilesReader
 from xpcsviewer.simplemask.reader.formats import get_format_loader
 from xpcsviewer.simplemask.reader.formats import tiff as tiff_module
 from xpcsviewer.simplemask.reader.formats.tiff import TiffDataset
-
-
-def write_gray(path, arr, **kw):
-    # without photometric, (5, 4, 3) is one 3-sample page, not five frames
-    tifffile.imwrite(path, arr, photometric="minisblack", **kw)
 
 
 def frames(n=5, shape=(4, 3), dtype=np.uint16):

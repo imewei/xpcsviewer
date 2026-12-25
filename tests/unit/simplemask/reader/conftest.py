@@ -4,11 +4,17 @@ import struct
 
 import numpy as np
 import pytest
+import tifffile
 
 _IMM_HEADER_BYTES = 1024
 # Byte offsets of the four header fields the loader reads. Written here directly,
 # not through the loader's format string, so a wrong format is caught.
 _IMM_COMPRESSION, _IMM_ROWS, _IMM_COLS, _IMM_DLEN = 4, 108, 112, 152
+
+
+def write_gray(path, arr, **kw):
+    # without photometric, (5, 4, 3) is one 3-sample page, not five frames
+    tifffile.imwrite(path, arr, photometric="minisblack", **kw)
 
 
 def raw_frame(rows, cols, compression, dlen, payload=b""):

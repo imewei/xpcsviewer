@@ -38,6 +38,13 @@ class RawSource:
 RAW_SOURCES: tuple[RawSource, ...] = (
     RawSource("APS 8-ID-I HDF5", "APS_8IDI", HDF5_SUFFIXES),
     RawSource("APS 9-ID-D HDF5 (reflection)", "APS_9IDD", HDF5_SUFFIXES),
+    RawSource("APS 8-ID-I IMM", "APS_8IDI", (".imm",)),
+    RawSource(
+        "APS 8-ID-I Rigaku",
+        "APS_8IDI",
+        (".bin", *(f".bin.00{i}" for i in range(6)), ".bix"),
+    ),
+    RawSource("TIFF image (enter geometry by hand)", "NativeFiles", (".tif", ".tiff")),
 )
 
 

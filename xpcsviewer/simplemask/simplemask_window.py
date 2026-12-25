@@ -1253,17 +1253,28 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 input_ids=result["input_ids"],
                 is_result=result["geometry_group"] is not None,
             )
+            # blocked: the loader's default must not queue a preview by itself
+            with QtCore.QSignalBlocker(self.raw_frame_count):
+                default = result.get("default_frame_average", 1)
+                self.raw_frame_count.setValue(
+                    max(1, min(default, result["frame_count"] or 1))
+                )
+            notes = result.get("notes", [])
             if result["geometry_group"] is not None:  # a result file
                 self._restore_result_partition(result)
             elif result["metadata_is_placeholder"]:
-                self.status_bar.showMessage(
+                text = (
                     "Loaded with placeholder geometry — the file's metadata "
-                    "could not be read; edit the geometry fields by hand.",
-                    8000,
+                    "could not be read; edit the geometry fields by hand."
                 )
+                self.status_bar.showMessage("; ".join([text, *notes]), 8000)
             else:
-                self.status_bar.showMessage("Raw file loaded", 3000)
-                self._show_geometry_warning()
+                warning = self._geometry_warning()
+                parts = ["Raw file loaded", *notes, warning]
+                self.status_bar.showMessage(
+                    "; ".join(filter(None, parts)),
+                    0 if warning else 3000,  # a geometry warning stays up
+                )
         finally:
             self._raw_open_committing = False
             pending = self._pending_viewer_load
@@ -1305,7 +1316,10 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             f"{text} (geometry from {result['geometry_group']}, swing {swing} deg)",
             self._geometry_warning(),
         ]
-        self.status_bar.showMessage(". ".join(filter(None, notes)), 8000)
+        message = ". ".join(filter(None, notes))
+        self.status_bar.showMessage(
+            "; ".join([message, *result.get("notes", [])]), 8000
+        )
 
     @Slot(str, str, str, int)
     def _on_raw_file_error(
