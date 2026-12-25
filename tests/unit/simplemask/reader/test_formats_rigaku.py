@@ -20,14 +20,14 @@ from .conftest import rigaku_words
 
 
 def count_calls(monkeypatch, module, name):
-    """Wrap ``module.name(f, lo, n, ...)``; counts calls and records each ``n``."""
+    """Wrap ``module.name(f, lo, n)``; counts calls and records each ``n``."""
     real = getattr(module, name)
     spy = types.SimpleNamespace(calls=0, sizes=[])
 
-    def wrapper(f, lo, n, *rest):
+    def wrapper(f, lo, n):
         spy.calls += 1
         spy.sizes.append(n)
-        return real(f, lo, n, *rest)
+        return real(f, lo, n)
 
     monkeypatch.setattr(module, name, wrapper)
     return spy
