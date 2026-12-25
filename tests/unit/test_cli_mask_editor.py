@@ -126,6 +126,25 @@ def fake_editor(monkeypatch, qapp):
     return FakeWindow
 
 
+@pytest.mark.parametrize(
+    "name,beamline",
+    [
+        ("a.imm", "APS_8IDI"),
+        ("a.bin.003", "APS_8IDI"),
+        ("a.tif", "NativeFiles"),
+        ("A.TIFF", "NativeFiles"),
+        ("a.dat", "APS_8IDI"),  # refused later, by the window
+    ],
+)
+def test_file_path_opens_with_the_reader_of_its_type(
+    fake_editor, tmp_path, name, beamline
+):
+    f = tmp_path / name
+    f.write_bytes(b"")
+    assert cli_main._run_mask_editor(argparse.Namespace(path=str(f))) == 0
+    assert fake_editor.instances[0].calls[-1] == ("load", str(f), beamline)
+
+
 def test_file_path_is_loaded_after_show(fake_editor, tmp_path):
     f = tmp_path / "scan.h5"
     f.write_bytes(b"")

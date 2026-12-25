@@ -2494,9 +2494,11 @@ def _rigaku_load(tmp_path, n):
 
 @pytest.mark.parametrize("frames,expected", [(150, 100), (30, 30)])
 def test_rigaku_load_sets_preview_count(window, tmp_path, frames, expected):
+    changes = []
+    window.raw_frame_count.valueChanged.connect(changes.append)
     deliver(window, _rigaku_load(tmp_path, frames))
     assert window.raw_frame_count.value() == expected
-    assert window._raw_preview_pending is None  # the default queued no preview
+    assert changes == []  # so the default queues no preview
 
 
 def test_imm_load_keeps_preview_count_one(window, tmp_path):
@@ -2518,16 +2520,19 @@ def test_notes_follow_the_result_file_text(window, tmp_path):
     deliver(window, {**result, "notes": ["n1", "n2"]})
     msg = window.status_bar.currentMessage()
     assert "no saved partition" in msg and msg.endswith("; n1; n2")
+    # the bar cuts a long line off, so the whole text is in its tooltip
+    assert window.status_bar.toolTip() == msg
 
 
 @pytest.mark.parametrize(
     "placeholder,notes,warning,expected,timeout",
     [
         (False, [], "", "Raw file loaded", 3000),
-        (False, ["n1"], "", "Raw file loaded; n1", 3000),
+        (False, ["n1"], "", "Raw file loaded; n1", 0),
         (False, [], "Geometry assumed: energy", None, 0),
         (False, ["n1"], "Geometry assumed: energy", None, 0),
-        (True, ["n1"], "Geometry assumed: energy", "placeholder", 8000),
+        (True, [], "Geometry assumed: energy", "placeholder", 8000),
+        (True, ["n1"], "Geometry assumed: energy", "placeholder", 0),
     ],
 )
 def test_plain_load_says_notes_and_warning_at_once(
@@ -2552,7 +2557,7 @@ def test_plain_load_says_notes_and_warning_at_once(
     assert ms == timeout
     if expected == "placeholder":
         assert text.startswith("Loaded with placeholder geometry")
-        assert text.endswith("; n1")
+        assert text.endswith("; ".join(["", *notes]))
     else:
         assert text == (expected or "; ".join(["Raw file loaded", *notes, warning]))
 

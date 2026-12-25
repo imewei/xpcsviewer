@@ -284,6 +284,7 @@ def _existing_path(value: str) -> str:
 def _run_mask_editor(args: argparse.Namespace) -> int:
     """Run the mask editor on its own; return the Qt exit code."""
     from xpcsviewer.gui.qt_compat import QApplication, QtCore
+    from xpcsviewer.simplemask.reader import RAW_SOURCES
     from xpcsviewer.simplemask.simplemask_window import SimpleMaskWindow
 
     app = QApplication.instance() or QApplication(sys.argv)
@@ -293,8 +294,12 @@ def _run_mask_editor(args: argparse.Namespace) -> int:
         window.set_start_directory(args.path)
     window.show()
     if args.path is not None and not is_folder:
+        name = args.path.lower()
+        beamline = next(
+            (s.beamline for s in RAW_SOURCES if name.endswith(s.suffixes)), "APS_8IDI"
+        )
         QtCore.QTimer.singleShot(
-            0, lambda: window.load_from_raw_file(args.path, "APS_8IDI")
+            0, lambda: window.load_from_raw_file(args.path, beamline)
         )
     return app.exec()
 
@@ -321,7 +326,8 @@ def main():
         "--path",
         type=_existing_path,
         default=None,
-        help="Raw HDF5 file to open, or folder to start the file dialog in",
+        help="Raw detector file to open (HDF5, IMM, Rigaku or TIFF), or folder to "
+        "start the file dialog in",
     )
 
     # Twotime batch processing command

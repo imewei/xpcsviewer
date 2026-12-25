@@ -235,6 +235,7 @@ def run_qmap_report(args: argparse.Namespace) -> int:
         if args.overwrite and not complete:
             return _fail(command, _incomplete(args.qmap))
         scattering = image_registration = image_note = registration_note = None
+        notes: list[str] = []
         if args.dataset is not None:
             load = load_raw_average(
                 args.dataset,
@@ -242,6 +243,7 @@ def run_qmap_report(args: argparse.Namespace) -> int:
                 begin_idx=args.begin_idx,
                 num_frames=args.num_frames,
             )
+            notes = load.get("notes", [])
             inputs += load["input_paths"]
             ids += load["input_ids"]
             if args.overwrite and not load["inputs_complete"]:
@@ -288,4 +290,6 @@ def run_qmap_report(args: argparse.Namespace) -> int:
         )
     except Exception as exc:
         return _fail(command, _message(exc))
+    if notes:
+        print(f"{command}: {'. '.join(notes)}", file=sys.stderr)
     return 0

@@ -196,7 +196,8 @@ Open the mask editor on its own, without the viewer.
    # Start the Open Raw File dialog in a folder
    xpcsviewer --log-level DEBUG mask-editor --path /path/to/data
 
-``--path`` must exist. Apply to Viewer and Export to Viewer are
+``--path`` also opens IMM, Rigaku and TIFF files, by their file ending. The
+path must exist. Apply to Viewer and Export to Viewer are
 disabled, because no viewer is running.
 
 Twotime Batch Processing
@@ -253,8 +254,8 @@ when the reader cannot report the range, the file records a
 
 The raw file may be HDF5, IMM (``.imm``), Rigaku (``.bin``, ``.bix``, or any
 one of a ``.bin.000`` to ``.bin.005`` set) or TIFF. IMM and Rigaku use the
-default ``--beamline APS_8IDI``. TIFF needs ``--beamline NativeFiles`` and all
-five geometry flags. Notes from the reader are printed to stderr.
+default ``--beamline APS_8IDI``. For TIFF, pass ``--beamline NativeFiles`` and
+all five geometry flags. Notes from the reader are printed to stderr.
 
 .. code-block:: bash
 

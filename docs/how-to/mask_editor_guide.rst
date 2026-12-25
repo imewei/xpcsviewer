@@ -35,6 +35,7 @@ scattering image.
   or a grayscale stack. A TIFF carries no geometry, so enter it by hand.
 
 Notes from the reader, such as data it left out, appear in the status bar.
+Point at the bar to read a long note in full.
 
 The frame range:
 

@@ -277,6 +277,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
         # Set up the UI
         setup_ui(self)
+        # the bar cuts a long message off; the tooltip shows all of it
+        self.status_bar.messageChanged.connect(self.status_bar.setToolTip)
         self._sync_apply_buttons()
         self._geometry_fields = {
             "bcx": self.spin_bcx,
@@ -1267,13 +1269,15 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                     "Loaded with placeholder geometry — the file's metadata "
                     "could not be read; edit the geometry fields by hand."
                 )
-                self.status_bar.showMessage("; ".join([text, *notes]), 8000)
+                self.status_bar.showMessage(
+                    "; ".join([text, *notes]), 0 if notes else 8000
+                )
             else:
                 warning = self._geometry_warning()
                 parts = ["Raw file loaded", *notes, warning]
                 self.status_bar.showMessage(
                     "; ".join(filter(None, parts)),
-                    0 if warning else 3000,  # a geometry warning stays up
+                    0 if warning or notes else 3000,  # both stay up
                 )
         finally:
             self._raw_open_committing = False
@@ -1317,8 +1321,9 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             self._geometry_warning(),
         ]
         message = ". ".join(filter(None, notes))
+        read_notes = result.get("notes", [])
         self.status_bar.showMessage(
-            "; ".join([message, *result.get("notes", [])]), 8000
+            "; ".join([message, *read_notes]), 0 if read_notes else 8000
         )
 
     @Slot(str, str, str, int)
