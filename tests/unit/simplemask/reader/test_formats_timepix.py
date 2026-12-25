@@ -295,6 +295,7 @@ def test_timepix_preview_refused(fake_timepix, tmp_path):
 )
 def test_real_timepix():
     ds = get_format_loader(os.environ["XPCS_TIMEPIX_SAMPLE"])
+    assert isinstance(ds, TimepixDataset)
     image = ds.get_scattering(num_frames=0)
     assert image.size and image.dtype == np.float64
     assert np.isfinite(image).all()
