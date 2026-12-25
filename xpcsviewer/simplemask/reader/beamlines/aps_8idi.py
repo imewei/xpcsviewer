@@ -99,12 +99,13 @@ class APS8IDIReader(LoaderReader):
         """Initialize the APS 8-ID-I reader.
 
         Args:
-            fname: Path to the HDF5 data file.
+            fname: Path to the detector file (HDF5, IMM, Rigaku or Timepix).
             **kwargs: Additional arguments forwarded to the format loader
                 (e.g., custom data_path).
 
         Raises:
-            ValueError: A TIFF: a metadata file beside it belongs to another file.
+            ValueError: A TIFF, which carries no geometry; a metadata file beside
+                it belongs to another file.
         """
         if fname.casefold().endswith(TIFF_SUFFIXES):
             raise ValueError(

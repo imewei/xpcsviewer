@@ -282,7 +282,6 @@ class TiffDataset(ScatteringDataset):
             raise ValueError(f"unsupported TIFF pixel type {dtype} in {fname}")
 
         self.det_size = (shape[-2], shape[-1])
-        self.frame_count = None
         if len(shape) == 3:
             # not shape[0]: an ImageJ description can miscount the pages
             self.frame_count = len(pages) if plain and len(pages) > 1 else shape[0]
@@ -363,7 +362,7 @@ class TiffDataset(ScatteringDataset):
         """Return the float64 mean of the frames in ``[begin_idx, end_idx)``."""
         try:
             with tifffile.TiffFile(self.fname) as tif:
-                # only an OME file can have pages in other files
+                # OME files and those of some microscopes can have pages in other files
                 now = tif.series[0]
                 if now.kind != self._kind or (
                     self._is_set and _sources(_pages(now)) != self._sources

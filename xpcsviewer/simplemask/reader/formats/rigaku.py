@@ -55,7 +55,7 @@ _GAP_3M = (70, 52)  # pixels between module rows and between module columns
 
 @dataclass(frozen=True)
 class _FrameIndex:
-    """Where the events of each frame that has any start in the file."""
+    """Where the events of each frame start; frames without events are left out."""
 
     frames: np.ndarray  # uint64, sorted distinct frame numbers
     starts: np.ndarray  # int64, the first event of each

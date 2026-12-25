@@ -1266,8 +1266,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 self._restore_result_partition(result)
             elif result["metadata_is_placeholder"]:
                 text = (
-                    "Loaded with placeholder geometry — the file's metadata "
-                    "could not be read; edit the geometry fields by hand."
+                    "Loaded with placeholder geometry: no metadata could be "
+                    "read; edit the geometry fields by hand."
                 )
                 self.status_bar.showMessage(
                     "; ".join([text, *notes]), 0 if notes else 8000
