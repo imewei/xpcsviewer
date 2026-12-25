@@ -197,6 +197,15 @@ def test_damaged_strip_table_is_refused(tmp_path, rows, offsets, counts, compres
         TiffDataset(str(p))
 
 
+def test_strips_that_start_in_the_header_are_refused(tmp_path):
+    p = tmp_path / "z.tif"
+    write_gray(p, np.ones((4, 3), np.uint16), rowsperstrip=2)
+    with tifffile.TiffFile(p, mode="r+") as tif:
+        tif.pages[0].tags["StripOffsets"].overwrite((0, 12))
+    with pytest.raises(ValueError, match="z.tif.*strip"):
+        TiffDataset(str(p))
+
+
 def test_missing_byte_count_of_one_strip(tmp_path):
     p = tmp_path / "z.tif"
     write_strips(p, None, (0,))  # uncompressed: the size follows from the shape
@@ -710,6 +719,18 @@ def test_ome_file_that_grows_does_not_switch_the_image(tmp_path):
         )
     with pytest.raises(OSError, match="files of a.ome.tif changed; reopen"):
         ds.get_scattering()
+
+
+def test_page_left_out_of_repeated_ome_references_is_noted(tmp_path):
+    p = tmp_path / "a.ome.tif"
+    write_ome_images(p, "", "")  # both refer to the first page
+    with tifffile.TiffWriter(p, append="force") as writer:
+        writer.write(
+            np.ones((4, 3), np.uint16), photometric="minisblack", metadata=None
+        )
+    assert "TIFF pages not in the file's description were not read: 1." in (
+        TiffDataset(str(p)).notes
+    )
 
 
 def test_file_of_an_ignored_ome_image_is_listed(tmp_path):

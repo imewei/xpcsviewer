@@ -70,7 +70,7 @@ def _check_stored(
     segments = math.prod(keyframe.chunked)
     if min(len(offsets), len(counts)) < segments:
         raise ValueError("image data is missing from the strip table")
-    if keyframe.is_contiguous:  # tifffile takes the size from the shape
+    if offsets[0] and keyframe.is_contiguous:  # tifffile takes the size from the shape
         if offsets[0] + keyframe.nbytes > size:
             raise ValueError("image data is cut off")
         return
@@ -163,11 +163,13 @@ class TiffDataset(ScatteringDataset):
                     # a description can list fewer pages than the file holds
                     unread = 0
                     if series.kind in ("ome", "imagej"):
-                        unread = len(tif.pages) - sum(
-                            page is not None and page.parent is tif
+                        read = {
+                            (page.offset, page.index)
                             for other in all_series
                             for page in other.pages
-                        )
+                            if page is not None and page.parent is tif
+                        }
+                        unread = len(tif.pages) - len(read)
         except OSError:  # names the file itself
             raise
         except Exception as exc:
