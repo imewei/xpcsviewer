@@ -251,6 +251,11 @@ GUI. The averaged frame range is recorded in the file as ``source_frames``;
 when the reader cannot report the range, the file records a
 ``source_frame_note`` saying so and no numeric range.
 
+The raw file may be HDF5, IMM (``.imm``), Rigaku (``.bin``, ``.bix``, or any
+one of a ``.bin.000`` to ``.bin.005`` set) or TIFF. IMM and Rigaku use the
+default ``--beamline APS_8IDI``. TIFF needs ``--beamline NativeFiles`` and all
+five geometry flags. Notes from the reader are printed to stderr.
+
 .. code-block:: bash
 
    xpcsviewer build-qmap scan.h5 -o qmap.h5 --mask mask.h5 \
@@ -268,7 +273,8 @@ Build-qmap Options
 
 .. code-block:: text
 
-   usage: xpcsviewer build-qmap [-h] -o OUTPUT [--beamline {APS_8IDI}]
+   usage: xpcsviewer build-qmap [-h] -o OUTPUT
+                                [--beamline {APS_8IDI,APS_9IDD,NativeFiles}]
                                 [--begin-idx N] [--num-frames N]
                                 [--mask FILE] [--mask-key KEY]
                                 [--bcx PX] [--bcy PX] [--det-dist-mm MM]
