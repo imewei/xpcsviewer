@@ -50,7 +50,7 @@ class TiffDataset(ScatteringDataset):
 
     def __init__(self, fname: str, **kwargs: Any) -> None:
         super().__init__(fname)
-        self._revision = file_revision(fname)
+        self._revisions = {fname: file_revision(fname)}
         try:
             with tifffile.TiffFile(fname) as tif:
                 all_series = tif.series
@@ -60,8 +60,9 @@ class TiffDataset(ScatteringDataset):
                     pages = [page for page in series.pages if page is not None]
                     if len(pages) != len(series.pages):
                         raise ValueError("frames are missing")
-                    if any(page.parent is not tif for page in pages):
-                        raise ValueError("its frames are spread over several files")
+                    # a multi-file OME stack has pages in other files
+                    files = [page.parent.filehandle.path for page in pages]
+                    main = tif.filehandle.path
                     _check_chain(tif)
                     for page in pages:
                         _check_stored(page)
@@ -72,10 +73,14 @@ class TiffDataset(ScatteringDataset):
                         and len(tif.pages) == 1
                         and series.kind in ("generic", "uniform")
                     )
-                    # an OME description can list fewer pages than the file holds
+                    # a description can list fewer pages than the file holds
                     unread = 0
-                    if series.kind == "ome":
-                        unread = len(tif.pages) - sum(len(s.pages) for s in all_series)
+                    if series.kind in ("ome", "imagej"):
+                        unread = len(tif.pages) - sum(
+                            page is not None and page.parent is tif
+                            for other in all_series
+                            for page in other.pages
+                        )
         except OSError:  # names the file itself
             raise
         except Exception as exc:
@@ -102,6 +107,9 @@ class TiffDataset(ScatteringDataset):
             self.frame_count = len(pages) if len(pages) > 1 else shape[0]
         # False for a volume in one page, or an ImageJ stack with one page entry
         self._paged = len(pages) == (self.frame_count or 1)
+        self.backing_files = tuple(dict.fromkeys(f for f in files if f != main))
+        for path in self.backing_files:
+            self._revisions[path] = file_revision(path)
         if len(all_series) > 1:
             self.notes.append(
                 f"TIFF file has {len(all_series) - 1} further image series; "
@@ -109,9 +117,13 @@ class TiffDataset(ScatteringDataset):
             )
         if unread > 0:
             self.notes.append(
-                f"TIFF pages not in the OME description were not read: {unread}."
+                f"TIFF pages not in the file's description were not read: {unread}."
             )
-        assert_unchanged(fname, self._revision)
+        self._assert_unchanged()
+
+    def _assert_unchanged(self) -> None:
+        for path, revision in self._revisions.items():
+            assert_unchanged(path, revision)
 
     def _sum(
         self,
@@ -129,7 +141,14 @@ class TiffDataset(ScatteringDataset):
                 page = series.pages[index]
                 assert page is not None  # refused at construction
                 _check_stored(page)
-                frame = page.asarray()
+                handle = page.parent.filehandle
+                sibling = handle.closed  # tifffile closes the other files of a set
+                handle.open()
+                try:
+                    frame = page.asarray()
+                finally:
+                    if sibling:
+                        handle.close()
                 if frame.shape[-2:] != self.det_size:
                     raise ValueError(f"frame {index} has shape {frame.shape}")
                 total += frame.reshape(self.det_size)
@@ -157,9 +176,9 @@ class TiffDataset(ScatteringDataset):
             raise
         except Exception as exc:
             # a changed file is the likelier cause
-            assert_unchanged(self.fname, self._revision)
+            self._assert_unchanged()
             raise ValueError(f"cannot read TIFF file {self.fname}: {exc}") from exc
-        assert_unchanged(self.fname, self._revision)
+        self._assert_unchanged()
         return total / (end_idx - begin_idx)
 
     def get_scattering(

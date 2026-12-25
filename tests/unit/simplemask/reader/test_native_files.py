@@ -4,6 +4,7 @@ import os
 import shutil
 import struct
 import uuid
+import warnings
 
 import numpy as np
 import pytest
@@ -363,7 +364,7 @@ def test_ome_pages_left_out_are_noted(tmp_path):
             )
     ds = TiffDataset(str(p))
     assert ds.frame_count == 2
-    assert ds.notes == ["TIFF pages not in the OME description were not read: 3."]
+    assert ds.notes == ["TIFF pages not in the file's description were not read: 3."]
     np.testing.assert_array_equal(ds.get_scattering(num_frames=0), stack[:2].mean(0))
     # the reduced images of a pyramid are not pages left out
     for kw in ({"ome": True}, {}):
@@ -372,6 +373,17 @@ def test_ome_pages_left_out_are_noted(tmp_path):
             writer.write(stack[:, ::2, ::2], photometric="minisblack", subfiletype=1)
         ds = TiffDataset(str(p))
         assert ds.frame_count == 5 and ds.notes == []
+
+
+def test_imagej_pages_left_out_are_noted(tmp_path):
+    p = tmp_path / "i.tif"
+    write_gray(p, frames(5), imagej=True)
+    data = p.read_bytes()
+    data = data.replace(b"images=5", b"images=2").replace(b"channels=5", b"channels=2")
+    p.write_bytes(data)
+    ds = TiffDataset(str(p))
+    assert ds.frame_count == 2  # as upstream
+    assert ds.notes == ["TIFF pages not in the file's description were not read: 3."]
 
 
 # A cut file must be refused: tifffile reads many cuts zero-filled or with frames gone.
@@ -453,10 +465,17 @@ def write_ome_pair(folder):
     return folder / "m0.ome.tif", folder / "m1.ome.tif"
 
 
-def test_multi_file_ome_is_refused(tmp_path):
-    first, _ = write_ome_pair(tmp_path)
-    with pytest.raises(ValueError, match="m0.ome.tif.*spread over several files"):
-        TiffDataset(str(first))
+def test_multi_file_ome(tmp_path):
+    first, second = write_ome_pair(tmp_path)
+    ds = TiffDataset(str(first))
+    assert ds.backing_files == (str(second),)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # tifffile warns on reading a closed file
+        assert ds.get_scattering(num_frames=0)[0, 0] == 1.5
+    assert str(second) in NativeFilesReader(str(first)).input_paths
+    write_gray(second, np.full((4, 3), 9, np.uint16))
+    with pytest.raises(OSError, match="m1.ome.tif changed while being read"):
+        ds.get_scattering(num_frames=0)
 
 
 def test_multi_file_ome_with_a_missing_file_is_refused(tmp_path):
