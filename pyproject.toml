@@ -173,6 +173,8 @@ xv-gui = "xpcsviewer.cli_main:main_gui"
 [tool.uv]
 # Prefer uv-managed Python to guarantee reproducible environments
 python-preference = "managed"
+# The CUDA 12 and 13 JAX plugins must never be installed together
+conflicts = [[{ extra = "gpu_cuda12" }, { extra = "gpu_cuda13" }]]
 # Override uvloop to be Unix-only (orbax-checkpoint declares it unconditionally,
 # but uvloop does not support Windows)
 override-dependencies = [
