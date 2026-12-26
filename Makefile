@@ -13,13 +13,14 @@
         _jax-gpu-install
 
 # Configuration
-PYTHON := python
 PYTEST := pytest
 PACKAGE_NAME := xpcsviewer
 SRC_DIR := xpcsviewer
 TEST_DIR := tests
 DOCS_DIR := docs
 VENV := .venv
+# The project environment when there is one, as with "uv run"
+PYTHON := $(or $(wildcard $(VENV)/bin/python $(VENV)/Scripts/python.exe),python)
 
 # Common find exclusions (protects .venv, venv, .claude directories)
 FIND_PRUNE := -not -path "./.venv/*" -not -path "./venv/*" -not -path "./.claude/*"
@@ -621,11 +622,11 @@ gpu-diagnose:
 	@echo "==============="
 	@echo ""
 	@echo "1. Installed JAX/CUDA packages:"
-	@$(PYTHON) -m pip list 2>/dev/null | grep -iE "^(jax|cuda)" || echo "  (none found)"
+	@$(PIP) list 2>/dev/null | grep -iE "^(jax|cuda)" || echo "  (none found)"
 	@echo ""
 	@echo "2. Plugin conflict check:"
-	@HAS12=$$($(PYTHON) -m pip list 2>/dev/null | grep -c "jax-cuda12-plugin"); \
-	HAS13=$$($(PYTHON) -m pip list 2>/dev/null | grep -c "jax-cuda13-plugin"); \
+	@HAS12=$$($(PIP) list 2>/dev/null | grep -c "jax-cuda12-plugin"); \
+	HAS13=$$($(PIP) list 2>/dev/null | grep -c "jax-cuda13-plugin"); \
 	if [ "$$HAS12" -gt 0 ] && [ "$$HAS13" -gt 0 ]; then \
 		echo "  $(RED)CONFLICT: Both cuda12 and cuda13 plugins installed!$(RESET)"; \
 		echo "  Fix: make install-jax-gpu (will clean and reinstall)"; \
@@ -638,14 +639,10 @@ gpu-diagnose:
 	@echo "3. Version match check:"
 	@$(PYTHON) -c "\
 	import importlib.metadata as md; \
-	jaxlib_v = md.version('jaxlib'); \
-	print(f'  jaxlib: {jaxlib_v}'); \
-	for pkg in ['jax-cuda12-plugin','jax-cuda13-plugin','jax-cuda12-pjrt','jax-cuda13-pjrt']: \
-	    try: \
-	        v = md.version(pkg); \
-	        match = 'OK' if v == jaxlib_v else 'MISMATCH'; \
-	        print(f'  {pkg}: {v} [{match}]'); \
-	    except md.PackageNotFoundError: pass" 2>/dev/null || echo "  (could not check)"
+	v = md.version('jaxlib'); \
+	print('  jaxlib:', v); \
+	[print(f'  {d.name}:', d.version, '[OK]' if d.version == v else '[MISMATCH]') \
+	 for d in md.distributions() if d.name.startswith('jax-cuda')]" 2>/dev/null || echo "  (could not check)"
 	@echo ""
 	@echo "4. System CUDA:"
 	@nvcc --version 2>/dev/null | grep "release" || echo "  nvcc not found"
