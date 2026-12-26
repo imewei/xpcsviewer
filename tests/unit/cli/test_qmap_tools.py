@@ -259,6 +259,15 @@ def test_report_dataset_range_is_passed_through_and_shown(
     assert spy_render[0]["image_note"].endswith("frames [100, 150) of 1200")
 
 
+def test_report_prints_the_reader_notes(
+    tmp_path, saved_file, fake_load, spy_render, capsys
+):
+    fake_load.override = {"notes": ["n1", "n2"]}
+    argv = ["qmap-report", str(saved_file), *DATASET(tmp_path)]
+    assert run_report([*argv, "-o", str(tmp_path / "r.pdf")]) == 0
+    assert capsys.readouterr().err == "qmap-report: n1. n2\n"
+
+
 @pytest.mark.parametrize(
     "override,expected",
     [

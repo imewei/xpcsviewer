@@ -37,9 +37,6 @@ class HdfDataset(ScatteringDataset):
             self._note_dataset(dataset, f.filename)
             self._note_links(f, data_path)
         self.ndim: int = len(shape)
-        self.frame_count: int | None = None
-        # (begin, end, total) of the latest frame-stack average, from that read.
-        self.read_range: tuple[int, int, int] | None = None
         if self.ndim == 2:
             self.det_size = cast(tuple[int, int], tuple(shape))
         elif self.ndim == 3:
@@ -72,7 +69,7 @@ class HdfDataset(ScatteringDataset):
 
     def get_scattering(
         self,
-        num_frames: int = -1,
+        num_frames: int | None = -1,
         begin_idx: int = 0,
         num_processes: int | None = None,
         *,

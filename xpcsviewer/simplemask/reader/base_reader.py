@@ -13,7 +13,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from .formats import HdfDataset, ScatteringDataset
+from .formats import ScatteringDataset
 from .io_utils import file_ids, with_real_paths
 
 logger = logging.getLogger(__name__)
@@ -79,6 +79,8 @@ class FileReader(abc.ABC):
         self.metadata_is_placeholder: bool = False
         self.shape: tuple[int, int] | None = None
         self.scat: np.ndarray | None = None
+        # The format loader, for readers that have one.
+        self.loader: ScatteringDataset | None = None
         # Metadata files inspected (beyond ``fname``), even those that failed.
         self._metadata_inputs: list[str] = []
         # Metadata fields whose source files cannot all be listed (virtual or
@@ -188,7 +190,7 @@ class LoaderReader(FileReader):
 
     def __init__(self, fname: str, loader: ScatteringDataset) -> None:
         super().__init__(fname)
-        self.loader = loader
+        self.loader: ScatteringDataset = loader
         # Detector shape from the format loader's inspected dataset shape
         # (not NeXus metadata). Provisional: FileReader.prepare_data()
         # overwrites this with the actual decoded scattering-image shape
@@ -198,8 +200,13 @@ class LoaderReader(FileReader):
 
     @property
     def frame_count(self) -> int | None:
-        """Return the number of frames in an HDF5 stack."""
-        return self.loader.frame_count if isinstance(self.loader, HdfDataset) else None
+        """Return the number of frames in the loader's stack."""
+        return self.loader.frame_count
+
+    @property
+    def frame_note(self) -> str:
+        """The loader's reason for recording no frame range, or ``""``."""
+        return self.loader.frame_note
 
     @property
     def _data_inputs(self) -> tuple[str, ...]:
@@ -215,7 +222,7 @@ class LoaderReader(FileReader):
     @property
     def averaged_frames(self) -> tuple[int, int, int] | None:
         """Range of the stack average as the averaging read itself saw it."""
-        return self.loader.read_range if isinstance(self.loader, HdfDataset) else None
+        return self.loader.read_range
 
     def get_scattering(self, **kwargs: Any) -> Any:
         """Get scattering data from the loader.

@@ -145,7 +145,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         mask_applied: The same click, with the context the viewer needs to tell
             the user's edits from the file's own exclusions: (mask, seed mask the
             editor started from or None, path of the file the editor displays or
-            None). Emitted right after ``mask_exported``.
+            None). Both are None for a raw file, whose detector gaps belong in
+            every target. Emitted right after ``mask_exported``.
         qmap_exported: Emitted with partition dict when user exports Q-map
     """
 
@@ -256,6 +257,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         ) = None
         self._close_after_raw_open = False
         self._raw_source_path: str | None = None
+        self._raw_source_is_result = False  # a result file, not a raw one
         self._raw_source_filter: str | None = None  # last accepted name filter
         self._raw_source_frame_count: int | None = None
         self._raw_input_paths: tuple[str, ...] = ()
@@ -275,6 +277,8 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
         # Set up the UI
         setup_ui(self)
+        # the bar cuts a long message off; the tooltip shows all of it
+        self.status_bar.messageChanged.connect(self.status_bar.setToolTip)
         self._sync_apply_buttons()
         self._geometry_fields = {
             "bcx": self.spin_bcx,
@@ -1249,18 +1253,32 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 input_paths=result["input_paths"],
                 inputs_complete=result["inputs_complete"],
                 input_ids=result["input_ids"],
+                is_result=result["geometry_group"] is not None,
             )
+            # blocked: the loader's default must not queue a preview by itself
+            with QtCore.QSignalBlocker(self.raw_frame_count):
+                default = result.get("default_frame_average", 1)
+                self.raw_frame_count.setValue(
+                    max(1, min(default, result["frame_count"] or 1))
+                )
+            notes = result.get("notes", [])
             if result["geometry_group"] is not None:  # a result file
                 self._restore_result_partition(result)
             elif result["metadata_is_placeholder"]:
+                text = (
+                    "Loaded with placeholder geometry: no metadata could be "
+                    "read; edit the geometry fields by hand."
+                )
                 self.status_bar.showMessage(
-                    "Loaded with placeholder geometry — the file's metadata "
-                    "could not be read; edit the geometry fields by hand.",
-                    8000,
+                    "; ".join([text, *notes]), 0 if notes else 8000
                 )
             else:
-                self.status_bar.showMessage("Raw file loaded", 3000)
-                self._show_geometry_warning()
+                warning = self._geometry_warning()
+                parts = ["Raw file loaded", *notes, warning]
+                self.status_bar.showMessage(
+                    "; ".join(filter(None, parts)),
+                    0 if warning or notes else 3000,  # both stay up
+                )
         finally:
             self._raw_open_committing = False
             pending = self._pending_viewer_load
@@ -1302,7 +1320,11 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
             f"{text} (geometry from {result['geometry_group']}, swing {swing} deg)",
             self._geometry_warning(),
         ]
-        self.status_bar.showMessage(". ".join(filter(None, notes)), 8000)
+        message = ". ".join(filter(None, notes))
+        read_notes = result.get("notes", [])
+        self.status_bar.showMessage(
+            "; ".join([message, *read_notes]), 0 if read_notes else 8000
+        )
 
     @Slot(str, str, str, int)
     def _on_raw_file_error(
@@ -1328,9 +1350,11 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         input_paths: tuple[str, ...] = (),
         inputs_complete: bool = True,
         input_ids: tuple[tuple[int, int], ...] = (),
+        is_result: bool = False,
     ) -> None:
         self._invalidate_raw_preview()
         self._raw_source_path = path
+        self._raw_source_is_result = is_result
         self._raw_input_paths = tuple(input_paths)
         self._raw_input_ids = tuple(input_ids)
         self._raw_inputs_complete = inputs_complete
@@ -2538,15 +2562,17 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 )
                 return
             self.mask_exported.emit(mask)
-            # A raw file is no viewer target: the viewer treats None as "every target".
+            # A raw file is no viewer target and sends no seed: the viewer treats None
+            # as "every target", so its detector gaps and the user's edits reach all.
             # A result file seeds its own mask, so it is named: the other targets
             # then get only the user's edits, not this file's exclusions.
-            source = (
-                None
-                if self._raw_source_path and self.kernel.seed_mask is None
-                else self.kernel.metadata.get("source_file")
-            )
-            self.mask_applied.emit(mask, self.kernel.seed_mask, source)
+            seed = self.kernel.seed_mask
+            source = self.kernel.metadata.get("source_file")
+            if self._raw_source_path and (
+                not self._raw_source_is_result or seed is None
+            ):
+                seed, source = None, None
+            self.mask_applied.emit(mask, seed, source)
             logger.info("Mask exported to viewer")
             self.status_bar.showMessage("Mask exported to XPCS Viewer")
 

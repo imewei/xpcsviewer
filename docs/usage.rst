@@ -196,7 +196,8 @@ Open the mask editor on its own, without the viewer.
    # Start the Open Raw File dialog in a folder
    xpcsviewer --log-level DEBUG mask-editor --path /path/to/data
 
-``--path`` must exist. Apply to Viewer and Export to Viewer are
+``--path`` also opens IMM, Rigaku and TIFF files, and Timepix files with the
+optional package, by their file ending. The path must exist. Apply to Viewer and Export to Viewer are
 disabled, because no viewer is running.
 
 Twotime Batch Processing
@@ -251,6 +252,14 @@ GUI. The averaged frame range is recorded in the file as ``source_frames``;
 when the reader cannot report the range, the file records a
 ``source_frame_note`` saying so and no numeric range.
 
+The raw file may be HDF5, IMM (``.imm``), Rigaku (``.bin``, ``.bix``, or any
+one of a ``.bin.000`` to ``.bin.005`` set) or TIFF. IMM and Rigaku use the
+default ``--beamline APS_8IDI``. For TIFF, pass ``--beamline NativeFiles`` and
+all five geometry flags. Notes from the reader are printed to stderr. Timepix
+(``.tpx``, ``.tpx.000``) needs the separate package ``timepix_dataset``: the
+averaged frame range is unknown, there is no frame preview, and it has not been
+tested with the real package or a real file.
+
 .. code-block:: bash
 
    xpcsviewer build-qmap scan.h5 -o qmap.h5 --mask mask.h5 \
@@ -268,7 +277,8 @@ Build-qmap Options
 
 .. code-block:: text
 
-   usage: xpcsviewer build-qmap [-h] -o OUTPUT [--beamline {APS_8IDI}]
+   usage: xpcsviewer build-qmap [-h] -o OUTPUT
+                                [--beamline {APS_8IDI,APS_9IDD,NativeFiles}]
                                 [--begin-idx N] [--num-frames N]
                                 [--mask FILE] [--mask-key KEY]
                                 [--bcx PX] [--bcy PX] [--det-dist-mm MM]

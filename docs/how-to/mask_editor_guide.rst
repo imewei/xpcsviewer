@@ -20,8 +20,29 @@ If no file is loaded, the Mask Editor opens with an empty canvas.
 Opening and Browsing Raw Frames
 ===============================
 
-Choose **File > Open Raw File...** to open an APS 8-ID-I HDF5 detector file.
-Select the frame range used to create the scattering image.
+Choose **File > Open Raw File...**, pick the file type in the dialog's filter
+list, and select the file. Then select the frame range used to create the
+scattering image.
+
+* **APS 8-ID-I HDF5** and **APS 9-ID-D HDF5 (reflection)**: ``.h5``,
+  ``.hdf5``, ``.hdf``.
+* **APS 8-ID-I IMM**: ``.imm``.
+* **APS 8-ID-I Rigaku**: ``.bin``, ``.bix`` and 3M sets ``.bin.000`` to
+  ``.bin.005``. Pick any one file of a 3M set to load all six. The frames in
+  a Rigaku file must be in order. A Rigaku load sets the preview
+  **Frame count** to 100, or to the number of frames if there are fewer.
+* **APS 8-ID-I Timepix (optional package)**: ``.tpx`` and ``.tpx.000``. Needs
+  the separate package ``timepix_dataset``. The averaged frame range is unknown
+  and there is no frame preview. The package itself decides which frames
+  **Representative sample** averages. Not tested with the real package or a real
+  file.
+* **TIFF image (enter geometry by hand)**: ``.tif``, ``.tiff``, a single image
+  or a grayscale stack. A TIFF carries no geometry, so enter it by hand.
+
+Notes from the reader, such as data it left out, appear in the status bar.
+Point at the bar to read a long note in full.
+
+The frame range:
 
 * **Representative sample** averages the first 1,000 frames or the first
   fifth of the stack, whichever is larger, up to the full stack.

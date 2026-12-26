@@ -41,10 +41,13 @@ def add_build_qmap_parser(
     p = subparsers.add_parser(
         "build-qmap", help="Build a Q-map partition file from a raw detector file"
     )
-    p.add_argument("raw", help="raw detector file (HDF5 image or frame stack)")
+    p.add_argument("raw", help="raw detector file (HDF5, IMM, Rigaku or TIFF)")
     p.add_argument("-o", "--output", required=True, help="partition file to write")
     p.add_argument(
-        "--beamline", choices=beamlines.SUPPORTED_BEAMLINES, default="APS_8IDI"
+        "--beamline",
+        choices=beamlines.SUPPORTED_BEAMLINES,
+        default="APS_8IDI",
+        help="instrument of the raw file; NativeFiles: TIFF with geometry from flags",
     )
     p.add_argument("--begin-idx", type=int, default=0, help="first frame to average")
     p.add_argument(
@@ -307,7 +310,10 @@ def run_build_qmap(args: argparse.Namespace) -> int:
         if args.report is not None:  # right after the save: the file as published
             out_ids = file_ids([args.output])
         record = cast(dict, kernel.partition_options)
-        notes = excluded_notes(record["excluded_pixels"], first)
+        notes = [
+            *load.get("notes", []),
+            *excluded_notes(record["excluded_pixels"], first),
+        ]
         if args.report is not None:
             # The saved partition is an input of the renderer, so a report name that
             # now resolves to it is refused and the partition stays intact. A failure

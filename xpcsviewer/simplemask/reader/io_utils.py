@@ -14,15 +14,52 @@ import logging
 import os
 import posixpath
 from collections.abc import Callable, Iterable
-from typing import cast
+from typing import NamedTuple, cast
 
 import h5py
 import hdf5plugin  # noqa: F401  # registers HDF5 compression plugins
 import numpy as np
 
+from xpcsviewer.utils.atomic_publish import FileIdentity, file_identity
 from xpcsviewer.utils.process_pool import create_pool, worker_count
 
 logger = logging.getLogger(__name__)
+
+
+class FileRevision(NamedTuple):
+    """The package's file identity plus the first KiB of the file."""
+
+    identity: FileIdentity
+    head: bytes
+
+
+def file_revision(path: str) -> FileRevision:
+    """Return the revision of ``path`` that ``assert_unchanged`` compares with.
+
+    The first KiB tells a file that grew from one overwritten by a longer file.
+    """
+    with open(path, "rb") as f:
+        identity = file_identity(f.fileno())
+        assert identity is not None  # the file is open
+        head = f.read(min(1024, identity.size))  # not what was appended since
+    return FileRevision(identity, head)
+
+
+def assert_unchanged(path: str, revision: FileRevision) -> None:
+    """Raise unless ``path`` still holds the data it had at ``revision``.
+
+    Growth is allowed, so a file still being written can be read as indexed.
+    shortcut: a grown file is compared by its first KiB only, hash the indexed part
+    if some writer rewrites earlier frames while appending.
+
+    Raises:
+        OSError: The file is gone, replaced, shorter, or rewritten in place.
+    """
+    now = file_revision(path)
+    new, old = now.identity, revision.identity
+    grown = (new.dev, new.ino) == (old.dev, old.ino) and new.size > old.size
+    if now != revision and not (grown and now.head.startswith(revision.head)):
+        raise OSError(f"{os.path.basename(path)} changed while being read; reopen it")
 
 
 def decode_counts(arr: np.ndarray) -> np.ndarray:
@@ -360,7 +397,7 @@ def average_frames_parallel(
     file_path: str,
     dataset_name: str = "/entry/data/data",
     start_frame: int = 0,
-    num_frames: int = -1,
+    num_frames: int | None = -1,
     chunk_size: int = 32,
     num_processes: int | None = None,
     *,

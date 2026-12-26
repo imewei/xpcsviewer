@@ -5,6 +5,7 @@ from the XPCS Viewer.
 """
 
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -23,6 +24,11 @@ from tests.unit.simplemask.conftest import (
     _vds_scan,
     _write_raw_scan,
     symlink_or_skip,
+)
+from tests.unit.simplemask.reader.conftest import (  # noqa: F401 (a fixture)
+    fake_timepix,
+    raw_frame,
+    rigaku_words,
 )
 from xpcsviewer.simplemask import SimpleMaskWindow, simplemask_kernel
 from xpcsviewer.simplemask.partition_file import (
@@ -774,6 +780,20 @@ def test_raw_open_notifications_can_install_viewer_image(
     assert window.info_label.text().startswith("Image: 5 x 3 pixels")
     assert window.action_open_raw_file.isEnabled()
     assert window.action_load_mask.isEnabled()
+
+
+def test_raw_open_timepix_without_the_package(raw_editor, monkeypatch, tmp_path):
+    window, workers, _ = raw_editor
+    monkeypatch.setitem(sys.modules, "timepix_dataset", None)
+    path = tmp_path / "a.tpx"
+    path.write_bytes(b"x")
+    window.load_from_raw_file(str(path), "APS_8IDI")
+    workers.pop().run()
+
+    message = window.status_bar.currentMessage()
+    assert message.startswith("Failed to load raw file")
+    assert "'timepix_dataset' package to be installed" in message
+    assert window.action_open_raw_file.isEnabled()
 
 
 def test_raw_open_error_release_can_start_new_request(raw_editor, tmp_path):
@@ -1719,6 +1739,25 @@ def test_raw_open_records_the_source_file_but_not_for_the_viewer(raw_editor):
     assert sent == [None]  # a raw file is not a viewer target
 
 
+def test_raw_open_with_detector_gaps_exports_them_to_every_target(window, tmp_path):
+    for n in range(6):  # a Rigaku 3M set, one event in each module
+        words = rigaku_words([(0, 0, n + 1)])
+        (tmp_path / f"scan.bin.00{n}").write_bytes(words.tobytes())
+    workers = []
+    window.thread_pool = SimpleNamespace(start=workers.append)
+    window.load_from_raw_file(str(tmp_path / "scan.bin.000"), "APS_8IDI")
+    workers.pop().run()
+    assert window.kernel.seed_mask is not None  # seeded with the gaps
+    sent = []
+    window.mask_applied.connect(lambda *values: sent.append(values))
+    window.export_mask_to_viewer()
+    ((mask, seed, source),) = sent
+    assert seed is None and source is None
+    np.testing.assert_array_equal(mask, window.kernel.mask)
+    assert mask.shape == (1676, 2100) and mask[0, 0]
+    assert not mask[512:582].any() and not mask[:, 1024:1076].any()
+
+
 def test_result_file_with_its_own_mask_is_named_as_the_mask_source(window, tmp_path):
     # None would give every loaded file this result's own exclusions
     result = make_result_h5(tmp_path)
@@ -1728,9 +1767,24 @@ def test_result_file_with_its_own_mask_is_named_as_the_mask_source(window, tmp_p
     workers.pop().run()
     assert window.kernel.seed_mask is not None
     sent = []
-    window.mask_applied.connect(lambda mask, seed, src: sent.append(src))
+    window.mask_applied.connect(lambda mask, seed, src: sent.append((seed, src)))
     window.export_mask_to_viewer()
-    assert sent == [result]
+    [(seed, source)] = sent
+    np.testing.assert_array_equal(seed, window.kernel.seed_mask)
+    assert source == result
+
+
+def test_result_file_without_a_mask_names_no_source(window, tmp_path):
+    result = make_result_h5(tmp_path, drop="mask")
+    workers = []
+    window.thread_pool = SimpleNamespace(start=workers.append)
+    window.load_from_raw_file(result, "APS_8IDI")
+    workers.pop().run()
+    assert window.kernel.seed_mask is None
+    sent = []
+    window.mask_applied.connect(lambda mask, seed, src: sent.append((seed, src)))
+    window.export_mask_to_viewer()
+    assert sent == [(None, None)]
 
 
 def _open_raw_with_partition(qtbot, path):
@@ -2449,3 +2503,103 @@ def test_unshowable_specular_spot_is_marked_and_kept(window):
     window.spin_alpha_i.setValue(0.3)
     window._on_generate_qmap()
     assert window.kernel.metadata["specular_x"] == 2e6
+
+
+@pytest.mark.parametrize("name", ["a.tpx", "a.tpx.000"])
+def test_timepix_load_shows_the_note_and_no_preview(
+    window, tmp_path, fake_timepix, name
+):
+    image = np.arange(15.0).reshape(5, 3)
+    fake_timepix(det_size=(5, 3), get_scattering=lambda self, **k: image)
+    path = tmp_path / name
+    path.write_bytes(b"data")
+    deliver(window, load_raw_average(str(path), "APS_8IDI"))
+    np.testing.assert_array_equal(window._detector_image, image)
+    message = window.status_bar.currentMessage()
+    assert message.endswith("; averaged frame range unknown")
+    assert not window.raw_frame_display.isEnabled()
+
+
+def _rigaku_load(tmp_path, n):
+    path = tmp_path / "a.bin"
+    path.write_bytes(rigaku_words([(f, 0, 1) for f in range(n)]).tobytes())
+    return load_raw_average(str(path), "APS_8IDI")
+
+
+@pytest.mark.parametrize("frames,expected", [(150, 100), (30, 30)])
+def test_rigaku_load_sets_preview_count(window, tmp_path, frames, expected):
+    changes = []
+    window.raw_frame_count.valueChanged.connect(changes.append)
+    deliver(window, _rigaku_load(tmp_path, frames))
+    assert window.raw_frame_count.value() == expected
+    assert changes == []  # so the default queues no preview
+
+
+def test_imm_load_keeps_preview_count_one(window, tmp_path):
+    path = tmp_path / "a.imm"
+    path.write_bytes(raw_frame(4, 4, 0, 16, np.ones(16, "<u2").tobytes()) * 3)
+    deliver(window, load_raw_average(str(path), "APS_8IDI"))
+    assert window.raw_frame_count.value() == 1
+
+
+def test_payload_without_notes_or_default_loads(window, tmp_path):
+    result = _rigaku_load(tmp_path, 3)
+    del result["notes"], result["default_frame_average"]
+    deliver(window, result)
+    assert window.raw_frame_count.value() == 1
+
+
+def test_notes_follow_the_result_file_text(window, tmp_path):
+    result = load_raw_average(make_result_h5(tmp_path, maps=False), "APS_8IDI")
+    deliver(window, {**result, "notes": ["n1", "n2"]})
+    msg = window.status_bar.currentMessage()
+    assert "no saved partition" in msg and msg.endswith("; n1; n2")
+    # the bar cuts a long line off, so the whole text is in its tooltip
+    assert window.status_bar.toolTip() == msg
+
+
+@pytest.mark.parametrize(
+    "placeholder,notes,warning,expected,timeout",
+    [
+        (False, [], "", "Raw file loaded", 3000),
+        (False, ["n1"], "", "Raw file loaded; n1", 0),
+        (False, [], "Geometry assumed: energy", None, 0),
+        (False, ["n1"], "Geometry assumed: energy", None, 0),
+        (True, [], "Geometry assumed: energy", "placeholder", 8000),
+        (True, ["n1"], "Geometry assumed: energy", "placeholder", 0),
+    ],
+)
+def test_plain_load_says_notes_and_warning_at_once(
+    window, tmp_path, monkeypatch, placeholder, notes, warning, expected, timeout
+):
+    result = load_raw_average(make_result_h5(tmp_path, maps=False), "APS_8IDI")
+    monkeypatch.setattr(window, "_geometry_warning", lambda: warning)
+    shown = []
+    monkeypatch.setattr(
+        window.status_bar, "showMessage", lambda text, ms=0: shown.append((text, ms))
+    )
+    deliver(
+        window,
+        {
+            **result,
+            "geometry_group": None,
+            "metadata_is_placeholder": placeholder,
+            "notes": notes,
+        },
+    )
+    text, ms = shown[-1]
+    assert ms == timeout
+    if expected == "placeholder":
+        assert text.startswith("Loaded with placeholder geometry")
+        assert text.endswith("; ".join(["", *notes]))
+    else:
+        assert text == (expected or "; ".join(["Raw file loaded", *notes, warning]))
+
+
+def test_tiff_source_passes_nativefiles(window, monkeypatch, tmp_path):
+    path = tmp_path / "scan.tif"
+    path.touch()
+    tiff = next(s for s in reader_pkg.RAW_SOURCES if s.beamline == "NativeFiles")
+    loads = _stub_picker(monkeypatch, window, path, reader_pkg.name_filter(tiff))
+    window._on_open_raw_file()
+    assert loads == [(str(path), "NativeFiles")]

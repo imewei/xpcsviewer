@@ -1,6 +1,7 @@
 """Unit tests for reader/io_utils.py frame-range resolution and averaging."""
 
 import os
+import time
 from pathlib import Path
 
 import h5py
@@ -540,3 +541,68 @@ class TestFileIds:
         from xpcsviewer.simplemask.reader.io_utils import file_ids
 
         assert file_ids(["bad\x00name.h5"]) == ()
+
+
+class TestFileRevision:
+    """``assert_unchanged`` allows appends and refuses every other change."""
+
+    @staticmethod
+    def _file(tmp_path, name="a.bin"):
+        path = tmp_path / name
+        path.write_bytes(b"12345678")
+        return path
+
+    def test_untouched_and_appended_files_pass(self, tmp_path):
+        path = self._file(tmp_path)
+        revision = io_utils.file_revision(str(path))
+        io_utils.assert_unchanged(str(path), revision)
+        with path.open("ab") as f:
+            f.write(b"9")
+        io_utils.assert_unchanged(str(path), revision)
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows has no inode change time")
+    def test_rewrite_with_the_timestamp_put_back(self, tmp_path):
+        path = tmp_path / "a.bin"
+        path.write_bytes(bytes(4096))
+        before = path.stat()
+        revision = io_utils.file_revision(str(path))
+        time.sleep(0.05)  # past one tick of the clock behind the change time
+        path.write_bytes(bytes(4095) + b"1")  # behind the first KiB
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        with pytest.raises(OSError, match="changed while being read"):
+            io_utils.assert_unchanged(str(path), revision)
+
+    @pytest.mark.parametrize("append", ["before stat", "after stat"])
+    def test_append_while_the_revision_is_taken(self, tmp_path, monkeypatch, append):
+        path, real_stat, calls = self._file(tmp_path), os.stat, []
+
+        def stat_with_append(*args, **kwargs):
+            calls.append(1)
+            early = real_stat(*args, **kwargs)
+            if len(calls) == 1:
+                with path.open("ab") as f:
+                    f.write(b"abcdefgh")
+            return early if append == "after stat" else real_stat(*args, **kwargs)
+
+        monkeypatch.setattr(io_utils.os, "stat", stat_with_append)
+        revision = io_utils.file_revision(str(path))
+        assert len(revision.head) == revision.identity.size
+        io_utils.assert_unchanged(str(path), revision)
+
+    @pytest.mark.parametrize(
+        "change", ["shorter", "rewritten", "replaced", "replaced by a longer file"]
+    )
+    def test_other_changes_raise(self, tmp_path, change):
+        path = self._file(tmp_path)
+        revision = io_utils.file_revision(str(path))
+        if change == "shorter":
+            os.truncate(path, 4)
+        elif change == "rewritten":  # same size, newer time
+            os.utime(path, ns=(0, revision.identity.mtime_ns + 1_000_000))
+        else:
+            other = self._file(tmp_path, "b.bin")
+            if change == "replaced by a longer file":  # with the same start
+                other.write_bytes(path.read_bytes() + b"9")
+            os.replace(other, path)
+        with pytest.raises(OSError, match="a.bin changed while being read"):
+            io_utils.assert_unchanged(str(path), revision)

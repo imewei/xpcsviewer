@@ -226,8 +226,11 @@ Raw File Reader
 
 Qt-free reader stack for loading raw detector files directly (bypassing
 pre-processed XPCS HDF5 output), dispatched by beamline. The GUI and CLI offer
-``APS_8IDI`` and ``APS_9IDD`` (reflection). Native-format readers are a planned
-follow-up.
+``APS_8IDI`` (HDF5, IMM, Rigaku), ``APS_9IDD`` (HDF5, reflection) and
+``NativeFiles`` (TIFF, placeholder geometry). Timepix files under ``APS_8IDI``
+need the separate package ``timepix_dataset``; the averaged frame range is
+unknown, there is no frame preview, and it is untested with the real package or
+a real file.
 
 The ``APS_9IDD`` geometry has not been independently calibrated: the direct-beam
 and specular pixels are the ones recorded in the file. Only the direction from
