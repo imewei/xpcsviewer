@@ -112,8 +112,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     needs: smoke-test
     if: always() && (needs.smoke-test.result == 'success' || github.event_name != 'pull_request')
-    # The full selection takes about 40 minutes on Ubuntu and Windows, up to an hour on macOS
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 90 || 60 }}
+    # The full selection takes about an hour, sometimes more, on every system
+    timeout-minutes: 90
 
     strategy:
       fail-fast: false
