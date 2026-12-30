@@ -10,6 +10,7 @@ from xpcsviewer.gui.qt_compat import QtCore
 from xpcsviewer.gui.widgets.category_tab_bar import TAB_INDEX_CATEGORY
 from xpcsviewer.module import g2mod
 from xpcsviewer.plothandler import PlotWidgetDev
+from xpcsviewer.viewer_kernel import ViewerKernel
 from xpcsviewer.xpcs_viewer import g2_stability_status, tab_mapping
 
 TAB = 12
@@ -246,22 +247,51 @@ def test_every_control_reaches_its_own_request_key(viewer):
     }
 
 
-def test_q_and_t_boxes_are_disabled_while_auto(viewer):
-    q, t, (ymin, ymax, yauto) = _controls(viewer)
-    # as on the G2 tab: y starts manual and its boxes are never disabled
-    assert not yauto.isChecked() and ymin.isEnabled() and ymax.isEnabled()
-    for low, high, auto in (q, t):
-        assert auto.isChecked()
+def test_range_boxes_are_disabled_while_auto(viewer):
+    for low, high, auto in _controls(viewer):
+        assert auto.isChecked()  # no point is cut off unless the user asks
         assert not low.isEnabled() and not high.isEnabled()
         auto.setChecked(False)
         assert low.isEnabled() and high.isEnabled()
         auto.setChecked(True)
 
 
-def test_update_button_draws_once_for_an_unchanged_request(viewer):
+def test_tab_switch_skips_an_unchanged_request(viewer):
+    viewer.update_plot()
+    viewer.update_plot()
+    assert len(viewer.vk.calls) == 1
+
+
+def test_update_button_always_redraws(viewer):
+    viewer.update_plot()
+    viewer.statusbar.showMessage("something from another tab")
     viewer.btn_g2stab_update.click()
+    assert len(viewer.vk.calls) == 2
+    assert viewer.statusbar.currentMessage() == "segments of a.hdf"
+
+
+def test_update_button_retries_a_failed_draw(viewer, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            viewer.vk,
+            "plot_g2_stability",
+            lambda handler, **kwargs: (_ for _ in ()).throw(OSError("busy")),
+        )
+        viewer.update_plot()
     viewer.btn_g2stab_update.click()
     assert len(viewer.vk.calls) == 1
+    assert viewer.statusbar.currentMessage() == "segments of a.hdf"
+
+
+def test_update_button_without_targets_clears_the_plot(viewer, tmp_path):
+    viewer.vk = ViewerKernel(str(tmp_path), viewer.statusbar)  # no target added
+    viewer.list_view_target.setModel(QtCore.QStringListModel([]))
+    viewer.mp_g2_stab.addPlot()
+    viewer.btn_g2stab_update.click()
+    assert list(viewer.mp_g2_stab.ci.items) == []
+    assert viewer.statusbar.currentMessage() == (
+        "g2 stability: no Multitau file selected"
+    )
 
 
 def test_changing_the_layout_redraws(viewer):

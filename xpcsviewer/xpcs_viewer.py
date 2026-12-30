@@ -3219,6 +3219,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             grid.addWidget(low, row, 1)
             grid.addWidget(high, row, 2)
             grid.addWidget(auto, row, 3)
+            auto.toggled.connect(low.setDisabled)
+            auto.toggled.connect(high.setDisabled)
+            auto.setChecked(True)
 
         self.sb_g2stab_qmin = spin("sb_g2stab_qmin", 4, (0, 100), 0)
         self.sb_g2stab_qmax = spin("sb_g2stab_qmax", 4, (0, 100), 1)
@@ -3250,14 +3253,6 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         range_row(
             2, "g2:", self.sb_g2stab_ymin, self.sb_g2stab_ymax, self.cb_g2stab_yauto
         )
-        # as on the G2 tab: q and t start on auto, y does not
-        for low, high, auto in (
-            (self.sb_g2stab_qmin, self.sb_g2stab_qmax, self.cb_g2stab_qauto),
-            (self.sb_g2stab_tmin, self.sb_g2stab_tmax, self.cb_g2stab_tauto),
-        ):
-            auto.toggled.connect(low.setDisabled)
-            auto.toggled.connect(high.setDisabled)
-            auto.setChecked(True)
 
         self.spin_g2stab_columns = QtWidgets.QSpinBox()
         self.spin_g2stab_columns.setObjectName("spin_g2stab_columns")
@@ -3295,8 +3290,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         self.tabWidget.addTab(tab, "g2 stability")
 
-        # the G2 tab redraws on these too
-        self.btn_g2stab_update.clicked.connect(self.update_plot)
+        # the button always redraws, the rest only for a changed request
+        self.btn_g2stab_update.clicked.connect(lambda: self.plot_g2_stability())
         self.spin_g2stab_columns.editingFinished.connect(self.update_plot)
         self.sb_g2stab_offset.editingFinished.connect(self.update_plot)
         self.cb_g2stab_show_label.toggled.connect(self.update_plot)
