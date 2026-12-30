@@ -34,15 +34,19 @@ class _PixelImageWorker(BaseAsyncWorker):
         self.delay = delay
         self.target = target
 
-    def do_work(
-        self,
-    ) -> tuple[str, int, np.ndarray, int, tuple[float, float] | None]:
-        self.check_cancelled()
-        channels = read_g2_delay(self.source, self.delay)
+    def _check_source(self) -> None:
         if _file_identity(self.source) != self.identity:  # its times may differ too
             raise ValueError(
                 "The source changed on disk. Close and reopen this window."
             )
+
+    def do_work(
+        self,
+    ) -> tuple[str, int, np.ndarray, int, tuple[float, float] | None]:
+        self.check_cancelled()
+        self._check_source()
+        channels = read_g2_delay(self.source, self.delay)
+        self._check_source()
         self.check_cancelled()
         image, bad = pixel_g2_image(channels, self.target)
         if not image.size:

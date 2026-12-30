@@ -125,6 +125,15 @@ def test_failed_read_clears_the_image_and_says_why(qtbot, cube_file, damage):
     assert "Error in worker" not in dlg.status.text()
 
 
+def test_source_replaced_by_a_shorter_one_says_so(qtbot, cube_file):
+    dlg = _open(qtbot, cube_file)
+    qtbot.waitUntil(dlg.image_is_current)
+    _write(cube_file, _ramp()[:2])
+    dlg.delay_slider.setValue(4)
+    qtbot.waitUntil(lambda: "Could not read delay 4" in dlg.status.text())
+    assert "changed on disk" in dlg.status.text()
+
+
 def test_replaced_source_is_not_shown_at_the_old_times(qtbot, cube_file):
     dlg = _open(qtbot, cube_file)
     qtbot.waitUntil(dlg.image_is_current)

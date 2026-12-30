@@ -54,12 +54,16 @@ class _DebugWorker(BaseAsyncWorker):
         self.key = key  # static label or delay index
         self.job = job
 
-    def do_work(self) -> tuple[str, int, Any]:
-        self.check_cancelled()
-        payload = self.job(check_cancelled=self.check_cancelled)
+    def _check_inputs(self) -> None:
         # A new file must not be mixed with the scale and counts of the old one.
         if any(_file_identity(path) != old for path, old in self.inputs.items()):
             raise ValueError("The source or the Q-map changed on disk. Select Refresh.")
+
+    def do_work(self) -> tuple[str, int, Any]:
+        self.check_cancelled()
+        self._check_inputs()
+        payload = self.job(check_cancelled=self.check_cancelled)
+        self._check_inputs()
         return self.worker_id, self.generation, payload
 
 

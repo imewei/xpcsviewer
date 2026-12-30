@@ -335,6 +335,17 @@ def test_replaced_input_is_not_mixed_with_the_old_count(
     _run(qtbot, dlg, jobs[-1])  # and fills the open tab from it
 
 
+def test_source_replaced_by_a_shorter_one_says_so(qtbot, debug_files):
+    dlg, jobs, _ = _dialog(qtbot, debug_files)
+    _run(qtbot, dlg, jobs[-1])
+    files(debug_files.source.parent, make_cube()[:2], _static(10), _static(10))
+    dlg.tabs.setCurrentIndex(2)
+    dlg.delay_slider.setValue(N_DELAYS - 1)
+    jobs[-1].run()
+    qtbot.waitUntil(lambda: "Could not read" in dlg.status["delay"].text())
+    assert "changed on disk" in dlg.status["delay"].text()
+
+
 def test_input_replaced_during_the_count_is_refused(qtbot, debug_files):
     dlg, jobs, _ = _dialog(qtbot, debug_files)
     debug_files.source.write_bytes(debug_files.source.read_bytes())
