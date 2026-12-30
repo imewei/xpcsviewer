@@ -3291,11 +3291,16 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.tabWidget.addTab(tab, "g2 stability")
 
         # the button always redraws, the rest only for a changed request
-        self.btn_g2stab_update.clicked.connect(lambda: self.plot_g2_stability())
+        self.btn_g2stab_update.clicked.connect(self._redraw_g2_stability)
         self.spin_g2stab_columns.editingFinished.connect(self.update_plot)
         self.sb_g2stab_offset.editingFinished.connect(self.update_plot)
         self.cb_g2stab_show_label.toggled.connect(self.update_plot)
         self.cb_g2stab_plot_type.currentIndexChanged.connect(self.update_plot)
+
+    def _redraw_g2_stability(self):
+        # through update_plot, so that what gets drawn is also what is recorded
+        self.plot_kwargs_record["g2_stability"] = {}
+        self.update_plot()
 
     def _refresh_tab_icons(self):
         """(Re)apply theme-colored category icons to each tab.

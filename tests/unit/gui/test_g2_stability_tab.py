@@ -10,7 +10,6 @@ from xpcsviewer.gui.qt_compat import QtCore
 from xpcsviewer.gui.widgets.category_tab_bar import TAB_INDEX_CATEGORY
 from xpcsviewer.module import g2mod
 from xpcsviewer.plothandler import PlotWidgetDev
-from xpcsviewer.viewer_kernel import ViewerKernel
 from xpcsviewer.xpcs_viewer import g2_stability_status, tab_mapping
 
 TAB = 12
@@ -283,15 +282,27 @@ def test_update_button_retries_a_failed_draw(viewer, monkeypatch):
     assert viewer.statusbar.currentMessage() == "segments of a.hdf"
 
 
-def test_update_button_without_targets_clears_the_plot(viewer, tmp_path):
-    viewer.vk = ViewerKernel(str(tmp_path), viewer.statusbar)  # no target added
-    viewer.list_view_target.setModel(QtCore.QStringListModel([]))
+def test_update_button_without_targets_clears_the_plot(viewer):
     viewer.mp_g2_stab.addPlot()
+    viewer.vk.target = []
     viewer.btn_g2stab_update.click()
+    assert viewer.vk.calls == []
     assert list(viewer.mp_g2_stab.ci.items) == []
-    assert viewer.statusbar.currentMessage() == (
-        "g2 stability: no Multitau file selected"
+    assert viewer.statusbar.currentMessage().startswith(
+        "No files selected for G2 Stability"
     )
+
+
+def test_update_button_records_what_it_drew(viewer):
+    viewer.update_plot()  # request A
+    try:
+        viewer.sb_g2stab_qmax.setValue(0.5)
+        viewer.btn_g2stab_update.click()  # request B
+    finally:
+        viewer.sb_g2stab_qmax.setValue(1.0)
+    viewer.tabWidget.setCurrentIndex(10)  # Average: draws nothing on a switch
+    viewer.tabWidget.setCurrentIndex(TAB)
+    assert [c["q_range"][1] for c in viewer.vk.calls] == [1.0, 0.5, 1.0]
 
 
 def test_changing_the_layout_redraws(viewer):
