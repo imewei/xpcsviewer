@@ -81,13 +81,12 @@ def test_r4_06_same_stem_in_different_folders_gets_a_suffix(tmp_path, qapp):
     for sub in ("a", "b"):
         (tmp_path / sub).mkdir()
         r3._write_nexus(tmp_path / sub / "scan.hdf", saxs=np.full((8, 8), 3.0))
-    xfs = [XpcsFile(str(tmp_path / s / "scan.hdf")) for s in ("a", "b")]
-    kernel = ViewerKernel.__new__(ViewerKernel)
-    kernel.get_xf_list = lambda: xfs
+    kernel = ViewerKernel(str(tmp_path))
+    kernel.add_target(["a/scan.hdf", "b/scan.hdf"])
     view = ImageViewDev()
     dest = tmp_path / "out"
     dest.mkdir()
-    ViewerKernel.export_saxs_1d(kernel, view, str(dest))
+    kernel.export_saxs_1d(view, str(dest))
     assert sorted(p.name for p in dest.iterdir()) == [
         "scan_2_saxs1d.txt",
         "scan_saxs1d.txt",

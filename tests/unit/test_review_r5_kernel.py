@@ -77,13 +77,13 @@ def _saxs_file(path: Path, value: float) -> Path:
 
 
 def _plot(kernel: ViewerKernel, rows, monkeypatch, **kw):
-    """Run the real SAXS1D plot; return [(intensity, alpha)] per drawn curve."""
-    drawn: list[tuple[list[float], float]] = []
+    """Run the real SAXS1D plot; return the intensity of each drawn curve."""
+    drawn: list[list[float]] = []
     real = saxs1d.plot_line_with_marker
 
-    def spy(plot_item, q, iq, plot_id, label, alpha, **k):
-        drawn.append((np.asarray(iq).tolist(), round(float(alpha), 2)))
-        return real(plot_item, q, iq, plot_id, label, alpha, **k)
+    def spy(plot_item, q, iq, plot_id, label, **k):
+        drawn.append(np.asarray(iq).tolist())
+        return real(plot_item, q, iq, plot_id, label, **k)
 
     monkeypatch.setattr(saxs1d, "plot_line_with_marker", spy)
     kernel.plot_saxs_1d(
@@ -108,12 +108,12 @@ def test_r5_02_replaced_background_is_used_after_reload_and_replot(
     kernel.add_target([sample.name])
     kernel.select_bkgfile(str(bkg))
     kw = {"subtract_background": True, "weight": 1.0}
-    assert _plot(kernel, [0], monkeypatch, **kw)[0][0] == [9.0] * 3
+    assert _plot(kernel, [0], monkeypatch, **kw)[0] == [9.0] * 3
 
     replacement = _saxs_file(tmp_path / "replacement.h5", 2.0)
     os.replace(replacement, bkg)
     kernel.build(str(tmp_path))  # Reload
-    assert _plot(kernel, [0], monkeypatch, **kw)[0][0] == [8.0] * 3
+    assert _plot(kernel, [0], monkeypatch, **kw)[0] == [8.0] * 3
 
 
 def test_r5_02_background_revision_follows_the_file_on_disk(tmp_path):
@@ -157,7 +157,7 @@ def test_r5_02_vanished_background_is_cleared_with_a_warning(
     _delete(bkg)
     with caplog.at_level(logging.WARNING):
         drawn = _plot(kernel, [0], monkeypatch, subtract_background=True)
-    assert drawn[0][0] == [10.0] * 3  # not the deleted file's data
+    assert drawn[0] == [10.0] * 3  # not the deleted file's data
     assert kernel.get_bkg_xf() is None and kernel.background_revision() is None
     assert any("background" in r.getMessage().lower() for r in caplog.records)
 
@@ -196,19 +196,17 @@ def test_r5_13_missing_target_does_not_break_the_plot_of_the_others(
     assert list(kernel.target) == names
 
     drawn = _plot(kernel, [2], monkeypatch)  # row 2 = c.h5
-    # b.h5 (row 1) is dimmed, c.h5 (row 2) is highlighted; a.h5 is skipped
-    assert drawn == [([2.0] * 3, 0.35), ([3.0] * 3, 1.0)]
+    assert drawn == [[3.0] * 3]
+    assert _plot(kernel, None, monkeypatch) == [[2.0] * 3, [3.0] * 3]
 
 
-def test_r5_13_highlighting_a_missing_file_dims_nothing_and_does_not_raise(
-    tmp_path, qapp, monkeypatch
-):
+def test_r5_13_selecting_a_missing_file_draws_no_other(tmp_path, qapp, monkeypatch):
     kernel, names = _three_files(tmp_path)
     _delete(tmp_path / names[0])
     drawn = _plot(kernel, [0], monkeypatch)
-    # the selected row is gone: nothing is highlighted, no other file is mistaken
-    # for it (the compact list's index 0 is b.h5, not row 0)
-    assert drawn == [([2.0] * 3, 1.0), ([3.0] * 3, 1.0)]
+    # the selected row is gone: no other file is mistaken for it (the compact
+    # list's index 0 is b.h5, not row 0)
+    assert drawn == []
 
 
 def test_r5_13_get_xf_rows_pairs_each_file_with_its_target_row(tmp_path):
@@ -220,18 +218,6 @@ def test_r5_13_get_xf_rows_pairs_each_file_with_its_target_row(tmp_path):
     assert [r for r, _ in kernel.get_xf_rows(rows=[2, 1, 0])] == [2, 0]
     assert [r for r, _ in kernel.get_xf_rows(rows=2)] == [2]
     assert kernel.get_xf_rows(rows=[7, -1]) == []
-
-
-def test_r5_13_pg_plot_ignores_highlight_rows_beyond_the_files(
-    tmp_path, qapp, monkeypatch
-):
-    xf = XpcsFile(str(_saxs_file(tmp_path / "a.h5", 1.0)))
-    drawn: list[float] = []
-    monkeypatch.setattr(
-        saxs1d, "plot_line_with_marker", lambda *a, **k: drawn.append(float(a[5]))
-    )
-    saxs1d.pg_plot([xf], pg.PlotWidget(), plot_type=0, qmin=0.0, qmax=1.0, rows=[5])
-    assert drawn == [1.0]
 
 
 def _subscripted_names(tree: ast.AST) -> list[tuple[str, int]]:

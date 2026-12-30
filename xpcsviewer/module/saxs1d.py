@@ -178,13 +178,13 @@ def switch_line_builder(hdl, lb_type=None):
 
 
 def plot_line_with_marker(
-    plot_item, x, y, index, label, alpha_val, marker_size=6, log_x=False, log_y=False
+    plot_item, x, y, index, label, marker_size=6, log_x=False, log_y=False
 ):
     """
     Vectorized plotting function with advanced data filtering and memory optimization.
     """
     color_hex, marker = get_color_marker(index, backend="pyqtgraph")
-    rgba = (*pg.mkColor(color_hex).getRgb()[:3], int(alpha_val * 255))
+    rgba = pg.mkColor(color_hex).getRgb()
 
     # Ensure arrays for consistent processing
     x = np.atleast_1d(np.asarray(x))
@@ -265,7 +265,6 @@ def pg_plot(
     plot_norm=0,
     plot_offset=0,
     title=None,
-    rows=None,
     qmax=10.0,
     qmin=0,
     loc="best",
@@ -296,9 +295,6 @@ def pg_plot(
         plot_offset: Vertical offset exponent applied per file for
             visual separation. 0 means no offset.
         title: Plot title string, or None for no title.
-        rows: Positions in ``xf_list`` (not target rows) to highlight at
-            full opacity; positions outside the list are ignored.
-            Remaining files are drawn at alpha 0.35.
         qmax: Upper bound of the q-range to display (1/A).
         qmin: Lower bound of the q-range to display (1/A).
         loc: Legend anchor position string (e.g. ``"best"``,
@@ -342,18 +338,6 @@ def pg_plot(
             legend.anchor(**anchor_param)
     except (ValueError, TypeError):
         pass  # Use default position if loc is invalid
-
-    # Vectorized alpha computation with early termination
-    num_files = len(xf_list)
-    # ``rows`` are positions in ``xf_list``; one outside it highlights nothing
-    # (and with nothing left to highlight, no file is dimmed)
-    highlight = [r for r in (rows or ()) if 0 <= r < num_files]
-    if len(highlight) != len(rows or ()):
-        logger.warning(f"pg_plot: ignoring highlight rows outside {num_files} files")
-    alpha = np.ones(num_files, dtype=np.float32)
-    if highlight:
-        alpha[:] = 0.35
-        alpha[highlight] = 1.0
 
     # Optimize background handling
     if not subtract_background:
@@ -453,7 +437,6 @@ def pg_plot(
                     Iq[m] if Iq.ndim > 1 else Iq,
                     plot_id,
                     fi.saxs_1d["labels"][m],
-                    alpha[n],
                     marker_size=marker_size,
                     log_x=log_x,
                     log_y=log_y,
