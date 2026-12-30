@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from xpcsviewer.simplemask.qmap import compute_qmap
+from xpcsviewer.simplemask.raw_file_worker import load_raw_average
 from xpcsviewer.simplemask.reader import get_reader
 from xpcsviewer.simplemask.reader.adapter import to_kernel_metadata
 from xpcsviewer.simplemask.reader.beamlines.aps_8idi import (
@@ -235,7 +236,7 @@ def make_scan(tmp_path, make_imm, make_rigaku, make_rigaku_3m, fake_timepix):
     def _make(suffix):
         events = [(0, 0, 1)]
         if suffix == ".bin.003":
-            return make_rigaku_3m({n: events for n in range(6)}) + ".003"
+            return make_rigaku_3m() + ".003"
         name = f"scan{suffix}"
         if suffix == ".h5":
             with h5py.File(tmp_path / name, "w") as f:
@@ -300,3 +301,50 @@ def test_an_imm_frame_range_is_not_part_of_the_scan_name(tmp_path, make_imm):
     exact = tmp_path / "C023_att02_Lq2_001_00001-08000_metadata.hdf"
     _write_8idi_file(exact)
     assert get_nexus_metadata(path)["meta_fname"] == str(exact)
+
+
+def test_the_notes_say_why_there_is_no_geometry(tmp_path, make_scan):
+    path = make_scan(".imm")
+    for name in ("aaaa", "bbbb"):
+        _write_8idi_file(tmp_path / f"{name}_metadata.hdf")
+    load = load_raw_average(path, "APS_8IDI")
+    assert load["metadata_is_placeholder"] is True
+    [note] = load["notes"]
+    assert note.startswith("no metadata read: 2 *_metadata.hdf files")
+    assert note.endswith("none is named scan_metadata.hdf")
+
+
+@pytest.mark.parametrize(
+    "sidecar,notes",
+    [
+        ("scan_metadata.hdf", []),
+        (
+            "run_metadata.hdf",
+            ["geometry from run_metadata.hdf, not named after scan.imm"],
+        ),
+    ],
+)
+def test_the_notes_name_a_sidecar_of_another_name(tmp_path, make_scan, sidecar, notes):
+    path = make_scan(".imm")
+    _write_8idi_file(tmp_path / sidecar)
+    load = load_raw_average(path, "APS_8IDI")
+    assert load["metadata_is_placeholder"] is False and load["notes"] == notes
+
+
+@pytest.mark.parametrize("renamed", ["scan.h5", "scan_metadata.hdf"])
+def test_a_file_renamed_during_the_averaging_stays_an_input(
+    tmp_path, make_scan, monkeypatch, renamed
+):
+    path = make_scan(".h5")
+    _write_8idi_file(tmp_path / "scan_metadata.hdf")
+    st = (tmp_path / renamed).stat()
+    read = APS8IDIReader.get_scattering
+
+    def read_then_rename(self, **kwargs):
+        image = read(self, **kwargs)
+        (tmp_path / renamed).rename(tmp_path / "moved")
+        return image
+
+    monkeypatch.setattr(APS8IDIReader, "get_scattering", read_then_rename)
+    load = load_raw_average(path, "APS_8IDI")
+    assert (st.st_dev, st.st_ino) in load["input_ids"]

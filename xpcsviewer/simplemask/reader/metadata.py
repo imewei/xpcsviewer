@@ -93,6 +93,15 @@ def read_keymap(
     return metadata
 
 
+def sidecar_names(fname: str) -> tuple[str, str]:
+    """The names a metadata file of ``fname`` can have, the exact one first."""
+    stem, suffix = os.path.splitext(os.path.basename(fname))
+    if suffix[1:].isdigit():  # a module number, as in scan.bin.000
+        stem = os.path.splitext(stem)[0]
+    no_range = re.sub(r"_\d+-\d+$", "", stem)
+    return f"{stem}_metadata.hdf", f"{no_range}_metadata.hdf"
+
+
 def find_metadata_file(fname: str) -> str:
     """Find the ``*_metadata.hdf`` file of ``fname`` in the same folder.
 
@@ -107,20 +116,17 @@ def find_metadata_file(fname: str) -> str:
     """
     folder = os.path.dirname(fname)
     pattern = os.path.join(glob.escape(folder), "*_metadata.hdf")
-    matches = sorted(glob.glob(pattern))
+    matches = glob.glob(pattern)
     if not matches:
         raise FileNotFoundError(f"no *_metadata.hdf found in the folder of {fname}")
-    stem, suffix = os.path.splitext(os.path.basename(fname))
-    if suffix[1:].isdigit():  # a module number, as in scan.bin.000
-        stem = os.path.splitext(stem)[0]
-    for name in (stem, re.sub(r"_\d+-\d+$", "", stem)):
-        named = os.path.join(folder, f"{name}_metadata.hdf")
+    for name in sidecar_names(fname):
+        named = os.path.join(folder, name)
         if named in matches:
             return named
     if len(matches) > 1:
         raise FileNotFoundError(
             f"{len(matches)} *_metadata.hdf files in the folder of {fname} "
-            f"and none is named {os.path.basename(named)}"
+            f"and none is named {name}"
         )
     return matches[0]
 

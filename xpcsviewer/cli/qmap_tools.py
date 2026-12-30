@@ -254,7 +254,7 @@ def run_qmap_report(args: argparse.Namespace) -> int:
                     return _fail(
                         command,
                         f"{args.dataset}: placeholder metadata cannot register "
-                        f"the image; {hint}",
+                        f"the image; {'. '.join([hint, *notes])}",
                     )
                 image_registration, registration_note = (
                     "accepted-unregistered",

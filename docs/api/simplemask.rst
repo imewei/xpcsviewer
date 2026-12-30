@@ -236,7 +236,7 @@ An ``APS_8IDI`` file that does not hold its own metadata takes the geometry from
 metadata file in the same folder: ``<name>_metadata.hdf`` for ``<name>.h5``,
 ``<name>.bin.000`` or ``<name>_00001-01000.imm``, or the folder's only
 ``*_metadata.hdf``. If there are several and none has that name, the geometry is a
-placeholder.
+placeholder. A reader note says why, or names a metadata file of another name.
 
 The ``APS_9IDD`` geometry has not been independently calibrated: the direct-beam
 and specular pixels are the ones recorded in the file. Only the direction from

@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import abc
 import logging
+import os
 from typing import Any, ClassVar
 
 import numpy as np
 
 from .formats import ScatteringDataset
 from .io_utils import file_ids, with_real_paths
+from .metadata import sidecar_names
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +79,8 @@ class FileReader(abc.ABC):
         self.stype = "Transmission"
         self.metadata: dict[str, Any] | None = None
         self.metadata_is_placeholder: bool = False
+        #: For the user: why there is no metadata, or that its file has another name.
+        self.metadata_note: str = ""
         self.shape: tuple[int, int] | None = None
         self.scat: np.ndarray | None = None
         # The format loader, for readers that have one.
@@ -86,6 +90,8 @@ class FileReader(abc.ABC):
         # Metadata fields whose source files cannot all be listed (virtual or
         # unresolved).
         self._metadata_unverified: list[str] = []
+        # Identities taken before the frames were read.
+        self._early_ids: tuple[tuple[int, int], ...] = ()
 
     @property
     def frame_count(self) -> int | None:
@@ -137,16 +143,19 @@ class FileReader(abc.ABC):
     def input_ids(self) -> tuple[tuple[int, int], ...]:
         """Device and inode of every file read: data, backing files and metadata.
 
-        Taken with :attr:`input_paths`, so a file renamed later is still the
-        input. A file the reader cannot name (an unresolved link) has none.
+        Those known before :meth:`prepare_data` reads the frames are kept, so a
+        file renamed since is still the input. A file the reader cannot name (an
+        unresolved link) has none.
         """
-        return file_ids([self.fname, *self._data_inputs, *self._sidecar_files()])
+        ids = file_ids([self.fname, *self._data_inputs, *self._sidecar_files()])
+        return tuple(dict.fromkeys([*self._early_ids, *ids]))
 
     def prepare_data(
         self, *args: Any, metadata_fname: str | None = None, **kwargs: Any
     ) -> None:
         """Load metadata and the scattering image, deriving shape from the image."""
         self.metadata = self.get_metadata(metadata_fname=metadata_fname)
+        self._early_ids = self.input_ids
         self.scat = self.get_scattering(*args, **kwargs).astype(np.float64)
         self.shape = self.scat.shape
         # Derive detector shape from the actual image, not from (possibly
@@ -163,13 +172,26 @@ class FileReader(abc.ABC):
 
         A reader with :attr:`allow_placeholder` False re-raises instead.
 
-        Sets :attr:`metadata_is_placeholder` so callers can warn the user
-        instead of silently proceeding with fabricated geometry.
+        Sets :attr:`metadata_is_placeholder` and :attr:`metadata_note` so callers
+        can warn the user instead of silently proceeding with fabricated geometry.
         """
+        self.metadata_note = ""
         try:
             metadata = self._get_metadata(*args, **kwargs)
             self.metadata_is_placeholder = False
-        except Exception:
+            meta_fname = metadata.get("meta_fname")
+            if (
+                meta_fname != self.fname
+                and meta_fname in self._metadata_inputs
+                and not kwargs.get("metadata_fname")
+            ):
+                name = os.path.basename(meta_fname)
+                if name not in sidecar_names(self.fname):
+                    self.metadata_note = (
+                        f"geometry from {name}, not named after "
+                        f"{os.path.basename(self.fname)}"
+                    )
+        except Exception as exc:
             if not self.allow_placeholder:
                 raise
             logger.warning(
@@ -178,6 +200,10 @@ class FileReader(abc.ABC):
             )
             metadata = get_fake_metadata()
             self.metadata_is_placeholder = True
+            # the lookup's own message; the outer one lists every missing field
+            cause = exc.__cause__
+            reason = cause if isinstance(cause, FileNotFoundError) else exc
+            self.metadata_note = f"no metadata read: {reason}"
         return {key: _coerce_float(value) for key, value in metadata.items()}
 
     @abc.abstractmethod

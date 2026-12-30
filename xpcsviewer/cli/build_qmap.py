@@ -244,8 +244,13 @@ def run_build_qmap(args: argparse.Namespace) -> int:
         assumed = kernel.assumed_geometry()
         if assumed:
             return _fail(
-                f"{args.raw}: assumed geometry: {', '.join(sorted(assumed))}; pass "
-                "--bcx/--bcy/--det-dist-mm/--pix-dim-mm/--energy-kev"
+                ". ".join(
+                    [
+                        f"{args.raw}: assumed geometry: {', '.join(sorted(assumed))}; "
+                        "pass --bcx/--bcy/--det-dist-mm/--pix-dim-mm/--energy-kev",
+                        *load.get("notes", []),
+                    ]
+                )
             )
         if args.mask is not None and not kernel.load_mask(args.mask, key=args.mask_key):
             return _fail(

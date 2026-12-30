@@ -2572,11 +2572,13 @@ def test_notes_follow_the_result_file_text(window, tmp_path):
 def test_notes_outlive_the_status_message(window, tmp_path):
     result = _rigaku_load(tmp_path, 3)
     deliver(window, {**result, "notes": ["n1", "n2"]})
-    # what a mouse move over the image and an opened menu do
-    window.status_bar.clearMessage()
     label = window.raw_notes_label
-    assert not label.isHidden()
-    assert label.toolTip() == "n1; n2"
+    window.show()
+    window.status_bar.showMessage("x=1")  # a mouse move over the image
+    assert label.isVisible()
+    window.status_bar.clearMessage()  # an opened menu
+    assert label.isVisible()
+    assert label.text() == "Reader notes: 2" and label.toolTip() == "n1; n2"
 
     window._set_raw_source(None, None)  # as a viewer load does
     assert label.isHidden() and label.toolTip() == ""
@@ -2585,7 +2587,7 @@ def test_notes_outlive_the_status_message(window, tmp_path):
 def test_load_without_notes_shows_no_label(window, tmp_path):
     result = _rigaku_load(tmp_path, 3)
     deliver(window, {**result, "notes": ["n1"]})
-    deliver(window, result)
+    deliver(window, {**result, "notes": []})
     assert window.raw_notes_label.isHidden()
 
 

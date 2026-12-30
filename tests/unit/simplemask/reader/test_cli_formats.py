@@ -109,6 +109,16 @@ def test_build_qmap_reads_each_new_suffix(
     }
 
 
+def test_build_qmap_refuses_to_choose_among_sidecars(tmp_path, make_rigaku, capsys):
+    path = make_rigaku([(0, 0, 1)], name="scan.bin")
+    for name in ("aaaa", "bbbb"):
+        _write_raw_scan(tmp_path / f"{name}_metadata.hdf", np.zeros((8, 8)))
+    out = tmp_path / "q.h5"
+    assert run([path, "-o", str(out), *BINS]) == 1 and not out.exists()
+    err = capsys.readouterr().err
+    assert "assumed geometry" in err and "none is named scan_metadata.hdf" in err
+
+
 @pytest.mark.parametrize("name", ["scan.tif", "scan.TIFF"])
 def test_tiff_never_takes_the_geometry_of_a_scan_beside_it(tmp_path, capsys, name):
     _write_raw_scan(tmp_path / "other_metadata.hdf", np.zeros((8, 8)))
