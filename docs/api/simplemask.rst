@@ -232,6 +232,12 @@ need the separate package ``timepix_dataset``; the averaged frame range is
 unknown, there is no frame preview, and it is untested with the real package or
 a real file.
 
+An ``APS_8IDI`` file that does not hold its own metadata takes the geometry from a
+metadata file in the same folder: ``<name>_metadata.hdf`` for ``<name>.h5``,
+``<name>.bin.000`` or ``<name>_00001-01000.imm``, or the folder's only
+``*_metadata.hdf``. If there are several and none has that name, the geometry is a
+placeholder.
+
 The ``APS_9IDD`` geometry has not been independently calibrated: the direct-beam
 and specular pixels are the ones recorded in the file. Only the direction from
 the direct beam to the specular pixel enters the Q-map, so the specular pixel
