@@ -29,7 +29,8 @@ scattering image.
 * **APS 8-ID-I IMM**: ``.imm``.
 * **APS 8-ID-I Rigaku**: ``.bin``, ``.bix`` and 3M sets ``.bin.000`` to
   ``.bin.005``. Pick any one file of a 3M set to load all six. The frames in
-  a Rigaku file must be in order. A Rigaku load sets the preview
+  a Rigaku file must be in order. The gaps between the modules of a 3M set
+  start masked. A Rigaku load sets the preview
   **Frame count** to 100, or to the number of frames if there are fewer.
 * **APS 8-ID-I Timepix (optional package)**: ``.tpx`` and ``.tpx.000``. Needs
   the separate package ``timepix_dataset``. The averaged frame range is unknown
@@ -40,7 +41,8 @@ scattering image.
   or a grayscale stack. A TIFF carries no geometry, so enter it by hand.
 
 Notes from the reader, such as data it left out, appear in the status bar.
-Point at the bar to read a long note in full.
+**Reader notes** at its right end stays while the file is open; point at it to
+read them in full.
 
 The frame range:
 

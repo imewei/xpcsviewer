@@ -406,6 +406,10 @@ def setup_ui(window) -> None:
     window.status_bar = QStatusBar()
     window.setStatusBar(window.status_bar)
     window.status_bar.showMessage("Ready")
+    # stays when a mouse move or a menu replaces the message
+    window.raw_notes_label = QLabel()
+    window.raw_notes_label.hide()
+    window.status_bar.addPermanentWidget(window.raw_notes_label)
 
     # Set window properties
     window.setMinimumSize(1000, 700)

@@ -38,6 +38,7 @@ from xpcsviewer.simplemask.partition_file import (
 from xpcsviewer.simplemask.qmap import compute_qmap, compute_reflection_qmap
 from xpcsviewer.simplemask.raw_file_worker import load_raw_average
 from xpcsviewer.simplemask.reader.beamlines.xpcs_result import UNKNOWN_FRAMES_NOTE
+from xpcsviewer.simplemask.reader.formats.rigaku import LAYOUT_BIX
 from xpcsviewer.simplemask.utils import PartitionValidationError
 from xpcsviewer.utils.atomic_publish import file_identity
 
@@ -2535,6 +2536,16 @@ def test_rigaku_load_sets_preview_count(window, tmp_path, frames, expected):
     assert changes == []  # so the default queues no preview
 
 
+def test_bix_load_reaches_the_window(window, tmp_path):
+    path = tmp_path / "a.bix"
+    events = [(0, 449, 2), (1, 449, 4)]
+    path.write_bytes(rigaku_words(events, LAYOUT_BIX).tobytes())
+    deliver(window, load_raw_average(str(path), "APS_8IDI"))
+    assert window._detector_image.shape == (512, 448)
+    assert window._detector_image[1, 1] == 3
+    assert window.raw_frame_display.isEnabled()
+
+
 def test_imm_load_keeps_preview_count_one(window, tmp_path):
     path = tmp_path / "a.imm"
     path.write_bytes(raw_frame(4, 4, 0, 16, np.ones(16, "<u2").tobytes()) * 3)
@@ -2556,6 +2567,26 @@ def test_notes_follow_the_result_file_text(window, tmp_path):
     assert "no saved partition" in msg and msg.endswith("; n1; n2")
     # the bar cuts a long line off, so the whole text is in its tooltip
     assert window.status_bar.toolTip() == msg
+
+
+def test_notes_outlive_the_status_message(window, tmp_path):
+    result = _rigaku_load(tmp_path, 3)
+    deliver(window, {**result, "notes": ["n1", "n2"]})
+    # what a mouse move over the image and an opened menu do
+    window.status_bar.clearMessage()
+    label = window.raw_notes_label
+    assert not label.isHidden()
+    assert label.toolTip() == "n1; n2"
+
+    window._set_raw_source(None, None)  # as a viewer load does
+    assert label.isHidden() and label.toolTip() == ""
+
+
+def test_load_without_notes_shows_no_label(window, tmp_path):
+    result = _rigaku_load(tmp_path, 3)
+    deliver(window, {**result, "notes": ["n1"]})
+    deliver(window, result)
+    assert window.raw_notes_label.isHidden()
 
 
 @pytest.mark.parametrize(
