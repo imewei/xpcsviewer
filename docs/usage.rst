@@ -237,14 +237,16 @@ partial g2 under the ``normalized_g2_partial`` names, whichever names the inputs
 used. Segments are averaged in their stored order. When no file has labels, the log warns
 ``partial g2 averaged by segment position: inputs carry no labels``.
 
-The log (**Help → View Logs**) may also show:
+When at least one file has partial curves and the average leaves them out, the
+log (**Help → View Logs**) says why:
 
 - ``partial g2 left out: segment labels differ between <first> and <file>``
-- ``partial g2 of <file> left out: <reason>``
-- ``partial g2 is not in every input; leaving it out``
+- ``partial g2 of <file> left out: <reason>``, for a file whose partial data
+  cannot be used, for example ``no partial errors``
+- ``partial g2 is not in every input; leaving it out``, when some files have
+  partial curves and others do not, or their numbers of segments differ
 
-If the first file of the average has no partial curves or no partial errors, the
-output has none and the log may not mention it.
+When no file has partial curves, nothing is logged.
 
 CLI Usage
 =========
