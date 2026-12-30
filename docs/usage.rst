@@ -146,6 +146,8 @@ segment of the run: the partial g2, stored as
 ``/xpcs/multitau/normalized_g2_partial`` or under the earlier name
 ``normalized_g2_segments``. The **g₂ Stability** tab, the last tab, overlays
 these curves, so you can see whether the sample changed during the measurement.
+Curves, errors and labels are all read under one of the two names:
+``normalized_g2_partial`` when the file has it, else ``normalized_g2_segments``.
 
 The tab shows one file: the first multi-tau file among the files selected in the
 Target list, or, with nothing selected, the first multi-tau file in the list.
@@ -154,8 +156,11 @@ The status bar names it. The tab is disabled for two-time format files.
 Each curve is named ``segment <label>``, with the label as the file stores it.
 In files written by boost_corr the label is the number of frames in the segment.
 A file without labels gives ``segment 0 (unlabeled)``,
-``segment 1 (unlabeled)`` and so on. The curves are g2 against the delay tau in
-seconds, on a logarithmic axis, with the file's partial errors as error bars.
+``segment 1 (unlabeled)`` and so on. The names show in the legends
+(**show labels**), and with ``single`` also as the panel titles.
+
+The curves are g2 against the delay tau in seconds, on a logarithmic axis, with
+the file's partial errors as error bars.
 
 .. list-table::
    :widths: 20 60
@@ -227,8 +232,9 @@ The average has partial g2 only if every file that goes into it
 - has the same segment labels, or no file has labels.
 
 Otherwise the output has no partial g2 at all. g2 itself is still averaged, and
-no file is left out of the average for this reason. Segments are averaged in
-their stored order. When no file has labels, the log warns
+no file is left out of the average for this reason. The output stores its
+partial g2 under the ``normalized_g2_partial`` names, whichever names the inputs
+used. Segments are averaged in their stored order. When no file has labels, the log warns
 ``partial g2 averaged by segment position: inputs carry no labels``.
 
 The log (**Help → View Logs**) may also show:
