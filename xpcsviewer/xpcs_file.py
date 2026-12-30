@@ -1436,8 +1436,8 @@ class XpcsFile:
         Raises
         ------
         ValueError
-            If a partial dataset cannot be read or does not fit the file's g2, or
-            the delays do not match the lag axis.
+            If a partial dataset cannot be read or does not fit the file's g2, the
+            delays do not match the lag axis, or the Q-map selects a bin g2 lacks.
         """
         if "Multitau" not in self.atype:
             raise ValueError("G2 stability data only available for Multitau analysis")
@@ -1462,6 +1462,11 @@ class XpcsFile:
 
         # qrange can be None
         qindex_selected, qvalues = self.qmap.get_qbin_in_qrange(qrange, zero_based=True)
+        n_q = np.shape(self.g2)[1]
+        if any(not 0 <= i < n_q for i in qindex_selected):
+            raise ValueError(
+                f"Q bin {max(qindex_selected) + 1} selected, g2 has {n_q} Q bins"
+            )
         g2 = np.asarray(curves, dtype=np.float64)[:, :, qindex_selected]
         g2_err = None
         if errors is not None:

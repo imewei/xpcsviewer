@@ -393,3 +393,32 @@ def test_delays_that_do_not_match_the_lag_axis_are_invalid_partials(
     assert info["status"] == "invalid_partials"
     assert info["reason"] == f"{count} delays for {T.size} lags"
     assert _items(hdl) == []
+
+
+@pytest.mark.parametrize(
+    ("selected", "status", "reason"),
+    [
+        ([0, 1], "invalid_partials", "Q bin 2 selected, g2 has 1 Q bins"),
+        ([], "empty_selection", None),
+    ],
+    ids=["more_bins_than_g2", "no_bins"],
+)
+def test_q_selection_is_checked_against_the_columns_of_g2(
+    qtbot, tmp_path, selected, status, reason
+):
+    hdl = _layout(qtbot)
+    # seed: valid errors and labels, so setup does not depend on this task
+    seed = _fake_xf(np.full((2, T.size, 1), 0.1), np.array([1, 2]))
+    g2mod.pg_plot_stability(hdl, seed, None, None, None, t_auto=True)
+    assert _items(hdl)  # a previous plot is on screen
+    qmap = SimpleNamespace(
+        get_qbin_in_qrange=lambda qrange, zero_based=True: (
+            np.array(selected, dtype=int),
+            np.full(len(selected), 0.01),
+        ),
+        get_qbin_label=lambda qbin: "q=0.01",
+    )
+    xf = _xf_with_partial_only(tmp_path, qmap=qmap)
+    info = g2mod.pg_plot_stability(hdl, xf, None, None, None, t_auto=True)
+    assert info["status"] == status and info["reason"] == reason
+    assert _items(hdl) == []
