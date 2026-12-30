@@ -2589,7 +2589,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 self.pg_g2map_profile.clear()
             plot_handlers = {
                 "saxs_2d": self.pg_saxs if hasattr(self, "pg_saxs") else None,
-                "saxs_1d": self.mp_saxs1d if hasattr(self, "mp_saxs1d") else None,
+                "saxs_1d": self.mp_saxs if hasattr(self, "mp_saxs") else None,
                 "stability": self.mp_stab if hasattr(self, "mp_stab") else None,
                 "intensity_t": self.pg_intt if hasattr(self, "pg_intt") else None,
                 "g2": self.mp_g2 if hasattr(self, "mp_g2") else None,
@@ -2960,6 +2960,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "show_phi_roi": self.box_show_phi_roi.isChecked(),
         }
         if kwargs["qmin"] >= kwargs["qmax"]:
+            # the old curves are of another request, maybe of another selection
+            self._clear_plot_for_tab("saxs_1d")
+            self.plot_kwargs_record["saxs_1d"] = {}
             self.statusbar.showMessage("check qmin and qmax")
             return None
 

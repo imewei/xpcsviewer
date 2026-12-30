@@ -1,6 +1,6 @@
 """The rows every multi-file tab plots and exports."""
 
-from tests.unit.gui.helpers import _select
+from tests.unit.gui.helpers import _select, _tab_index
 from xpcsviewer.gui.qt_compat import QtWidgets
 
 
@@ -33,3 +33,23 @@ def test_saxs1d_export_writes_the_selection(viewer3, tmp_path, monkeypatch):
         "a_saxs1d.txt",
         "c_saxs1d.txt",
     ]
+
+
+def test_invalid_q_range_does_not_keep_the_old_selection(viewer3, qtbot):
+    viewer3.tabWidget.setCurrentIndex(_tab_index("saxs_1d"))
+    _select(viewer3, [0])
+    qtbot.wait(20)
+    curves = viewer3.mp_saxs.getPlotItem().listDataItems
+    assert curves()
+    qmin = viewer3.saxs1d_qmin.value()
+    try:
+        viewer3.saxs1d_qmin.setValue(viewer3.saxs1d_qmax.value())
+        _select(viewer3, [1])
+        qtbot.wait(20)
+        assert curves() == []
+        assert viewer3.statusbar.currentMessage() == "check qmin and qmax"
+    finally:
+        viewer3.saxs1d_qmin.setValue(qmin)
+    _select(viewer3, [0])  # the request drawn before the bad range
+    qtbot.wait(20)
+    assert curves()

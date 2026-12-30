@@ -181,7 +181,7 @@ def plot_line_with_marker(
     plot_item, x, y, index, label, marker_size=6, log_x=False, log_y=False
 ):
     """
-    Vectorized plotting function with advanced data filtering and memory optimization.
+    Draw one curve; return whether it had a point that could be drawn.
     """
     color_hex, marker = get_color_marker(index, backend="pyqtgraph")
     rgba = pg.mkColor(color_hex).getRgb()
@@ -195,7 +195,7 @@ def plot_line_with_marker(
         logger.warning(
             f"Dimension mismatch: x has {len(x)} elements, y has {len(y)} elements"
         )
-        return  # Skip plotting if dimensions don't match
+        return False  # Skip plotting if dimensions don't match
 
     # Vectorized data validation - single pass filtering
     if log_y:
@@ -207,7 +207,7 @@ def plot_line_with_marker(
     valid_mask = np.atleast_1d(valid_mask)
 
     if not np.any(valid_mask):
-        return  # Skip if no valid data
+        return False  # Skip if no valid data
 
     # Apply filtering in single operation
     x_clean, y_clean = x[valid_mask], y[valid_mask]
@@ -256,6 +256,7 @@ def plot_line_with_marker(
             brush=None,  # No fill for better performance
         )
         plot_item.addItem(scatter)
+    return True
 
 
 def pg_plot(
@@ -415,12 +416,14 @@ def pg_plot(
             logger.warning(f"SAXS 1D: skipping {fi.label}: {e}")
             continue
         except Exception as e:
+            left_out[report_key(left_out, fi)] = f"data could not be read: {e}"
             logger.warning(f"Failed to extract data for file {fi.label}: {e}")
             continue
 
     # Vectorized plotting with optimized loops
     for q, Iq, fi, n in plot_data:
         num_lines = Iq.shape[0] if all_phi else 1
+        drawn = False
 
         # Vectorized validity check for all lines at once
         valid_lines = (
@@ -431,7 +434,7 @@ def pg_plot(
 
         for m in range(num_lines):
             if valid_lines[m] if len(valid_lines) > m else valid_lines[0]:
-                plot_line_with_marker(
+                drawn |= plot_line_with_marker(
                     plot_item,
                     q,
                     Iq[m] if Iq.ndim > 1 else Iq,
@@ -442,6 +445,12 @@ def pg_plot(
                     log_y=log_y,
                 )
             plot_id += 1
+        if not drawn:
+            why = "no point can be drawn"
+            if log_x or log_y:
+                why += " on a log axis"
+            left_out[report_key(left_out, fi)] = why
+            logger.warning(f"SAXS 1D: skipping {fi.label}: {why}")
 
     # Optimized ylabel generation with caching
     if plot_norm == 0:  # no normalization

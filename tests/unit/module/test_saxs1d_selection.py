@@ -9,6 +9,7 @@ import pytest
 from tests.unit.test_review_r6_kernel_units import _kernel, _saxs_file
 from xpcsviewer import viewer_kernel
 from xpcsviewer.fileIO.hdf_reader import clear_connection_pool
+from xpcsviewer.module import saxs1d
 from xpcsviewer.plothandler.pyqtgraph_handler import ImageViewDev
 
 Q = [0.01, 0.02, 0.03]
@@ -170,3 +171,28 @@ def test_left_out_file_is_reported_and_still_exported(kernel_mixed_axis, hdl, tm
     assert k.left_out_reports == [{k.get_xf_rows(rows=[1])[0][1].label}]
     k.export_saxs_1d(hdl.pg, str(out), rows=[0, 1])
     assert _exported_stems(out) == _stems(k, [0, 1])
+
+
+def test_file_without_a_drawable_point_is_reported(tmp_path, qapp, hdl):
+    names = [
+        _saxs_file(tmp_path / "a.h5", Q, b"1/A", value=1.0).name,
+        _saxs_file(tmp_path / "neg.h5", Q, b"1/A", value=-1.0).name,
+    ]
+    kernel = _kernel(tmp_path, names)
+    files = kernel.get_xf_list()
+    linear = saxs1d.pg_plot(files, hdl.mp, plot_type=0)
+    assert linear == {} and _curve_values(hdl.mp) == [-1.0, 1.0]
+    log_y = saxs1d.pg_plot(files, hdl.mp, plot_type=2)
+    assert list(log_y) == [files[1].label] and "log" in log_y[files[1].label]
+
+
+def test_file_whose_data_cannot_be_read_is_reported(kernel3, hdl, monkeypatch):
+    files = kernel3.get_xf_list()
+
+    def fail(*args, **kwargs):
+        raise OSError("truncated file")
+
+    monkeypatch.setattr(files[1], "get_saxs1d_data", fail)
+    left_out = saxs1d.pg_plot(files, hdl.mp, plot_type=0)
+    assert list(left_out) == [files[1].label]
+    assert "truncated file" in left_out[files[1].label]
