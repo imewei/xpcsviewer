@@ -12,7 +12,7 @@ Launching the Mask Editor
 =========================
 
 1. Load an HDF5 file in XPCS Viewer
-2. Click the **Mask Editor** button in the toolbar
+2. Click the toolbar button whose tooltip is **Open Mask Editor window**
 3. The SimpleMask window opens with the detector image
 
 If no file is loaded, the Mask Editor opens with an empty canvas.

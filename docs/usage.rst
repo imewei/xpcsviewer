@@ -141,8 +141,8 @@ Analysis Tabs
      - g2 of each segment of one file (see `g₂ Stability tab`_)
 
 The Mask Editor (mask creation, Q-map generation and Q-binning) is not a tab.
-Open it with the **Mask Editor** button in the toolbar; see
-:doc:`how-to/mask_editor_guide`.
+Open it with the toolbar button whose tooltip is **Open Mask Editor window**;
+see :doc:`how-to/mask_editor_guide`.
 
 g₂ Stability tab
 ~~~~~~~~~~~~~~~~

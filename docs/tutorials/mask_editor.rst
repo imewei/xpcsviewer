@@ -498,7 +498,7 @@ GUI Workflow
 --------------
 
 In the full GUI application, the mask editor is launched with the
-**Mask Editor** button in the toolbar. It provides:
+toolbar button whose tooltip is **Open Mask Editor window**. It provides:
 
 - **Drawing tools**: Rectangle, Circle, Polygon, Line, Ellipse, Eraser
 - **Undo/redo history** via the ``MaskAssemble`` class
