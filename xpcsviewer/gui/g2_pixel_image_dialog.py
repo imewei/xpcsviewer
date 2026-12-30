@@ -16,6 +16,9 @@ from xpcsviewer.module.g2_regroup import (
 from xpcsviewer.plothandler.pyqtgraph_handler import ImageViewDev
 from xpcsviewer.plothandler.view_utils import set_image
 from xpcsviewer.threading.async_workers import BaseAsyncWorker
+from xpcsviewer.utils.logging_config import get_logger
+
+logger = get_logger(__name__)
 
 _COLORMAPS = ("jet", "hot", "plasma", "viridis", "magma", "gray")  # as SAXS 2D
 
@@ -27,7 +30,9 @@ class _PixelImageWorker(BaseAsyncWorker):
         self.delay = delay
         self.target = target
 
-    def do_work(self) -> tuple[str, int, np.ndarray, int]:
+    def do_work(
+        self,
+    ) -> tuple[str, int, np.ndarray, int, tuple[float, float] | None]:
         self.check_cancelled()
         channels = read_g2_delay(self.source, self.delay)
         self.check_cancelled()
@@ -36,7 +41,13 @@ class _PixelImageWorker(BaseAsyncWorker):
             raise ValueError("the detector image is empty")
         # An infinite raw value would break the histogram; show it as blank.
         image = np.where(np.isfinite(image), image, np.nan)
-        return self.worker_id, self.delay, image, bad
+        # The histogram range, from every pixel: pyqtgraph samples big frames.
+        span = None  # no finite pixel
+        low = float(np.fmin.reduce(image, axis=None))
+        if not np.isnan(low):
+            high = float(np.fmax.reduce(image, axis=None))
+            span = (low, high) if low < high else pixel_image_levels(np.array([low]))
+        return self.worker_id, self.delay, image, bad, span
 
 
 class G2PixelImageDialog(QtWidgets.QDialog):
@@ -165,21 +176,43 @@ class G2PixelImageDialog(QtWidgets.QDialog):
         return self._worker is not None and worker_id == self._worker.worker_id
 
     @Slot(object)
-    def _finished(self, completed: tuple[str, int, np.ndarray, int]) -> None:
-        worker_id, delay, image, bad = completed
+    def _finished(
+        self,
+        completed: tuple[str, int, np.ndarray, int, tuple[float, float] | None],
+    ) -> None:
+        worker_id, delay, image, bad, span = completed
         if not self._is_latest(worker_id):
             return
         target = self._worker.target
         self._worker = None
+        self._drawing = True
+        try:
+            self._draw(image, span)
+        except Exception as exc:
+            logger.exception("Could not draw delay %s of the pixel image", delay)
+            self._show_nothing(f"Could not show delay {delay}. {exc}")
+            return
+        finally:
+            self._drawing = False
+        self.shown_delay = delay
+        self.applied_results += 1
+        status = f"{target} at delay {delay}."
+        if target == "g2-per-pixel":
+            status += f" {bad} pixel{'' if bad == 1 else 's'} invalid, left blank."
+        if span is None:
+            status += " There is no finite pixel."
+        self.status.setText(status)
+
+    def _draw(self, image: np.ndarray, span: tuple[float, float] | None) -> None:
         levels = (
             pixel_image_levels(image)
             if self.auto_levels_box.isChecked()
             else self.image_view.ui.histogram.getLevels()
         )
-        finite = bool(np.isfinite(image).any())
-        self._drawing = True
+        # pyqtgraph keeps the old curve if it samples no finite pixel.
+        self.image_view.ui.histogram.item.plot.setData([], [])
         with warnings.catch_warnings():
-            # pyqtgraph takes the min and max even of an image that is all NaN.
+            # pyqtgraph takes the min and max of a sample that can be all NaN.
             warnings.filterwarnings("ignore", "All-NaN", RuntimeWarning)
             set_image(
                 self.image_view,
@@ -187,18 +220,11 @@ class G2PixelImageDialog(QtWidgets.QDialog):
                 autoLevels=False,
                 levels=levels,
                 autoRange=self.applied_results == 0,
-                # A NaN histogram range raises.
-                autoHistogramRange=finite,
+                # pyqtgraph's own range is NaN, and raises, for such a sample.
+                autoHistogramRange=False,
             )
-        self._drawing = False
-        self.shown_delay = delay
-        self.applied_results += 1
-        status = f"{target} at delay {delay}."
-        if target == "g2-per-pixel":
-            status += f" {bad} pixel{'' if bad == 1 else 's'} invalid, left blank."
-        if not finite:
-            status += " There is no finite pixel."
-        self.status.setText(status)
+        if span is not None:
+            self.image_view.ui.histogram.setHistogramRange(*span)
 
     @Slot(str, str, str, int)
     def _error(self, worker_id: str, error: str, _traceback: str, _retry: int) -> None:
@@ -212,20 +238,25 @@ class G2PixelImageDialog(QtWidgets.QDialog):
         if not self._is_latest(worker_id):
             return
         self._worker = None
+        self._show_nothing(
+            f"Could not read delay {self.delay_slider.value()}. {reason}"
+        )
+
+    def _show_nothing(self, message: str) -> None:
         # The previous delay must not pass for the one asked for.
         self.image_view.clear()
         self.shown_delay = None
-        self.status.setText(
-            f"Could not read delay {self.delay_slider.value()}. {reason}"
-        )
+        self.status.setText(message)
 
     @Slot(bool)
     def _apply_auto_levels(self, checked: bool) -> None:
         image = self.image_view.image
         if checked and image is not None:
             self._drawing = True
-            self.image_view.setLevels(*pixel_image_levels(image))
-            self._drawing = False
+            try:
+                self.image_view.setLevels(*pixel_image_levels(image))
+            finally:
+                self._drawing = False
 
     @Slot()
     def _levels_changed(self, *_args: object) -> None:

@@ -188,6 +188,50 @@ def test_infinite_raw_value_is_shown_blank(qtbot, tmp_path):
     assert _levels(dlg) == (0.5, 1.5)
 
 
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_one_finite_pixel_of_a_large_frame_is_drawn(qtbot, tmp_path):
+    # Above 1e6 pixels pyqtgraph samples every second row; [1, 1] is in none.
+    cube = np.ones((2, 3, 1024, 1024), np.float32)
+    cube[1, 1] = 0.0
+    cube[1, 1, 1, 1] = 1.0
+    cube[1, 0, 1, 1] = 7.0
+    dlg = _open(qtbot, _write(tmp_path / "sparse.h5", cube))
+    dlg.target_box.setCurrentText("g2-per-pixel")
+    qtbot.waitUntil(dlg.image_is_current)
+    dlg.delay_slider.setValue(1)
+    qtbot.waitUntil(lambda: dlg.shown_delay == 1)
+    assert dlg.image_is_current()
+    assert "1048575 pixels invalid" in dlg.status.text()
+    low, high = dlg.image_view.ui.histogram.item.vb.viewRange()[1]
+    assert 1.5 < low <= 7.0 <= high < 20  # of this delay, not of the one before
+    curve = dlg.image_view.ui.histogram.item.plot.xData
+    assert curve is None or not curve.size  # nothing sampled: not the old curve
+    dlg.auto_levels_box.setChecked(False)
+    dlg.auto_levels_box.setChecked(True)
+    assert _levels(dlg) == (3.5, 10.5)
+
+
+def test_exception_while_drawing_ends_like_a_failed_read(qtbot, cube_file, monkeypatch):
+    dlg = _open(qtbot, cube_file)
+    qtbot.waitUntil(dlg.image_is_current)
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError("cannot draw this")
+
+    monkeypatch.setattr(dialog_module, "set_image", refuse)
+    dlg.delay_slider.setValue(1)
+    qtbot.waitUntil(lambda: "cannot draw this" in dlg.status.text())
+    assert "delay 1" in dlg.status.text()
+    assert dlg.image_view.image is None
+    assert dlg.shown_delay is None and not dlg.image_is_current()
+    monkeypatch.undo()
+    dlg.delay_slider.setValue(2)
+    qtbot.waitUntil(dlg.image_is_current)
+    assert dlg.auto_levels_box.isChecked()
+    dlg.image_view.ui.histogram.item.region.setRegion((0.0, 10.0))  # a drag
+    assert not dlg.auto_levels_box.isChecked()  # not mistaken for the dialog's
+
+
 def test_manual_levels_last_until_auto_or_a_new_quantity(qtbot, cube_file):
     dlg = _open(qtbot, cube_file)
     qtbot.waitUntil(dlg.image_is_current)
