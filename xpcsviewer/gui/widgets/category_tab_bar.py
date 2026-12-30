@@ -12,7 +12,7 @@ from xpcsviewer.gui.qt_compat import QColor, Qt, QtCore, QtGui, QtWidgets
 # Indices must match the order set by _apply_tab_labels():
 #   0: SAXS 2D, 1: SAXS 1D, 2: Stability, 3: I(t),
 #   4: g2, 5: g2 Fit, 6: g2 Map, 7: Diffusion,
-#   8: Two-Time, 9: Q-Map, 10: Average, 11: Metadata
+#   8: Two-Time, 9: Q-Map, 10: Average, 11: Metadata, 12: g2 Stability
 TAB_INDEX_CATEGORY = {
     0: "Scattering",
     1: "Scattering",
@@ -26,6 +26,7 @@ TAB_INDEX_CATEGORY = {
     9: "Setup",
     10: "Setup",
     11: "Setup",
+    12: "Diagnostics",
 }
 
 # Derive category boundaries from TAB_INDEX_CATEGORY

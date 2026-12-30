@@ -299,7 +299,28 @@ tab_mapping = {
     9: "qmap",
     10: "average",
     11: "metadata",
+    12: "g2_stability",
 }
+
+
+def g2_stability_status(out: dict) -> str:
+    """Status-bar text for a result of ``ViewerKernel.plot_g2_stability``."""
+    status = out["status"]
+    if status == "no_multitau":
+        return "g2 stability: no Multitau file selected"
+    name = os.path.basename(out["fname"])
+    if status == "no_partials":
+        return f"{name}: no partial g2 (segments) in this file"
+    if status == "invalid_partials":
+        return f"{name}: partial g2 unusable: {out['reason']}"
+    if status == "empty_selection":
+        return f"{name}: no plottable data in the selected ranges"
+    message = f"segments of {name}"
+    if out["missing_errors"]:
+        message += "; no error data"
+    if out["unlabeled"]:
+        message += "; unlabeled segments"
+    return message
 
 
 def _revision_of(path: str | None) -> tuple[int, ...] | None:
@@ -654,6 +675,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         # Initialize G2 Map tab (dynamic creation)
         self._init_g2map_tab()
 
+        # Initialize g2 Stability tab (appended last)
+        self._init_g2_stability_tab()
+
         # Apply scientific tab labels (after all dynamic tabs are created)
         self._apply_tab_labels()
 
@@ -1002,6 +1026,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "qmap": self.update_plot,
             "average": self.update_plot,
             "metadata": self.update_plot,
+            "g2_stability": self.update_plot,
         }
 
         if tab_name in plot_methods:
@@ -1316,6 +1341,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             getattr(self, "mp_stab", None),  # Stability PlotWidget
             getattr(self, "pg_intt", None),  # Intensity PlotWidgetDev
             getattr(self, "mp_g2", None),  # G2 PlotWidgetDev
+            getattr(self, "mp_g2_stab", None),  # g2 Stability PlotWidgetDev
             getattr(self, "mp_2t", None),  # Two-time ImageView
             getattr(self, "pg_qmap", None),  # Q-map ImageView
             getattr(self, "mp_avg_g2", None),  # Average G2 PlotWidgetDev
@@ -2385,6 +2411,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "twotime",
             "qmap",
             "g2_map",
+            "g2_stability",
         ]
         if (
             not self.vk or not self.vk.target or len(self.vk.target) == 0
@@ -2506,6 +2533,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 "twotime": self.mp_2t_hdls if hasattr(self, "mp_2t_hdls") else None,
                 "qmap": self.pg_qmap if hasattr(self, "pg_qmap") else None,
                 "g2_map": self.pg_g2map if hasattr(self, "pg_g2map") else None,
+                "g2_stability": getattr(self, "mp_g2_stab", None),
             }
 
             handler = plot_handlers.get(tab_name)
@@ -3152,6 +3180,123 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         logger.info("g2 map tab initialized")
 
+    def _init_g2_stability_tab(self):
+        """Append the g2 Stability tab: partial-g2 segments of one file."""
+        tab = QtWidgets.QWidget()
+        tab.setObjectName("tab_g2stab")
+        main_layout = QtWidgets.QGridLayout(tab)
+
+        scroll_area = QtWidgets.QScrollArea(tab)
+        scroll_area.setObjectName("scrollArea_g2stab")
+        scroll_area.setVerticalScrollBarPolicy(
+            QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOn
+        )
+        scroll_area.setWidgetResizable(True)
+        # adjust_canvas_size measures the plot widget's third parent: scroll_area
+        scroll_content = QtWidgets.QWidget()
+        scroll_layout = QtWidgets.QGridLayout(scroll_content)
+        self.mp_g2_stab = PlotWidgetDev(scroll_content)
+        self.mp_g2_stab.setObjectName("mp_g2_stab")
+        scroll_layout.addWidget(self.mp_g2_stab, 0, 0)
+        scroll_area.setWidget(scroll_content)
+        main_layout.addWidget(scroll_area, 0, 0)
+        main_layout.setRowStretch(0, 1)
+
+        group = QtWidgets.QGroupBox("g2 Stability Controls")
+        grid = QtWidgets.QGridLayout(group)
+        main_layout.addWidget(group, 1, 0)
+
+        def spin(name, decimals, limits, value):
+            box = QtWidgets.QDoubleSpinBox()
+            box.setObjectName(name)
+            box.setDecimals(decimals)  # first: range and value are rounded to it
+            box.setRange(*limits)
+            box.setValue(value)
+            return box
+
+        def range_row(row, text, low, high, auto):
+            grid.addWidget(QtWidgets.QLabel(text), row, 0)
+            grid.addWidget(low, row, 1)
+            grid.addWidget(high, row, 2)
+            grid.addWidget(auto, row, 3)
+            auto.toggled.connect(low.setDisabled)
+            auto.toggled.connect(high.setDisabled)
+            auto.setChecked(True)
+
+        self.sb_g2stab_qmin = spin("sb_g2stab_qmin", 4, (0, 100), 0)
+        self.sb_g2stab_qmax = spin("sb_g2stab_qmax", 4, (0, 100), 1)
+        self.sb_g2stab_qmin.setSingleStep(0.001)
+        self.sb_g2stab_qmax.setSingleStep(0.001)
+        self.cb_g2stab_qauto = QtWidgets.QCheckBox("auto")
+        self.cb_g2stab_qauto.setObjectName("cb_g2stab_qauto")
+        range_row(
+            0, "q:", self.sb_g2stab_qmin, self.sb_g2stab_qmax, self.cb_g2stab_qauto
+        )
+
+        self.sb_g2stab_tmin = spin("sb_g2stab_tmin", 8, (0, 1e5), 1e-6)
+        self.sb_g2stab_tmax = spin("sb_g2stab_tmax", 8, (0, 1e5), 1e3)
+        adaptive = QtWidgets.QAbstractSpinBox.StepType.AdaptiveDecimalStepType
+        self.sb_g2stab_tmin.setStepType(adaptive)  # delays span many decades
+        self.sb_g2stab_tmax.setStepType(adaptive)
+        self.cb_g2stab_tauto = QtWidgets.QCheckBox("auto")
+        self.cb_g2stab_tauto.setObjectName("cb_g2stab_tauto")
+        range_row(
+            1, "t (s):", self.sb_g2stab_tmin, self.sb_g2stab_tmax, self.cb_g2stab_tauto
+        )
+
+        self.sb_g2stab_ymin = spin("sb_g2stab_ymin", 3, (-1, 100), 0.95)
+        self.sb_g2stab_ymax = spin("sb_g2stab_ymax", 3, (-1, 100), 1.35)
+        self.sb_g2stab_ymin.setSingleStep(0.01)
+        self.sb_g2stab_ymax.setSingleStep(0.01)
+        self.cb_g2stab_yauto = QtWidgets.QCheckBox("auto")
+        self.cb_g2stab_yauto.setObjectName("cb_g2stab_yauto")
+        range_row(
+            2, "g2:", self.sb_g2stab_ymin, self.sb_g2stab_ymax, self.cb_g2stab_yauto
+        )
+
+        self.spin_g2stab_columns = QtWidgets.QSpinBox()
+        self.spin_g2stab_columns.setObjectName("spin_g2stab_columns")
+        self.spin_g2stab_columns.setRange(1, 16)
+        self.spin_g2stab_columns.setValue(4)
+        self.sb_g2stab_offset = spin("sb_g2stab_offset", 3, (0, 100), 0)
+        self.sb_g2stab_offset.setSingleStep(0.005)
+        self.sb_g2stab_marker_size = QtWidgets.QSpinBox()
+        self.sb_g2stab_marker_size.setObjectName("sb_g2stab_marker_size")
+        self.sb_g2stab_marker_size.setRange(1, 15)
+        self.sb_g2stab_marker_size.setValue(5)
+        for row, (text, box) in enumerate(
+            (
+                ("Columns:", self.spin_g2stab_columns),
+                ("Offset:", self.sb_g2stab_offset),
+                ("Marker size:", self.sb_g2stab_marker_size),
+            )
+        ):
+            grid.addWidget(QtWidgets.QLabel(text), row, 4)
+            grid.addWidget(box, row, 5)
+
+        self.cb_g2stab_plot_type = QtWidgets.QComboBox()
+        self.cb_g2stab_plot_type.setObjectName("cb_g2stab_plot_type")
+        self.cb_g2stab_plot_type.addItems(["multiple", "single", "single-combined"])
+        grid.addWidget(QtWidgets.QLabel("Plot type:"), 3, 4)
+        grid.addWidget(self.cb_g2stab_plot_type, 3, 5)
+        self.btn_g2stab_update = QtWidgets.QPushButton("Update")
+        self.btn_g2stab_update.setObjectName("btn_g2stab_update")
+        grid.addWidget(self.btn_g2stab_update, 3, 1)
+        self.cb_g2stab_show_label = QtWidgets.QCheckBox("show labels")
+        self.cb_g2stab_show_label.setObjectName("cb_g2stab_show_label")
+        grid.addWidget(self.cb_g2stab_show_label, 3, 2)
+        for column in (1, 2, 5):
+            grid.setColumnStretch(column, 1)
+
+        self.tabWidget.addTab(tab, "g2 stability")
+
+        # the G2 tab redraws on these too
+        self.btn_g2stab_update.clicked.connect(self.update_plot)
+        self.spin_g2stab_columns.editingFinished.connect(self.update_plot)
+        self.sb_g2stab_offset.editingFinished.connect(self.update_plot)
+        self.cb_g2stab_show_label.toggled.connect(self.update_plot)
+        self.cb_g2stab_plot_type.currentIndexChanged.connect(self.update_plot)
+
     def _refresh_tab_icons(self):
         """(Re)apply theme-colored category icons to each tab.
 
@@ -3196,6 +3341,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             ("Q-Map", "Reciprocal space map | Setup"),
             ("Average", "Frame averaging | Setup"),
             ("Metadata", "HDF5 metadata browser | Setup"),
+            ("g\u2082 Stability", "Partial g\u2082 segments of one file | Diagnostics"),
         ]
 
         for i, (label, tooltip) in enumerate(tab_labels):
@@ -3750,6 +3896,39 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         except Exception as e:
             logger.error(f"Error plotting G2 map: {e}")
             self.statusbar.showMessage(f"Error plotting G2 map: {e}")
+        return None
+
+    def plot_g2_stability(self, dryrun=False):
+        """Draw the partial-g2 segments of one file on the g2 Stability tab."""
+        kwargs = {
+            "rows": self.get_selected_rows(),
+            "q_range": (self.sb_g2stab_qmin.value(), self.sb_g2stab_qmax.value()),
+            "t_range": (self.sb_g2stab_tmin.value(), self.sb_g2stab_tmax.value()),
+            "y_range": (self.sb_g2stab_ymin.value(), self.sb_g2stab_ymax.value()),
+            "q_auto": self.cb_g2stab_qauto.isChecked(),
+            "t_auto": self.cb_g2stab_tauto.isChecked(),
+            "y_auto": self.cb_g2stab_yauto.isChecked(),
+            "num_col": self.spin_g2stab_columns.value(),
+            "offset": self.sb_g2stab_offset.value(),
+            "show_label": self.cb_g2stab_show_label.isChecked(),
+            "plot_type": self.cb_g2stab_plot_type.currentText(),
+            "marker_size": self.sb_g2stab_marker_size.value(),
+        }
+        if dryrun:
+            return kwargs
+
+        if self.vk is None:
+            self.statusbar.showMessage(g2_stability_status({"status": "no_multitau"}))
+            return None
+
+        try:
+            out = self.vk.plot_g2_stability(handler=self.mp_g2_stab, **kwargs)
+        except Exception as e:
+            logger.exception("Error plotting g2 stability")
+            self.mp_g2_stab.clear()  # it may be half drawn, or show another file
+            self.statusbar.showMessage(f"Error plotting g2 stability: {e}")
+            return None
+        self.statusbar.showMessage(g2_stability_status(out))
         return None
 
     def plot_qmap(self, dryrun=False):
@@ -5246,10 +5425,11 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         logger.debug("Configured tabs for multi-tau format: Two Time tab disabled")
 
     def _configure_for_twotime(self):
-        """Configure tabs for twotime format: disable G2, G2 Fitting, G2 Map, and Diffusion tabs.
+        """Configure tabs for twotime format: disable the multi-tau tabs.
 
-        Multi-tau related tabs (g2, g2_fitting, g2_map, diffusion) are grouped and disabled
-        when two-time data is loaded since they require multi-tau correlation data.
+        Multi-tau related tabs (g2, g2_fitting, g2_map, diffusion, g2_stability)
+        are disabled when two-time data is loaded since they require multi-tau
+        correlation data.
         """
         self._enable_all_tabs()  # First enable all
         self._clear_tab_tooltips()  # Clear any existing tooltips
@@ -5261,12 +5441,14 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         g2_map_tab_index = 6
         diffusion_tab_index = 7
         twotime_tab_index = 8
+        g2_stability_tab_index = 12
 
         multitau_tabs = [
             g2_tab_index,
             g2_fitting_tab_index,
             g2_map_tab_index,
             diffusion_tab_index,
+            g2_stability_tab_index,
         ]
 
         for tab_index in multitau_tabs:
@@ -5287,6 +5469,10 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.tabWidget.setTabToolTip(
             diffusion_tab_index,
             "Diffusion analysis requires multi-tau data (not available in two-time format files)",
+        )
+        self.tabWidget.setTabToolTip(
+            g2_stability_tab_index,
+            "g2 Stability requires multi-tau data (not available in two-time format files)",
         )
 
         # If user is currently on disabled tab, switch to Two Time tab
