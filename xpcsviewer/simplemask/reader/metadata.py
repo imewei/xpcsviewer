@@ -6,6 +6,7 @@ import glob
 import logging
 import math
 import os
+import re
 
 import h5py
 import numpy as np
@@ -92,39 +93,40 @@ def read_keymap(
     return metadata
 
 
-def find_metadata_file(fname: str, *, by_name: bool = False) -> str:
-    """Find a ``*_metadata.hdf`` file in the same folder as ``fname``.
+def sidecar_names(fname: str) -> tuple[str, str]:
+    """The names a metadata file of ``fname`` can have, the exact one first."""
+    stem, suffix = os.path.splitext(os.path.basename(fname))
+    if suffix[1:].isdigit():  # a module number, as in scan.bin.000
+        stem = os.path.splitext(stem)[0]
+    no_range = re.sub(r"_\d+-\d+$", "", stem)
+    return f"{stem}_metadata.hdf", f"{no_range}_metadata.hdf"
 
-    Args:
-        fname: The data file.
-        by_name: Take ``<fname without suffix>_metadata.hdf`` when it exists,
-            and refuse to guess among several others. A single file is taken
-            whatever its name.
+
+def find_metadata_file(fname: str) -> str:
+    """Find the ``*_metadata.hdf`` file of ``fname`` in the same folder.
+
+    ``<name>_metadata.hdf`` is taken when it exists, where ``<name>`` is ``fname``
+    without its suffix (``.bin.000`` for ``scan.bin.000``), then the same without
+    a trailing frame range (``scan_00001-01000.imm``). Otherwise a single file is
+    taken whatever its name.
 
     Raises:
-        FileNotFoundError: If no metadata file is present, or ``by_name`` is
-            set and several are present but none is named after ``fname``.
+        FileNotFoundError: If no metadata file is present, or several are and
+            none is named after ``fname``.
     """
     folder = os.path.dirname(fname)
     pattern = os.path.join(glob.escape(folder), "*_metadata.hdf")
-    matches = sorted(glob.glob(pattern))
+    matches = glob.glob(pattern)
     if not matches:
         raise FileNotFoundError(f"no *_metadata.hdf found in the folder of {fname}")
-    if by_name:
-        stem = os.path.splitext(os.path.basename(fname))[0]
-        named = os.path.join(folder, f"{stem}_metadata.hdf")
+    for name in sidecar_names(fname):
+        named = os.path.join(folder, name)
         if named in matches:
             return named
-        if len(matches) > 1:
-            raise FileNotFoundError(
-                f"{len(matches)} *_metadata.hdf files in the folder of {fname} "
-                f"and none is named {os.path.basename(named)}"
-            )
     if len(matches) > 1:
-        logger.warning(
-            "multiple *_metadata.hdf found in the folder of %s; using %s",
-            fname,
-            matches[0],
+        raise FileNotFoundError(
+            f"{len(matches)} *_metadata.hdf files in the folder of {fname} "
+            f"and none is named {name}"
         )
     return matches[0]
 
@@ -136,7 +138,6 @@ def read_nexus_metadata(
     metadata_fname: str | None = None,
     inspected: list[str] | None = None,
     unverified: list[str] | None = None,
-    sidecar_by_name: bool = False,
 ) -> tuple[dict[str, object | None], str]:
     """Locate and read NeXus metadata for ``fname``.
 
@@ -168,7 +169,7 @@ def read_nexus_metadata(
                 metadata_fname,
             )
         try:
-            meta_fname = find_metadata_file(fname, by_name=sidecar_by_name)
+            meta_fname = find_metadata_file(fname)
         except FileNotFoundError as exc:
             missing = ", ".join(_missing_fields(fname, keymap, optional_fields))
             raise FileNotFoundError(

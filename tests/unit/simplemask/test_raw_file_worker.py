@@ -24,6 +24,7 @@ class _FakeReader:
 
     frame_count = 3
     frame_note = ""
+    metadata_note = ""
     averaged_frames = (0, 3, 3)
     inputs_complete = True
     loader = None

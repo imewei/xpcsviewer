@@ -9,7 +9,9 @@ import pytest
 from tests.unit.cli.test_build_qmap import run
 from tests.unit.simplemask.conftest import _write_raw_scan
 from tests.unit.simplemask.reader.conftest import write_gray
+from xpcsviewer.simplemask import raw_file_worker
 from xpcsviewer.simplemask.partition_file import read_partition_file
+from xpcsviewer.simplemask.qmap import compute_qmap
 from xpcsviewer.simplemask.raw_file_worker import load_raw_average
 from xpcsviewer.simplemask.reader.formats.rigaku import LAYOUT_BIX
 from xpcsviewer.utils.atomic_publish import publish_file
@@ -43,6 +45,20 @@ def test_publishing_over_a_module_file_is_refused(make_rigaku_3m, n):
     assert target.read_bytes() == before
 
 
+def test_a_module_renamed_during_the_load_stays_an_input(make_rigaku_3m, monkeypatch):
+    stem = make_rigaku_3m()
+    module, renamed = Path(f"{stem}.002"), Path(f"{stem}.old")
+    st = module.stat()
+
+    def rename_then_compute(*args):
+        module.rename(renamed)
+        return compute_qmap(*args)
+
+    monkeypatch.setattr(raw_file_worker, "compute_qmap", rename_then_compute)
+    loaded = load_raw_average(f"{stem}.003", "APS_8IDI", num_frames=0)
+    assert renamed.exists() and (st.st_dev, st.st_ino) in loaded["input_ids"]
+
+
 def test_build_qmap_refuses_a_module_as_output(make_rigaku_3m, capsys):
     stem = make_rigaku_3m()
     target = Path(f"{stem}.002")
@@ -58,7 +74,9 @@ def test_build_qmap_refuses_a_module_as_output(make_rigaku_3m, capsys):
 BINS = ["--dq-num", "2", "--sq-num", "4", "--dp-num", "1", "--sp-num", "1"]
 
 
-@pytest.mark.parametrize("suffix", [".imm", ".bin", ".bin.000", ".bix", ".tif"])
+@pytest.mark.parametrize(
+    "suffix", [".imm", ".bin", ".bin.000", ".bix", ".tif", ".tiff"]
+)
 def test_build_qmap_reads_each_new_suffix(
     tmp_path, make_imm, make_rigaku, make_rigaku_3m, suffix
 ):
@@ -74,12 +92,12 @@ def test_build_qmap_reads_each_new_suffix(
     elif suffix == ".bin.000":
         path = make_rigaku_3m({n: events for n in range(6)}) + ".000"
     else:
-        path = str(tmp_path / "s.tif")
+        path = str(tmp_path / f"s{suffix}")
         write_gray(path, frames)
         argv = ["--beamline", "NativeFiles", "--bcx", "4", "--bcy", "4"]
         argv += ["--det-dist-mm", "4000", "--pix-dim-mm", "0.075"]
         argv += ["--energy-kev", "10"]
-    if suffix != ".tif":  # the 8-ID-I geometry comes from the sidecar
+    if suffix not in (".tif", ".tiff"):  # the 8-ID-I geometry comes from the sidecar
         _write_raw_scan(tmp_path / "scan_metadata.hdf", np.zeros((8, 8)))
     out = tmp_path / "q.h5"
     assert run([path, "-o", str(out), *argv, *BINS]) == 0
@@ -89,6 +107,16 @@ def test_build_qmap_reads_each_new_suffix(
         "end": 3,
         "total": 3,
     }
+
+
+def test_build_qmap_refuses_to_choose_among_sidecars(tmp_path, make_rigaku, capsys):
+    path = make_rigaku([(0, 0, 1)], name="scan.bin")
+    for name in ("aaaa", "bbbb"):
+        _write_raw_scan(tmp_path / f"{name}_metadata.hdf", np.zeros((8, 8)))
+    out = tmp_path / "q.h5"
+    assert run([path, "-o", str(out), *BINS]) == 1 and not out.exists()
+    err = capsys.readouterr().err
+    assert "assumed geometry" in err and "none is named scan_metadata.hdf" in err
 
 
 @pytest.mark.parametrize("name", ["scan.tif", "scan.TIFF"])

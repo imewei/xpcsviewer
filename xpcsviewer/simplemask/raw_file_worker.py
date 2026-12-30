@@ -42,7 +42,8 @@ class RawLoad(TypedDict):
     frame_range: tuple[int, int] | None
     # "" when ``frame_range`` is accurate or the source is a single image.
     frame_note: str
-    # The loader's messages for the user, its frame note included.
+    # Messages for the user: the metadata note, then the loader's, its frame note
+    # included.
     notes: list[str]
     # Seeds the preview's frame-count box; the load itself does not use it.
     default_frame_average: int
@@ -132,6 +133,8 @@ def load_raw_average(
             num_processes=1,
             check_cancelled=check_cancelled,
         )
+        # before the Q-map: a file renamed meanwhile must stay a protected input
+        input_ids = reader.input_ids
         cancelled()
         assert reader.metadata is not None
         scattering = reader.scat
@@ -186,13 +189,12 @@ def load_raw_average(
                 frame_range = (read[0], read[1])
         elif frame_count is not None and not frame_note:
             frame_note = "averaged frame range unverified"
-        notes: list[str] = []
+        notes = [reader.metadata_note] if reader.metadata_note else []
         default_frame_average = 1
         if loader is not None:  # read after prepare_data: reading may add a note
-            notes = [*loader.notes, *([loader.frame_note] if loader.frame_note else [])]
+            notes += [*loader.notes, *filter(None, [loader.frame_note])]
             default_frame_average = loader.default_frame_average
         input_paths = reader.input_paths
-        input_ids = reader.input_ids
         inputs_complete = reader.inputs_complete
         saved_partition, partition_problem = None, None
         partition_status: PartitionStatus = "absent"

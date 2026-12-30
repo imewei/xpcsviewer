@@ -625,7 +625,10 @@ def test_report_of_the_qmap_over_itself_is_refused(tmp_path, capsys):
 def test_placeholder_dataset_is_refused_unless_accepted(
     tmp_path, saved_file, fake_load, spy_render, capsys, monkeypatch
 ):
-    fake_load.override = {"metadata_is_placeholder": True}  # metadata equals the file's
+    fake_load.override = {  # metadata equals the file's
+        "metadata_is_placeholder": True,
+        "notes": ["no metadata read: why"],
+    }
     argv = [
         "qmap-report",
         str(saved_file),
@@ -634,7 +637,8 @@ def test_placeholder_dataset_is_refused_unless_accepted(
         str(tmp_path / "r.pdf"),
     ]
     assert run_report(argv) == 1
-    assert "--accept-unregistered-image" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "--accept-unregistered-image" in err and "no metadata read: why" in err
     assert not (tmp_path / "r.pdf").exists()
     texts: list[str] = []
     real_savefig = matplotlib.figure.Figure.savefig

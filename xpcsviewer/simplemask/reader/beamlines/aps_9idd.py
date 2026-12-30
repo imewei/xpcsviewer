@@ -117,7 +117,6 @@ def get_nexus_metadata(
         metadata_fname=metadata_fname,
         inspected=inspected,
         unverified=unverified,
-        sidecar_by_name=True,
     )
     with h5py.File(str(meta_fname), "r") as f:
         for key, path in METADATA_KEYMAPS.items():

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
@@ -156,6 +156,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
 
     # UI Components (injected by setup_ui)
     status_bar: QStatusBar
+    raw_notes_label: QLabel
     image_view: ImageViewROI
     info_label: QLabel
     tool_actions: dict[str, QAction]
@@ -1254,6 +1255,7 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
                 inputs_complete=result["inputs_complete"],
                 input_ids=result["input_ids"],
                 is_result=result["geometry_group"] is not None,
+                notes=result.get("notes", []),
             )
             # blocked: the loader's default must not queue a preview by itself
             with QtCore.QSignalBlocker(self.raw_frame_count):
@@ -1351,8 +1353,12 @@ class SimpleMaskWindow(MaskPanelMixin, QMainWindow):
         inputs_complete: bool = True,
         input_ids: tuple[tuple[int, int], ...] = (),
         is_result: bool = False,
+        notes: Sequence[str] = (),
     ) -> None:
         self._invalidate_raw_preview()
+        self.raw_notes_label.setText(f"Reader notes: {len(notes)}")
+        self.raw_notes_label.setToolTip("; ".join(notes))
+        self.raw_notes_label.setVisible(bool(notes))
         self._raw_source_path = path
         self._raw_source_is_result = is_result
         self._raw_input_paths = tuple(input_paths)

@@ -283,5 +283,6 @@ def test_load_raw_average_records_the_frame_range(make_imm):
     assert result["frame_range"] == (1, 3)
     assert result["frame_count"] == 3
     assert result["frame_note"] == ""
-    assert result["notes"] == []
+    [note] = result["notes"]  # none from the loader
+    assert note.startswith("no metadata read: no *_metadata.hdf found")
     assert str(Path(path).resolve()) in result["input_paths"]

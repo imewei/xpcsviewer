@@ -279,7 +279,9 @@ def test_load_records_no_range_for_timepix(fake_timepix, tmp_path, name):
     out = load_raw_average(_touch(tmp_path, name), "APS_8IDI", num_frames=0)
     assert out["frame_range"] is None and out["frame_count"] is None
     assert out["frame_note"] == "averaged frame range unknown"
-    assert out["notes"] == ["averaged frame range unknown"]  # the status line
+    metadata_note, frame_note = out["notes"]  # the status line
+    assert metadata_note.startswith("no metadata read: ")
+    assert frame_note == "averaged frame range unknown"
     assert out["scattering"].dtype == np.float64
 
 

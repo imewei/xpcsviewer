@@ -40,7 +40,9 @@ def get_nexus_metadata(
     """Read 8-ID-I NeXus metadata and derive the beam center.
 
     Args:
-        fname: Path to the NeXus HDF5 file.
+        fname: Path to the raw file. When it lacks the metadata, a
+            ``*_metadata.hdf`` beside it is used: the one named after it, or the
+            only one.
         metadata_fname: Optional path to an external metadata file.
         inspected: Receives every metadata file opened, before it is parsed.
         unverified: Receives the fields whose source files cannot all be listed.
