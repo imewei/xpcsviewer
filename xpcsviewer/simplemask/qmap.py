@@ -107,6 +107,7 @@ def compute_qmap(
     Args:
         stype: Scattering type - "Transmission" or "Reflection"
         metadata: Dictionary containing geometry parameters:
+
             - energy: X-ray energy in keV
             - bcx: Beam center X (column) in pixels
             - bcy: Beam center Y (row) in pixels

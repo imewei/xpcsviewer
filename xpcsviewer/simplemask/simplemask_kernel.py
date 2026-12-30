@@ -427,6 +427,7 @@ class SimpleMaskKernel:
         Args:
             detector_image: 2D array of detector counts
             metadata: Dictionary with geometry parameters:
+
                 - bcx: Beam center X (column)
                 - bcy: Beam center Y (row)
                 - det_dist: Detector distance (mm)
