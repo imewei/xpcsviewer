@@ -771,7 +771,7 @@ class _FileOutcome:
     reason: str | None = None
     coords: dict | None = None
     signature: tuple | None = None
-    partials: tuple | None = None  # (g2_partial, g2_partial_err, labels)
+    partials: tuple | None = None  # as _read_partials returns it
 
 
 def _resolve_inputs(names, paths) -> list:
@@ -902,43 +902,48 @@ def _error_of_mean(sum_of_squares, n):
 
 
 def _read_partials(xf, name):
-    """(g2_partial, g2_partial_err, labels) of one input, or None if unusable.
+    """(g2_partial, g2_partial_err, labels) of one input.
 
-    Optional data: what cannot be used leaves the file in the main average.
+    None if it has no curves, () if it has some that cannot be used. Optional data:
+    what cannot be used leaves the file in the main average.
     """
     try:
         values = getattr(xf, "g2_partial", None)
         if values is None:  # errors of unreadable curves fail too, blaming them
             return None
         errors = getattr(xf, "g2_partial_err", None)
-        if errors is None:
-            return None
         labels = getattr(xf, "g2_partial_labels", None)
         why = g2_partial_problem(values, errors, labels, np.shape(xf.g2))
+        if why is None and errors is None:
+            why = "no partial errors"
         if why is None:
             values, errors = (np.asarray(p, np.float64) for p in (values, errors))
             return values, errors, labels
     except (TypeError, ValueError) as e:
         why = e
     logger.warning("partial g2 of %s left out: %s", name, why)
-    return None
+    return ()
 
 
 def _add_partials(ref, partials, name) -> None:
     """Sum the partial g2 curves; None for good once one file cannot join."""
     if "partials" not in ref:  # first accepted file, the output's template
         ref["partials_name"] = name
+        ref["partials_unsaid"] = partials is None  # no curves: nothing logged yet
         ref["partials"] = (
-            None
-            if partials is None
-            else [partials[0].copy(), np.square(partials[1]), partials[2]]
+            [partials[0].copy(), np.square(partials[1]), partials[2]]
+            if partials
+            else None
         )
         return
     total = ref["partials"]
-    if total is None:
+    # already left out: only a first file without curves is still to be reported
+    if total is None and (partials is None or not ref.pop("partials_unsaid", False)):
         return
-    if partials is None or any(
-        p.shape != t.shape for p, t in zip(partials[:2], total[:2], strict=True)
+    if (
+        total is None
+        or not partials
+        or any(p.shape != t.shape for p, t in zip(partials[:2], total[:2], strict=True))
     ):
         logger.warning("partial g2 is not in every input; leaving it out")
         ref["partials"] = None

@@ -3,6 +3,7 @@
 import logging
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import h5py
@@ -104,13 +105,15 @@ def _average(
     shapes=None,
     err_shapes=None,
     arrays=None,
+    n_jobs=1,
+    step=1 / 64,
 ):
     """Average one fake-read file per entry of ``partials``; return the output.
 
     ``partials[i]`` is the (value, error) file *i* holds, None, or "unreadable"
     for a file the job must reject. Each input is a real HDF5 file holding the
     same numbers, so the output starts as a copy. File *i* has its own main g2,
-    ``1 + i/64``, so the averaged g2 shows which files went into it.
+    ``1 + i*step``, so the averaged g2 shows which files went into it.
     """
     names = [f"f{i}_0001.h5" for i in range(len(partials))]
     labels = [None] * len(partials) if labels is None else labels
@@ -123,9 +126,10 @@ def _average(
         with h5py.File(tmp_path / name, "w") as f:
             if pair is not None and pair != "unreadable":
                 f[name_on_disk] = np.full(shape, pair[0])
-                f[f"{name_on_disk}_err"] = np.full(
-                    err_shape, 0.0 if isinstance(pair[1], str) else pair[1]
-                )
+                if pair[1] is not None:
+                    f[f"{name_on_disk}_err"] = np.full(
+                        err_shape, 0.0 if isinstance(pair[1], str) else pair[1]
+                    )
             if label is not None:
                 f[f"{name_on_disk}_labels"] = label
 
@@ -140,7 +144,7 @@ def _average(
         if arrays is not None:
             curves, errors = arrays[i]
         return SimpleNamespace(
-            g2=np.full((3, 1), 1 + i / 64),
+            g2=np.full((3, 1), 1 + i * step),
             g2_err=np.full((3, 1), 0.01),
             saxs_1d={"data_raw": np.ones(2)},
             abs_cross_section_scale=1.0,
@@ -165,7 +169,7 @@ def _average(
             work_dir=str(tmp_path),
             save_path=str(out),
             fields=list(fields),
-            n_jobs=1,
+            n_jobs=n_jobs,
         )
     return h5py.File(out, "r")
 
@@ -292,7 +296,7 @@ def test_unreadable_partial_dataset_is_not_taken_for_absent(tmp_path, caplog, br
             else:
                 f[f"{PARTIAL}{suffix}"] = value
 
-    assert _read_partials(_loader(path), "a.hdf") is None
+    assert _read_partials(_loader(path), "a.hdf") == ()  # unusable, not absent
     assert "partial g2 of a.hdf left out" in caplog.text
 
 
@@ -536,8 +540,8 @@ def test_partial_problem_names_the_first_defect(values, errors, labels, reason):
 
 @pytest.mark.parametrize(
     ("curves", "errors"),
-    [(None, _OK), (_OK, None), (None, None)],
-    ids=["no_curves", "no_errors", "neither"],
+    [(None, _OK), (None, None)],
+    ids=["no_curves", "neither"],
 )
 def test_absent_partials_are_quiet(caplog, curves, errors):
     # a file without partials is normal: None, and no warning (master returns None here)
@@ -689,6 +693,99 @@ def test_partial_g2_mean_counts_only_accepted_files(tmp_path, monkeypatch, kind)
     with _average(kind, tmp_path, monkeypatch, pairs) as out:
         np.testing.assert_allclose(out[PARTIAL][()], 1.5)
         np.testing.assert_allclose(out[f"{PARTIAL}_err"][()], 0.025)
+
+
+_PAIR, _NO_ERRORS = (1.0, 0.03), (1.0, None)
+NOT_IN_EVERY = "partial g2 is not in every input; leaving it out"
+
+
+def _average_log(route, kind, tmp_path, monkeypatch, caplog, partials, **kwargs):
+    """``_average`` over the in-process or pooled route: its output's partial
+    names and the warnings logged."""
+    pooled = route == "pooled"
+    # the class picks its route from the machine; the standalone pool forks
+    monkeypatch.setattr(
+        f"{TARGET}.MemoryMonitor.is_memory_pressure_high", lambda *a: not pooled
+    )
+    monkeypatch.setattr(f"{TARGET}.multiprocessing.cpu_count", lambda: 4)
+    monkeypatch.setattr(f"{TARGET}.create_pool", ThreadPoolExecutor)
+    caplog.set_level(logging.INFO, logger=TARGET)
+    n_jobs = 2 if pooled else 1
+    step = 1 / 256  # eight files stay inside the baseline window
+    with _average(
+        kind, tmp_path, monkeypatch, partials, n_jobs=n_jobs, step=step, **kwargs
+    ) as out:
+        written = [name for name in (PARTIAL, f"{PARTIAL}_err") if name in out]
+        # every file is in the average: only the partials are left out
+        every = 1 + step * (len(partials) - 1) / 2
+        np.testing.assert_allclose(out["/xpcs/multitau/normalized_g2"][()], every)
+    assert ("Using parallel processing" in caplog.text) is pooled
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    return written, [w for w in warnings if "partial g2" in w]
+
+
+def _no_errors(i):
+    return f"partial g2 of f{i}_0001.h5 left out: no partial errors"
+
+
+@pytest.mark.parametrize("route", ["in_process", "pooled"])
+@pytest.mark.parametrize("kind", ["class", "standalone"])
+@pytest.mark.parametrize(
+    ("partials", "expected"),
+    [
+        ([None] + [_PAIR] * 7, [NOT_IN_EVERY]),
+        ([None, None, _PAIR, None] + [_PAIR] * 4, [NOT_IN_EVERY]),
+        ([_PAIR] * 7 + [None], [NOT_IN_EVERY]),
+        ([_PAIR] * 7 + [_NO_ERRORS], [_no_errors(7), NOT_IN_EVERY]),
+        ([_NO_ERRORS] + [_PAIR] * 7, [_no_errors(0)]),
+        ([None, _NO_ERRORS] + [None] * 6, [_no_errors(1), NOT_IN_EVERY]),
+    ],
+    ids=[
+        "none_first",
+        "none_first_mixed",
+        "none_last",
+        "errors_last",
+        "errors_first",
+        "none_first_then_no_errors",
+    ],
+)
+def test_average_says_why_it_has_no_partial_g2(
+    tmp_path, monkeypatch, caplog, route, kind, partials, expected
+):
+    written, warnings = _average_log(
+        route, kind, tmp_path, monkeypatch, caplog, partials
+    )
+    assert written == []
+    # a pool reads files out of order, so per-file lines may come in any order
+    assert sorted(warnings) == sorted(expected)
+
+
+@pytest.mark.parametrize("route", ["in_process", "pooled"])
+@pytest.mark.parametrize("kind", ["class", "standalone"])
+def test_average_of_files_without_partial_g2_is_quiet(
+    tmp_path, monkeypatch, caplog, route, kind
+):
+    written, warnings = _average_log(
+        route, kind, tmp_path, monkeypatch, caplog, [None] * 8
+    )
+    assert written == [] and warnings == []
+
+
+@pytest.mark.parametrize("route", ["in_process", "pooled"])
+@pytest.mark.parametrize("kind", ["class", "standalone"])
+def test_average_warns_once_after_a_label_mismatch(
+    tmp_path, monkeypatch, caplog, route, kind
+):
+    partials = [_PAIR] * 3 + [None, _NO_ERRORS] + [_PAIR] * 3
+    labels = [[1, 2], [3, 4], [5, 6], None, None, [1, 2], [1, 2], [1, 2]]
+    written, warnings = _average_log(
+        route, kind, tmp_path, monkeypatch, caplog, partials, labels=labels
+    )
+    assert written == []
+    mismatch = (
+        "partial g2 left out: segment labels differ between f0_0001.h5 and f1_0001.h5"
+    )
+    assert sorted(warnings) == sorted([mismatch, _no_errors(4)])
 
 
 def test_old_names_are_read_for_values_errors_and_labels(tmp_path):
