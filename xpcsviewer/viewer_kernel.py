@@ -920,12 +920,6 @@ class ViewerKernel(FileLocator):
 
         xf_obj = xf_list[0]
 
-        # Safety check: verify g2_partial data is available
-        if xf_obj.g2_partial is None:
-            logger.info("g2_partial data not available for %s", xf_obj.fname)
-            handler.clear()
-            return {"status": "no_partials", "fname": xf_obj.fname, **nothing}
-
         g2_module = self.get_module("g2mod")
         info = g2_module.pg_plot_stability(
             handler,

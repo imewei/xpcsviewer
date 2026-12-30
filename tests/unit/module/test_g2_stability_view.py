@@ -397,6 +397,21 @@ def test_unreadable_labels_end_as_invalid_partials_and_clear(qtbot, tmp_path):
     assert _items(hdl) == []
 
 
+def test_unreadable_curves_are_not_reported_as_absent(qtbot, tmp_path):
+    xf = _xf_with_partial_only(tmp_path)
+    with h5py.File(xf.fname, "a") as f:
+        del f[PARTIAL]
+        f.create_group(PARTIAL)  # present, but not a dataset
+    kernel = SimpleNamespace(
+        get_xf_list=lambda rows=None, filter_atype=None: [xf],
+        get_module=lambda _name: g2mod,
+    )
+    hdl = _layout(qtbot)
+    info = ViewerKernel.plot_g2_stability(kernel, hdl, None, None, None, t_auto=True)
+    assert info["status"] == "invalid_partials"
+    assert "Cannot load g2_partial" in info["reason"]
+
+
 @pytest.mark.parametrize("trange", [None, (1e-2, 1e-1)], ids=["all_lags", "window"])
 @pytest.mark.parametrize(
     ("t_el", "count"), [(T[:-1], "3"), (T[:, None], "2-D")], ids=["short", "not_1d"]

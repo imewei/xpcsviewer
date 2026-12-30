@@ -300,7 +300,7 @@ def test_unreadable_partial_dataset_is_not_taken_for_absent(tmp_path, caplog, br
     assert "partial g2 of a.hdf left out" in caplog.text
 
 
-def test_unreadable_curves_read_as_none_and_name_the_file(
+def test_unreadable_curves_are_unusable_and_name_the_file(
     tmp_path, monkeypatch, caplog
 ):
     from xpcsviewer.module.average_toolbox import _read_partials
@@ -312,7 +312,7 @@ def test_unreadable_curves_read_as_none_and_name_the_file(
 
     reads = _count_reads(monkeypatch)
 
-    assert _read_partials(_loader(path), "curves.hdf") is None
+    assert _read_partials(_loader(path), "curves.hdf") == ()  # not absent
 
     # the reader's own pool message aside, one warning, and it blames the curves
     ours = [
@@ -321,8 +321,8 @@ def test_unreadable_curves_read_as_none_and_name_the_file(
         if r.name != "xpcsviewer.fileIO.hdf_reader"
     ]
     assert len(ours) == 1, ours
-    assert ours[0].startswith("Cannot load g2_partial of ")
-    assert "curves.hdf" in ours[0]
+    assert ours[0].startswith("partial g2 of curves.hdf left out: ")
+    assert "Cannot load g2_partial:" in ours[0]
     assert "g2_partial_err" not in caplog.text
     assert reads == ["g2_partial"]
 

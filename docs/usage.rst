@@ -215,8 +215,9 @@ left empty.
      - The file holds no partial g2. An average whose partial g2 was left out
        (see `Averaging partial g2`_) reads the same.
    * - ``<file>: partial g2 unusable: <reason>``
-     - The partial data does not fit the file, for example its shape differs
-       from that of g2 or the number of labels from the number of segments.
+     - The partial data cannot be read or does not fit the file, for example its
+       shape differs from that of g2 or the number of labels from the number of
+       segments.
    * - ``<file>: no plottable data in the selected ranges``
      - The q or delay range, or the data itself, leaves no point to draw. Only
        finite values at positive delays can be drawn.

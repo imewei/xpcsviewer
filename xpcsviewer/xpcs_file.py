@@ -1170,11 +1170,8 @@ class XpcsFile:
                 except MemoryError:
                     raise
                 except Exception as e:
-                    # unreadable errors or labels must not pass for absent ones
-                    if key != "g2_partial":
-                        raise ValueError(f"Cannot load {key}: {e}") from e
-                    self.__dict__[key] = None
-                    logger.warning("Cannot load %s of %s due to %s", key, self.fname, e)
+                    # unreadable data must not pass for absent data
+                    raise ValueError(f"Cannot load {key}: {e}") from e
             return self.__dict__[key]
         if key in self.__dict__:
             return self.__dict__[key]
@@ -1449,7 +1446,7 @@ class XpcsFile:
                 "G2 stability analysis requires partial G2 data."
             )
 
-        # an unreadable errors or labels dataset raises ValueError on access
+        # an unreadable dataset raises ValueError on access
         curves, errors = self.g2_partial, self.g2_partial_err
         labels = self.g2_partial_labels
         problem = g2_partial_problem(curves, errors, labels, np.shape(self.g2))
