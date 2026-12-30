@@ -188,6 +188,23 @@ def test_twotime_only_files_disable_the_tab(viewer):
     assert viewer.tabWidget.isTabEnabled(TAB)
 
 
+@pytest.mark.parametrize(("start", "end"), [(TAB, 8), (4, 8), (0, 0)])
+def test_two_time_only_files_move_off_a_disabled_tab_to_two_time(
+    viewer, monkeypatch, start, end
+):
+    monkeypatch.setattr(
+        viewer.vk,
+        "get_xf_list",
+        lambda *args, **kwargs: [SimpleNamespace(atype=["Twotime"])],
+        raising=False,
+    )
+    viewer.tabWidget.blockSignals(True)
+    viewer.tabWidget.setCurrentIndex(start)
+    viewer.tabWidget.blockSignals(False)
+    viewer.update_tab_availability()
+    assert viewer.tabWidget.currentIndex() == end
+
+
 def test_no_target_clears_the_tab(viewer):
     viewer.vk.target = []
     viewer.update_plot()

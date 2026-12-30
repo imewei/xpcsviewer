@@ -5471,6 +5471,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             g2_stability_tab_index,
         ]
 
+        # read first: Qt moves off a tab as it is disabled
+        current_tab = self.tabWidget.currentIndex()
         for tab_index in multitau_tabs:
             self.tabWidget.setTabEnabled(tab_index, False)
 
@@ -5496,7 +5498,6 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         )
 
         # If user is currently on disabled tab, switch to Two Time tab
-        current_tab = self.tabWidget.currentIndex()
         if current_tab in multitau_tabs:
             self.tabWidget.setCurrentIndex(twotime_tab_index)
             logger.info("Switched from disabled tab to Two Time tab (two-time format)")
