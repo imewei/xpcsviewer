@@ -50,7 +50,7 @@ def _xf_list():
     ]
 
 
-def _xf_stability():
+def _xf_stability(labels=FRAME_LABELS):
     tel, g2, err = _arrays()
     return SimpleNamespace(
         atype=["Multitau"],
@@ -60,7 +60,7 @@ def _xf_stability():
             [g2] * N_FILES,
             [err] * N_FILES,
             QBIN_LABELS,
-            FRAME_LABELS,
+            labels,
         ),
     )
 
@@ -195,3 +195,36 @@ def test_error_bars_sit_on_their_points_on_the_log_axis(draw):
         assert len(curves) == len(bars) == N_Q
         for curve, bar in zip(curves, bars, strict=True):
             np.testing.assert_allclose(bar.opts["x"], curve.getData()[0])
+
+
+# stored labels that pyqtgraph would read as HTML
+MARKUP_LABELS = np.array([b"<b>sample</b>", b"a &amp; b"])
+MARKUP_SEGMENTS = ["segment <b>sample</b>", "segment a &amp; b"]
+
+
+@pytest.mark.parametrize("plot_type", ["multiple", "single", "single-combined"])
+def test_stability_labels_with_markup_are_shown_as_stored(plot_type):
+    hdl = _Hdl()
+
+    g2mod.pg_plot_stability(
+        hdl,
+        _xf_stability(MARKUP_LABELS),
+        None,
+        None,
+        None,
+        y_auto=True,
+        t_auto=True,
+        show_label=True,
+        plot_type=plot_type,
+    )
+
+    plots = [i for i in hdl.ci.items if isinstance(i, pg.PlotItem)]
+    plots.sort(key=lambda p: hdl.ci.items[p][0])
+    titles = [p.titleLabel.item.toPlainText() for p in plots]
+    legends = [[label.item.toPlainText() for _, label in p.legend.items] for p in plots]
+    if plot_type == "multiple":
+        assert legends == [MARKUP_SEGMENTS] * N_Q
+    elif plot_type == "single":
+        assert titles == MARKUP_SEGMENTS
+    else:
+        assert legends == [[f"{v}, {q}" for v in MARKUP_SEGMENTS for q in QBIN_LABELS]]

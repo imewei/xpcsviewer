@@ -9,6 +9,7 @@ Functions:
 """
 
 # Standard library imports
+import html
 import logging
 from collections.abc import Sequence
 
@@ -430,7 +431,8 @@ def pg_plot_stability(
 
         color = colors[frame_indices[m] % color_len]
         symbol = symbols[frame_indices[m] % symbol_len]
-        segment = segment_label(labels, m)
+        # pyqtgraph renders titles and legends as HTML
+        segment = html.escape(segment_label(labels, m), quote=False)
 
         for n in range(num_qval):
             label = None
