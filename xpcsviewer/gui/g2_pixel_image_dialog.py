@@ -40,7 +40,9 @@ class _PixelImageWorker(BaseAsyncWorker):
         self.check_cancelled()
         channels = read_g2_delay(self.source, self.delay)
         if _file_identity(self.source) != self.identity:  # its times may differ too
-            raise ValueError("The source changed on disk. Close and reopen this window.")
+            raise ValueError(
+                "The source changed on disk. Close and reopen this window."
+            )
         self.check_cancelled()
         image, bad = pixel_g2_image(channels, self.target)
         if not image.size:
