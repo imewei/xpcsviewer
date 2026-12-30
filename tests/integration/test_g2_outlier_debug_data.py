@@ -155,6 +155,14 @@ def test_empty_and_unchecked_bins_show_no_placeholder(tmp_path):
     assert (u.n, u.n_out, u.center) == (0, 0, None) and np.isnan(u.upper)
 
 
+def test_smooth_bkg_refuses_a_qmap_from_another_file(tmp_path):
+    source, _ = _paths(tmp_path, make_cube(), quadrant_maps(), SMOOTH)
+    other = tmp_path / "copy.h5"
+    other.write_bytes(source.read_bytes())
+    with pytest.raises(ValueError, match="Q-map to be the source file"):
+        smooth_bkg_scale(source, other)
+
+
 def test_sparse_static_labels_are_addressed_by_label(tmp_path):
     cube, maps = make_cube(), quadrant_maps(static_ids=(2, 7, 9, 30))
     paths = _paths(tmp_path, cube, maps, "pixel")

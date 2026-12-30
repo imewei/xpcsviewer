@@ -353,6 +353,27 @@ def test_changing_the_layout_redraws(viewer):
     assert [c["plot_type"] for c in viewer.vk.calls] == ["single", "multiple"]
 
 
+def test_layout_boxes_and_labels_redraw_at_once(viewer):
+    viewer.update_plot()
+    boxes = (
+        (viewer.spin_g2stab_columns, 2, "num_col"),
+        (viewer.sb_g2stab_offset, 0.5, "offset"),
+    )
+    for box, value, key in boxes:
+        before = box.value()
+        try:
+            box.setValue(value)
+            box.editingFinished.emit()
+            assert viewer.vk.calls[-1][key] == value
+        finally:  # the window is shared
+            box.setValue(before)
+    label = viewer.cb_g2stab_show_label
+    shown = label.isChecked()
+    label.toggle()
+    assert viewer.vk.calls[-1]["show_label"] is not shown
+    label.toggle()
+
+
 def test_a_failed_draw_clears_and_says_so(viewer, monkeypatch):
     def fail(handler, **kwargs):
         raise OSError("file went away")
