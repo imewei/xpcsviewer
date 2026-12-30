@@ -132,6 +132,8 @@ def load_raw_average(
             num_processes=1,
             check_cancelled=check_cancelled,
         )
+        # before the Q-map: a file renamed meanwhile must stay a protected input
+        input_ids = reader.input_ids
         cancelled()
         assert reader.metadata is not None
         scattering = reader.scat
@@ -192,7 +194,6 @@ def load_raw_average(
             notes = [*loader.notes, *([loader.frame_note] if loader.frame_note else [])]
             default_frame_average = loader.default_frame_average
         input_paths = reader.input_paths
-        input_ids = reader.input_ids
         inputs_complete = reader.inputs_complete
         saved_partition, partition_problem = None, None
         partition_status: PartitionStatus = "absent"
