@@ -109,7 +109,8 @@ def _average(
 
     ``partials[i]`` is the (value, error) file *i* holds, None, or "unreadable"
     for a file the job must reject. Each input is a real HDF5 file holding the
-    same numbers, so the output starts as a copy.
+    same numbers, so the output starts as a copy. File *i* has its own main g2,
+    ``1 + i/64``, so the averaged g2 shows which files went into it.
     """
     names = [f"f{i}_0001.h5" for i in range(len(partials))]
     labels = [None] * len(partials) if labels is None else labels
@@ -139,7 +140,7 @@ def _average(
         if arrays is not None:
             curves, errors = arrays[i]
         return SimpleNamespace(
-            g2=np.ones((3, 1)),
+            g2=np.full((3, 1), 1 + i / 64),
             g2_err=np.full((3, 1), 0.01),
             saxs_1d={"data_raw": np.ones(2)},
             abs_cross_section_scale=1.0,
@@ -167,6 +168,9 @@ def _average(
             n_jobs=1,
         )
     return h5py.File(out, "r")
+
+
+BOTH_G2 = 1 + 1 / 128  # main g2 of _average's files 0 and 1, averaged
 
 
 @pytest.mark.parametrize("kind", ["class", "standalone"])
@@ -425,6 +429,7 @@ def test_label_positions_out_of_range_are_skipped():
 def test_bad_partial_data_keeps_the_file_in_the_average(tmp_path, monkeypatch, kind):
     with _average(kind, tmp_path, monkeypatch, [(1.0, 0.03), (2.0, "bad")]) as out:
         assert PARTIAL not in out
+        np.testing.assert_allclose(out["/xpcs/multitau/normalized_g2"][()], BOTH_G2)
 
 
 @pytest.mark.parametrize("kind", ["class", "standalone"])
@@ -452,13 +457,14 @@ def test_partial_g2_needs_matching_segment_labels(
     assert (warning in caplog.text) is not kept
 
 
-def test_incomparable_labels_drop_partials_not_the_file(tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind", ["class", "standalone"])
+def test_incomparable_labels_drop_partials_not_the_file(tmp_path, monkeypatch, kind):
     compound = np.array([(1,), (2,)], dtype=[("frame", "i4")])
     pairs = [(1.0, 0.03), (2.0, 0.04)]
     labels = [[1, 2], compound]
-    with _average("standalone", tmp_path, monkeypatch, pairs, labels=labels) as out:
+    with _average(kind, tmp_path, monkeypatch, pairs, labels=labels) as out:
         assert PARTIAL not in out
-        np.testing.assert_allclose(out["/xpcs/multitau/normalized_g2"][()], 1.0)
+        np.testing.assert_allclose(out["/xpcs/multitau/normalized_g2"][()], BOTH_G2)
 
 
 @pytest.mark.parametrize("kind", ["class", "standalone"])
@@ -488,7 +494,7 @@ def test_partials_inconsistent_with_their_own_file_are_left_out(
         err_shapes=[err_shape or shape] * 2,
     ) as out:
         assert PARTIAL not in out and f"{PARTIAL}_err" not in out
-        np.testing.assert_allclose(out["/xpcs/multitau/normalized_g2"][()], 1.0)
+        np.testing.assert_allclose(out["/xpcs/multitau/normalized_g2"][()], BOTH_G2)
     assert "f0_0001.h5" in caplog.text  # the first input is checked too
 
 
@@ -564,7 +570,7 @@ def test_right_shaped_non_numeric_partials_are_left_out(
     pairs = [(1.0, 0.03), (2.0, 0.04)]
     with _average(kind, tmp_path, monkeypatch, pairs, arrays=arrays) as out:
         assert PARTIAL not in out and f"{PARTIAL}_err" not in out
-        np.testing.assert_allclose(out["/xpcs/multitau/normalized_g2"][()], 1.0)
+        np.testing.assert_allclose(out["/xpcs/multitau/normalized_g2"][()], BOTH_G2)
     assert f"partial g2 of f{bad[0]}_0001.h5 left out" in caplog.text
     assert "not numeric" in caplog.text
 
