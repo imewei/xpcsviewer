@@ -162,8 +162,9 @@ The status bar names it. The tab is disabled for two-time format files.
 Each curve is named ``segment <label>``, with the label as the file stores it.
 In files written by boost_corr the label is the number of frames in the segment.
 A file without labels gives ``segment 0 (unlabeled)``,
-``segment 1 (unlabeled)`` and so on. The names show in the legends
-(**show labels**), and with ``single`` also as the panel titles.
+``segment 1 (unlabeled)`` and so on. With ``single`` the names are the panel
+titles and the legends (**show labels**) list the q bins; with the other plot
+types the names are in the legends.
 
 The curves are g2 against the delay tau in seconds, on a logarithmic axis, with
 the file's partial errors as error bars.
@@ -250,7 +251,7 @@ log (**Help → View Logs**) says why:
 - ``partial g2 of <file> left out: <reason>``, for a file whose partial data
   cannot be used, for example ``no partial errors``
 - ``partial g2 is not in every input; leaving it out``, when some files have
-  partial curves and others do not, or their numbers of segments differ
+  usable partial curves and others do not, or their numbers of segments differ
 
 When no file has partial curves, nothing is logged.
 
