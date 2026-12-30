@@ -6,10 +6,12 @@ import numpy as np
 import pyqtgraph as pg
 import pytest
 
+from xpcsviewer.file_locator import FileLocator
 from xpcsviewer.gui.qt_compat import QtCore
 from xpcsviewer.gui.widgets.category_tab_bar import TAB_INDEX_CATEGORY
 from xpcsviewer.module import g2mod
 from xpcsviewer.plothandler import PlotWidgetDev
+from xpcsviewer.viewer_kernel import ViewerKernel
 from xpcsviewer.xpcs_viewer import g2_stability_status, tab_mapping
 
 TAB = 12
@@ -343,3 +345,87 @@ def test_theme_change_recolors_the_plot(viewer):
     finally:
         viewer._on_theme_changed("light")
     assert dark != viewer.mp_g2_stab.backgroundBrush().color().name()
+
+
+class TargetKernel(FileLocator):
+    """The real target list and stability renderer over fake Multitau files."""
+
+    reset_kernel = FileLocator.clear_target
+    plot_g2_stability = ViewerKernel.plot_g2_stability
+
+    def __init__(self, path, n_q):
+        super().__init__(path)
+        self.n_q = n_q  # Q bins per file, so the panel count tells files apart
+
+    def background_revision(self):
+        return None
+
+    def get_module(self, name):
+        return g2mod
+
+    def get_xf_list(self, rows=None, **kwargs):
+        rows = range(len(self.target)) if rows is None else rows
+        return [self._xf(self.target[row]) for row in rows]
+
+    def _xf(self, name):
+        t = np.logspace(-3, 0, 4)
+        n_q = self.n_q[name]
+        g2 = np.full((2, t.size, n_q), 1.2)
+        data = (np.arange(n_q), t, g2, g2 / 100, ["q"] * n_q, np.array([1, 2]))
+        return SimpleNamespace(
+            atype=["Multitau"],
+            fname=name,
+            g2_partial=g2,
+            get_g2_stability_data=lambda qrange=None, trange=None: data,
+        )
+
+
+def _panels(window):
+    return [i for i in window.mp_g2_stab.ci.items if isinstance(i, pg.PlotItem)]
+
+
+@pytest.fixture
+def two_targets(viewer, tmp_path):
+    viewer.vk = TargetKernel(str(tmp_path), {"a.hdf": 2, "b.hdf": 3})
+    viewer.vk.add_target(["a.hdf", "b.hdf"], preload=False)
+    viewer.update_box(viewer.vk.target, mode="target")
+    viewer.update_plot()
+    assert len(_panels(viewer)) == 2  # a.hdf is drawn
+    assert getattr(viewer.pg_saxs, "rendered_frame", None) is None
+    return viewer
+
+
+def test_removing_the_drawn_file_shows_the_next_one(two_targets):
+    _select(two_targets, 0)
+    two_targets.remove_target()
+    assert list(two_targets.vk.target) == ["b.hdf"]
+    assert len(_panels(two_targets)) == 3
+    assert two_targets.statusbar.currentMessage() == "segments of b.hdf"
+
+
+def test_removing_every_target_empties_the_plot(two_targets):
+    two_targets.list_view_target.selectAll()
+    two_targets.remove_target()
+    assert list(two_targets.vk.target) == []
+    assert _panels(two_targets) == []
+
+
+def test_removing_a_file_on_another_tab_does_not_redraw(two_targets, monkeypatch):
+    two_targets.tabWidget.blockSignals(True)
+    two_targets.tabWidget.setCurrentIndex(10)
+    two_targets.tabWidget.blockSignals(False)
+    redraws = []
+    monkeypatch.setattr(two_targets, "update_plot", lambda: redraws.append(1))
+    _select(two_targets, 0)
+    two_targets.remove_target()
+    assert redraws == []
+
+
+def test_no_kernel_clears_the_plot_and_says_so(viewer):
+    viewer.vk = None
+    viewer.mp_g2_stab.addPlot()
+    viewer.plot_g2_stability()
+    assert _panels(viewer) == []
+    assert viewer.statusbar.currentMessage() == (
+        "g2 stability: no Multitau file selected"
+    )

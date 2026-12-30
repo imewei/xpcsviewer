@@ -3923,6 +3923,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return kwargs
 
         if self.vk is None:
+            self.mp_g2_stab.clear()
             self.statusbar.showMessage(g2_stability_status({"status": "no_multitau"}))
             return None
 
@@ -5538,12 +5539,14 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.reset_gui()
             self._clear_saxs2d_view()
         self.update_box(self.vk.target, mode="target")
-        if (
-            self.vk.target
-            and getattr(self.pg_saxs, "rendered_frame", None) is not None
-            and not self._saxs2d_rendered_rows()
+        if self.vk.target and (
+            tab_mapping.get(self.tabWidget.currentIndex()) == "g2_stability"
+            or (
+                getattr(self.pg_saxs, "rendered_frame", None) is not None
+                and not self._saxs2d_rendered_rows()
+            )
         ):
-            # the SAXS image on screen is of a file that just left the list
+            # the curves or the SAXS image on screen may be of a removed file
             self.update_plot()
 
     def _clear_saxs2d_view(self) -> None:
@@ -5585,6 +5588,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.mp_g2,
             self.mp_saxs,
             self.mp_stab,
+            self.mp_g2_stab,
         ]:
             x.clear()
         self.le_bkg_fname.clear()
