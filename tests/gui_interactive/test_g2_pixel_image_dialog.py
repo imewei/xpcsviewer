@@ -123,11 +123,22 @@ def test_failed_read_clears_the_image_and_says_why(qtbot, cube_file, damage):
     assert dlg.image_view.image is None
     assert dlg.shown_delay is None and not dlg.image_is_current()
     assert "Error in worker" not in dlg.status.text()
-    _write(cube_file, _ramp())  # a later read draws again
-    dlg.delay_slider.setValue(3)
+
+
+def test_replaced_source_is_not_shown_at_the_old_times(qtbot, cube_file):
+    dlg = _open(qtbot, cube_file)
     qtbot.waitUntil(dlg.image_is_current)
-    np.testing.assert_array_equal(dlg.image_view.image, np.full((4, 6), 4.0))
-    assert dlg.auto_levels_box.isChecked() and _levels(dlg) == (2.0, 6.0)
+    _write(cube_file, _ramp())
+    with h5py.File(cube_file, "r+") as f:  # as many delays, at other times
+        f["/entry/instrument/detector_1/frame_time"][()] = 5e-3
+    dlg.delay_slider.setValue(2)
+    qtbot.waitUntil(lambda: "changed on disk" in dlg.status.text())
+    assert dlg.status.text().startswith("Could not read delay 2.")
+    assert dlg.image_view.image is None and dlg.shown_delay is None
+    again = _open(qtbot, cube_file)
+    again.delay_slider.setValue(2)
+    qtbot.waitUntil(again.image_is_current)
+    assert "0.01 s" in again.delay_label.text()
 
 
 def test_failure_of_a_superseded_request_is_ignored(qtbot, cube_file, monkeypatch):

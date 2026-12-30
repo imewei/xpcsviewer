@@ -315,6 +315,34 @@ def test_smooth_scale_is_fitted_once_per_generation(qtbot, tmp_path, monkeypatch
     assert len(fitted) == 2 and len(passed) == 3
 
 
+@pytest.mark.parametrize("replaced", ["source", "qmap_a"])
+@pytest.mark.parametrize("tab", [1, 2])
+def test_replaced_input_is_not_mixed_with_the_old_count(
+    qtbot, debug_files, tab, replaced
+):
+    dlg, jobs, _ = _dialog(qtbot, debug_files)
+    _run(qtbot, dlg, jobs[-1])
+    path = getattr(debug_files, replaced)
+    path.write_bytes(path.read_bytes())  # the same path, written again
+    dlg.tabs.setCurrentIndex(tab)
+    jobs[-1].run()
+    status = dlg.status[("count", "bin", "delay")[tab]]
+    qtbot.waitUntil(lambda: "changed on disk" in status.text())
+    assert "Could not read" in status.text() and "Refresh" in status.text()
+    assert not dlg.bin_cache and dlg._delay_summaries is None
+    dlg.refresh()
+    _run(qtbot, dlg, jobs[-1])  # counts the new file
+    _run(qtbot, dlg, jobs[-1])  # and fills the open tab from it
+
+
+def test_input_replaced_during_the_count_is_refused(qtbot, debug_files):
+    dlg, jobs, _ = _dialog(qtbot, debug_files)
+    debug_files.source.write_bytes(debug_files.source.read_bytes())
+    jobs[-1].run()
+    qtbot.waitUntil(lambda: "changed on disk" in dlg.status["count"].text())
+    assert dlg.flag_counts is None
+
+
 def test_settings_and_qmap_shown_are_the_ones_used(qtbot, debug_files):
     dlg, jobs, current = _dialog(qtbot, debug_files)
     _run(qtbot, dlg, jobs[-1])

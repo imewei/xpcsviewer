@@ -22,6 +22,7 @@ from xpcsviewer.fileIO.g2_regroup import (
     smooth_bkg_scale,
     static_bin_labels,
 )
+from xpcsviewer.fileIO.hdf_reader import _file_identity
 from xpcsviewer.gui.qt_compat import QtCore, QtWidgets, Signal, Slot
 from xpcsviewer.module.g2_outliers import SMOOTH_BKG, OutlierSettings
 from xpcsviewer.plothandler.plot_constants import get_theme_colors
@@ -40,15 +41,25 @@ _NO_QMAP = "No Q-map. Choose one in the Regroup dialog, then select Refresh."
 
 
 class _DebugWorker(BaseAsyncWorker):
-    def __init__(self, generation: int, key: int, job: Callable[..., Any]) -> None:
+    def __init__(
+        self,
+        generation: int,
+        inputs: dict[Path, tuple | None],
+        key: int,
+        job: Callable[..., Any],
+    ) -> None:
         super().__init__(f"g2-outlier-debug-{uuid4().hex}")
         self.generation = generation
+        self.inputs = inputs  # path: identity when the generation started
         self.key = key  # static label or delay index
         self.job = job
 
     def do_work(self) -> tuple[str, int, Any]:
         self.check_cancelled()
         payload = self.job(check_cancelled=self.check_cancelled)
+        # A new file must not be mixed with the scale and counts of the old one.
+        if any(_file_identity(path) != old for path, old in self.inputs.items()):
+            raise ValueError("The source or the Q-map changed on disk. Select Refresh.")
         return self.worker_id, self.generation, payload
 
 
@@ -314,6 +325,7 @@ class G2OutlierDebugDialog(QtWidgets.QDialog):
         _cancel_all(self._workers)
         self.settings = settings
         self._source, self._qmap = source, qmap
+        self._inputs = {path: _file_identity(path) for path in (source, qmap) if path}
         # The finder flags per delay; min_tag_box applies the persistence here.
         self._finder = replace(settings, min_tag_count=0)
         self._clear()
@@ -379,7 +391,7 @@ class G2OutlierDebugDialog(QtWidgets.QDialog):
 
     def _start(self, tab: str, key: int, job: Callable[..., Any]) -> None:
         self._retire(tab)
-        worker = _DebugWorker(self.generation, key, job)
+        worker = _DebugWorker(self.generation, self._inputs, key, job)
         self._workers[tab] = worker
         queued = QtCore.Qt.ConnectionType.QueuedConnection
         worker.signals.finished.connect(self._finished, queued)

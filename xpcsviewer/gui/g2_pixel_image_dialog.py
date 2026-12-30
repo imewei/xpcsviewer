@@ -7,6 +7,7 @@ from uuid import uuid4
 import numpy as np
 
 from xpcsviewer.fileIO.g2_regroup import g2_delay_count, read_g2_delay
+from xpcsviewer.fileIO.hdf_reader import _file_identity
 from xpcsviewer.gui.qt_compat import QtCore, QtWidgets, Slot
 from xpcsviewer.module.g2_regroup import (
     PIXEL_TARGETS,
@@ -24,9 +25,12 @@ _COLORMAPS = ("jet", "hot", "plasma", "viridis", "magma", "gray")  # as SAXS 2D
 
 
 class _PixelImageWorker(BaseAsyncWorker):
-    def __init__(self, source: Path, delay: int, target: str) -> None:
+    def __init__(
+        self, source: Path, identity: tuple | None, delay: int, target: str
+    ) -> None:
         super().__init__(f"g2-pixel-image-{uuid4().hex}")
         self.source = source
+        self.identity = identity
         self.delay = delay
         self.target = target
 
@@ -35,6 +39,8 @@ class _PixelImageWorker(BaseAsyncWorker):
     ) -> tuple[str, int, np.ndarray, int, tuple[float, float] | None]:
         self.check_cancelled()
         channels = read_g2_delay(self.source, self.delay)
+        if _file_identity(self.source) != self.identity:  # its times may differ too
+            raise ValueError("The source changed on disk. Close and reopen this window.")
         self.check_cancelled()
         image, bad = pixel_g2_image(channels, self.target)
         if not image.size:
@@ -126,6 +132,7 @@ class G2PixelImageDialog(QtWidgets.QDialog):
             self._levels_changed
         )
 
+        self._identity = _file_identity(source_path)  # before the first read
         try:
             count, self._seconds = g2_delay_count(source_path)
         except Exception as exc:
@@ -157,7 +164,7 @@ class G2PixelImageDialog(QtWidgets.QDialog):
         )
         self._cancel_read()
         worker = _PixelImageWorker(
-            self.source_path, delay, self.target_box.currentText()
+            self.source_path, self._identity, delay, self.target_box.currentText()
         )
         self._worker = worker
         queued = QtCore.Qt.ConnectionType.QueuedConnection
