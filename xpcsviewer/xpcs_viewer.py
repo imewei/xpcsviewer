@@ -648,7 +648,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self._rewire_without_args(self.pushButton.clicked, "load_path")
         # self.saxs1d_lb_type.currentIndexChanged.connect(self.switch_saxs1d_line)
 
-        self.tabWidget.currentChanged.connect(self.update_plot)
+        self.tabWidget.currentChanged.connect(self._tab_changed)
         self._target_selection_model = None  # the one driving replots
         self._replot_pending = False
         self._press_replots = False
@@ -2278,6 +2278,15 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self._replot_pending = False
         self.update_plot()
 
+    def _tab_changed(self, _index) -> None:
+        """Plot the new tab, unless a pending replot is about to do that.
+
+        A change of the target list can disable the current tab; Qt then steps
+        through the disabled tabs, one signal each.
+        """
+        if not self._replot_pending:
+            self.update_plot()
+
     def _target_pressed(self, _index) -> None:
         # the press has changed the selection by now, if it is going to
         self._press_replots = self._replot_pending
@@ -2571,6 +2580,12 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
     def _clear_plot_for_tab(self, tab_name):
         """Clear plot display for specified tab when no files are selected."""
         try:
+            if tab_name == "twotime":  # its handles are a dict: rebuild, not empty, it
+                self.init_twotime_plot_handler()
+                self.mp_2t_g2_plot.clear()
+            elif tab_name == "g2_map":
+                self.pg_g2map_qmap.clear()
+                self.pg_g2map_profile.clear()
             plot_handlers = {
                 "saxs_2d": self.pg_saxs if hasattr(self, "pg_saxs") else None,
                 "saxs_1d": self.mp_saxs1d if hasattr(self, "mp_saxs1d") else None,
@@ -2580,7 +2595,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 "g2_fitting": self.mp_g2_fitting
                 if hasattr(self, "mp_g2_fitting")
                 else None,
-                "twotime": self.mp_2t_hdls if hasattr(self, "mp_2t_hdls") else None,
+                "twotime": self.mp_2t,
                 "qmap": self.pg_qmap if hasattr(self, "pg_qmap") else None,
                 "g2_map": self.pg_g2map if hasattr(self, "pg_g2map") else None,
                 "g2_stability": getattr(self, "mp_g2_stab", None),
@@ -5363,6 +5378,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.list_view_source.clearSelection()
         self.update_box(self.vk.target, mode="target")
 
+        if tab_name != "average":
+            self._request_replot()  # first: covers a tab switch below
         # Update tab availability based on file formats
         self.update_tab_availability()
 
@@ -5370,8 +5387,6 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         if tab_name == "average":
             self.init_average()
-        else:
-            self._request_replot()
 
         # a deferred load has run by now (update_tab_availability reads targets)
         failures.update(self.vk.load_failures(target))
@@ -5594,6 +5609,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         # the list will out of bounds
         self.clear_target_selection()
 
+        self._request_replot()  # first: covers a tab switch below
         # Update tab availability after removing files
         self.update_tab_availability()
 
@@ -5603,7 +5619,6 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.reset_gui()
             self._clear_saxs2d_view()
         self.update_box(self.vk.target, mode="target")
-        self._request_replot()
 
     def _clear_saxs2d_view(self) -> None:
         """Nothing is left to show: the SAXS-2D image and its rendered-frame record go."""
