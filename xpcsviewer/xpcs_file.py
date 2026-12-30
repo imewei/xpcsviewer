@@ -1112,7 +1112,10 @@ class XpcsFile:
         return result
 
     def _g2_partial_suffix(self) -> str:
-        """Dataset-name suffix of the one partial-g2 family this file is read from."""
+        """Dataset-name suffix of the one partial-g2 family this file is read from.
+
+        The curves read to decide it are kept as ``g2_partial``.
+        """
         if "_g2_partial_family" not in self.__dict__:
             suffix = ""
             for candidate in ("", "_segments"):
@@ -1128,6 +1131,7 @@ class XpcsFile:
                 if value is not None:
                     suffix = candidate
                     break
+            self.__dict__.setdefault("g2_partial", value)
             self.__dict__["_g2_partial_family"] = suffix
         return self.__dict__["_g2_partial_family"]
 
@@ -1150,20 +1154,25 @@ class XpcsFile:
         if key in self._G2_PARTIAL_KEYS:
             if key not in self.__dict__:
                 try:
-                    name = f"{key}{self._g2_partial_suffix()}"
-                    self.__dict__[key] = get(
-                        self.fname,
-                        [name],
-                        "alias",
-                        ftype="nexus",
-                        use_pool=True,
-                        optional=[name],
-                    )[name]
+                    suffix = self._g2_partial_suffix()
+                    if key not in self.__dict__:  # the probe reads the curves
+                        name = f"{key}{suffix}"
+                        self.__dict__[key] = get(
+                            self.fname,
+                            [name],
+                            "alias",
+                            ftype="nexus",
+                            use_pool=True,
+                            optional=[name],
+                        )[name]
                 except MemoryError:
                     raise
                 except Exception as e:
+                    # unreadable errors or labels must not pass for absent ones
+                    if key != "g2_partial":
+                        raise ValueError(f"Cannot load {key}: {e}") from e
                     self.__dict__[key] = None
-                    logger.warning("Cannot load %s due to %s", key, str(e))
+                    logger.warning("Cannot load %s of %s due to %s", key, self.fname, e)
             return self.__dict__[key]
         if key in self.__dict__:
             return self.__dict__[key]

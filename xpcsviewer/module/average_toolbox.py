@@ -980,8 +980,7 @@ def _finish_partials(result, ref, n) -> None:
             "partial g2 averaged by segment position: inputs carry no labels"
         )
     else:
-        # a list: put() stores a 1-D ndarray as (1, N), which no reader accepts
-        result["g2_partial_labels"] = list(total[2])
+        result["g2_partial_labels"] = total[2]
 
 
 def _merge_outcome(result, ref, fields, name, operand, outcome, rejected, first):

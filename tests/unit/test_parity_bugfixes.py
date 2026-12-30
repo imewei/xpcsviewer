@@ -2,13 +2,14 @@
 
 import logging
 import os
+import sys
 from types import SimpleNamespace
 
 import h5py
 import numpy as np
 import pytest
 
-from xpcsviewer.fileIO.hdf_reader import clear_connection_pool
+from xpcsviewer.fileIO.hdf_reader import clear_connection_pool, put
 from xpcsviewer.gui.state.session_manager import FileEntry, SessionState
 from xpcsviewer.module import average_toolbox as at
 from xpcsviewer.viewer_kernel import ViewerKernel
@@ -233,6 +234,143 @@ def test_unreadable_old_name_does_not_hide_the_current_one(tmp_path):
     xf.__dict__["fname"] = str(path)
 
     np.testing.assert_array_equal(xf.g2_partial, np.full((2, 3, 1), 1.5))
+
+
+def _loader(path):
+    xf = XpcsFile.__new__(XpcsFile)  # only the lazy loader is under test
+    xf.__dict__.update(fname=str(path), g2=np.ones((3, 1)))
+    return xf
+
+
+_FAMILY = {"": np.ones((2, 3, 1)), "_err": np.ones((2, 3, 1)), "_labels": [1, 2]}
+
+
+@pytest.mark.parametrize("broken", ["", "_err", "_labels"])
+def test_unreadable_partial_dataset_is_not_taken_for_absent(tmp_path, caplog, broken):
+    from xpcsviewer.module.average_toolbox import _read_partials
+
+    caplog.set_level(logging.WARNING)
+    path = tmp_path / "a.hdf"
+    with h5py.File(path, "w") as f:
+        for suffix, value in _FAMILY.items():
+            if suffix == broken:
+                f.create_group(f"{PARTIAL}{suffix}")  # present but not a dataset
+            else:
+                f[f"{PARTIAL}{suffix}"] = value
+
+    assert _read_partials(_loader(path), "a.hdf") is None
+    assert "partial g2 of a.hdf left out" in caplog.text
+
+
+def test_unreadable_curves_read_as_none_and_name_the_file(tmp_path, caplog):
+    caplog.set_level(logging.WARNING)
+    path = tmp_path / "curves.hdf"
+    with h5py.File(path, "w") as f:
+        f.create_group(PARTIAL)
+
+    assert _loader(path).g2_partial is None
+    ours = [m for m in caplog.messages if m.startswith("Cannot load g2_partial ")]
+    assert len(ours) == 1 and "curves.hdf" in ours[0]
+
+
+@pytest.mark.parametrize("key", ["g2_partial_err", "g2_partial_labels"])
+def test_failed_partial_read_is_raised_and_not_cached(tmp_path, key):
+    path = tmp_path / "a.hdf"
+    name = f"{PARTIAL}{key.removeprefix('g2_partial')}"
+    with h5py.File(path, "w") as f:
+        f[PARTIAL] = _FAMILY[""]
+        f.create_group(name)
+    xf = _loader(path)
+
+    for _ in range(2):
+        with pytest.raises(ValueError, match=f"Cannot load {key}") as error:
+            getattr(xf, key)
+        assert error.value.__cause__ is not None
+
+
+def test_absent_partial_labels_stay_quiet(tmp_path, caplog):
+    from xpcsviewer.module.average_toolbox import _read_partials
+
+    caplog.set_level(logging.WARNING)
+    path = tmp_path / "a.hdf"
+    with h5py.File(path, "w") as f:
+        f[PARTIAL] = _FAMILY[""]
+        f[f"{PARTIAL}_err"] = _FAMILY["_err"]
+
+    values, errors, labels = _read_partials(_loader(path), "a.hdf")
+    assert labels is None
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("first", ["g2_partial", "g2_partial_labels"])
+@pytest.mark.parametrize("name", [PARTIAL, OLD_PARTIAL])
+def test_partial_curves_are_read_once(tmp_path, monkeypatch, name, first):
+    path = tmp_path / "a.hdf"
+    with h5py.File(path, "w") as f:
+        for suffix, value in _FAMILY.items():
+            f[f"{name}{suffix}"] = value
+    module = sys.modules[XpcsFile.__module__]
+    real_get, reads = module.get, []
+
+    def counting_get(fname, fields, *args, **kwargs):
+        reads.extend(fields)
+        return real_get(fname, fields, *args, **kwargs)
+
+    monkeypatch.setattr(module, "get", counting_get)
+    xf = _loader(path)
+    getattr(xf, first)
+    np.testing.assert_array_equal(xf.g2_partial, _FAMILY[""])
+    np.testing.assert_array_equal(xf.g2_partial_labels, [1, 2])
+
+    assert reads.count("g2_partial" if name == PARTIAL else "g2_partial_segments") == 1
+
+
+def test_other_family_never_supplies_errors_or_labels(tmp_path):
+    path = tmp_path / "a.hdf"
+    with h5py.File(path, "w") as f:
+        f[PARTIAL] = _FAMILY[""]
+        f[f"{OLD_PARTIAL}_err"] = _FAMILY["_err"]
+        f[f"{OLD_PARTIAL}_labels"] = _FAMILY["_labels"]
+    xf = _loader(path)
+
+    assert xf.g2_partial_err is None
+    assert xf.g2_partial_labels is None
+    np.testing.assert_array_equal(xf.g2_partial, _FAMILY[""])
+
+
+_VLEN = h5py.vlen_dtype(np.int32)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "rows"),
+    [
+        (np.int32, [1, 2]),
+        ("S2", [b"a", b"bb"]),
+        (_VLEN, [[1], [2, 3]]),
+        (_VLEN, [[1], [2]]),
+        (_VLEN, [[1, 2], [3, 4]]),
+    ],
+    ids=["int", "bytes", "vlen_ragged", "vlen_one", "vlen_two"],
+)
+def test_partial_labels_are_written_as_stored(tmp_path, dtype, rows):
+    with h5py.File(tmp_path / "in.h5", "w") as f:
+        stored = f.create_dataset("labels", (2,), dtype=dtype)
+        for i, row in enumerate(rows):
+            stored[i] = row
+        labels = stored[()]
+    curves = np.ones((2, 3, 1))
+    result = {}
+
+    at._finish_partials(result, {"partials": [curves, curves, labels]}, 1)
+    put(tmp_path / "out.h5", result, mode="alias")
+
+    with h5py.File(tmp_path / "out.h5") as f:
+        out = f[f"{PARTIAL}_labels"]
+        assert out.shape == (2,)
+        assert out.dtype == labels.dtype
+        assert h5py.check_vlen_dtype(out.dtype) == h5py.check_vlen_dtype(labels.dtype)
+        for got, row in zip(out[()], rows, strict=True):
+            np.testing.assert_array_equal(got, row)
 
 
 def test_label_positions_out_of_range_are_skipped():
