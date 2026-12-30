@@ -247,7 +247,10 @@ def test_every_control_reaches_its_own_request_key(viewer):
 
 
 def test_q_and_t_boxes_are_disabled_while_auto(viewer):
-    for low, high, auto in _controls(viewer):
+    q, t, (ymin, ymax, yauto) = _controls(viewer)
+    # as on the G2 tab: y starts manual and its boxes are never disabled
+    assert not yauto.isChecked() and ymin.isEnabled() and ymax.isEnabled()
+    for low, high, auto in (q, t):
         assert auto.isChecked()
         assert not low.isEnabled() and not high.isEnabled()
         auto.setChecked(False)
