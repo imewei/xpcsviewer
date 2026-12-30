@@ -105,6 +105,11 @@ def _apply_persistence_filter(bad: np.ndarray, min_tag_count: int) -> np.ndarray
     return bad
 
 
+def _require_pixel_method(method: str) -> None:
+    if method not in PIXEL_METHODS:
+        raise ValueError(f"method must be one of {PIXEL_METHODS}, got {method!r}")
+
+
 def pixel_bin_bounds(
     vals_roi: np.ndarray, threshold: float, method: str
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -120,6 +125,7 @@ def pixel_bin_bounds(
         nonzero non-NaN value), each ``(n_delays,)``. An empty row keeps the
         placeholders center 0 and spread 1.
     """
+    _require_pixel_method(method)
     vals_roi_nan = np.where(vals_roi == 0, np.nan, vals_roi)
 
     with warnings.catch_warnings():
@@ -163,8 +169,7 @@ def find_g2_pixel_outliers(
         ValueError: If ``method`` is not a pixel-statistic method
             (``G2-smooth-bkg`` has its own finder).
     """
-    if method not in PIXEL_METHODS:
-        raise ValueError(f"method must be one of {PIXEL_METHODS}, got {method!r}")
+    _require_pixel_method(method)  # here too: with no occupied bin, nothing else would
     sqmap = np.asarray(sqmap)
     bad = np.zeros(values.shape, dtype=bool)
 
