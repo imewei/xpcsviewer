@@ -14,6 +14,7 @@ from xpcsviewer.fileIO.g2_regroup import (
     export_g2_regroup,
     read_g2_regroup,
 )
+from xpcsviewer.gui.g2_pixel_image_dialog import G2PixelImageDialog
 from xpcsviewer.gui.qt_compat import QtCore, QtGui, QtWidgets, Signal, Slot
 from xpcsviewer.module.g2_outliers import (
     ERROR_MODELS,
@@ -124,6 +125,7 @@ class G2RegroupDialog(QtWidgets.QDialog):
         self._thread_pool = thread_pool
         self._qmap_path: Path | None = None
         self._preview_worker: _PreviewWorker | None = None
+        self._pixel_dialog: G2PixelImageDialog | None = None
         self._displayed_result: G2RegroupResult | None = None
         self._save_result: G2RegroupResult | None = None
         self._export_active = False
@@ -193,6 +195,9 @@ class G2RegroupDialog(QtWidgets.QDialog):
         controls.addWidget(bin_label)
         controls.addWidget(self._bin_box)
         controls.addStretch()
+        pixel_button = QtWidgets.QPushButton("Pixel image…")
+        pixel_button.clicked.connect(self.open_pixel_image)
+        controls.addWidget(pixel_button)
         self._preview_button = QtWidgets.QPushButton("Preview")
         self._preview_button.clicked.connect(self._preview)
         controls.addWidget(self._preview_button)
@@ -506,8 +511,26 @@ class G2RegroupDialog(QtWidgets.QDialog):
             self._preview_worker.cancel()
             self._preview_worker = None
 
+    @Slot()
+    def open_pixel_image(self) -> G2PixelImageDialog:
+        """Open the pixel image of the source, or raise the one already open."""
+        if self._pixel_dialog is None:
+            dialog = G2PixelImageDialog(self.source_path, self._thread_pool, self)
+            dialog.finished.connect(self._pixel_image_closed)
+            self._pixel_dialog = dialog
+            dialog.show()
+        self._pixel_dialog.raise_()
+        self._pixel_dialog.activateWindow()
+        return self._pixel_dialog
+
+    @Slot(int)
+    def _pixel_image_closed(self, _result: int) -> None:
+        self._pixel_dialog = None
+
     def done(self, result: int) -> None:
         """Retire preview work when the dialog is dismissed."""
         self._retired = True
         self._cancel_preview()
+        if self._pixel_dialog is not None:
+            self._pixel_dialog.reject()
         super().done(result)
