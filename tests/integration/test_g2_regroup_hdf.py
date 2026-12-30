@@ -9,7 +9,11 @@ import numpy as np
 import pytest
 
 from xpcsviewer.fileIO import g2_regroup, hdf_reader
-from xpcsviewer.fileIO.g2_regroup import read_g2_regroup
+from xpcsviewer.fileIO.g2_regroup import (
+    g2_delay_count,
+    read_g2_delay,
+    read_g2_regroup,
+)
 from xpcsviewer.fileIO.hdf_reader import get_analysis_type
 from xpcsviewer.module.g2_outliers import OutlierSettings
 from xpcsviewer.module.g2_regroup import G2Regrouping
@@ -535,3 +539,42 @@ def test_regroup_rejects_positive_delay_that_underflows_to_zero_seconds(
 
     with pytest.raises(ValueError, match="underflow"):
         read_g2_regroup(source_path, qmap_path)
+
+
+def test_read_g2_delay_reads_one_slice(source_path, delay_slices):
+    cube = np.stack([CHANNELS * (d + 1) for d in range(3)])  # distinct delays
+    with h5py.File(source_path, "r+") as source:
+        source[CUBE_PATH][...] = cube
+    np.testing.assert_array_equal(read_g2_delay(source_path, 2), cube[2])
+    assert delay_slices == [(2, 3)]  # one delay read, never the cube
+
+
+@pytest.mark.parametrize("index", [-1, 3])
+def test_read_g2_delay_rejects_out_of_range(source_path, delay_slices, index):
+    with pytest.raises(IndexError):
+        read_g2_delay(source_path, index)
+    assert delay_slices == []
+
+
+def test_g2_delay_count_gives_count_and_seconds(source_path):
+    count, seconds = g2_delay_count(source_path)
+    assert count == 3
+    np.testing.assert_array_equal(seconds, [0, 3, 6])
+
+
+@pytest.mark.parametrize(
+    "cube",
+    [None, CHANNELS, np.stack([CHANNELS[:2]] * 3), np.stack([CHANNELS] * 3) + 0j],
+    ids=["missing", "3d", "two_channels", "complex"],
+)
+@pytest.mark.parametrize(
+    "read", [g2_delay_count, lambda path: read_g2_delay(path, 0)], ids=["count", "read"]
+)
+def test_one_delay_readers_reject_a_bad_cube(source_path, delay_slices, cube, read):
+    with h5py.File(source_path, "r+") as source:
+        del source[CUBE_PATH]
+        if cube is not None:
+            source[CUBE_PATH] = cube
+    with pytest.raises(ValueError, match="unnormalized_G2"):
+        read(source_path)
+    assert delay_slices == []

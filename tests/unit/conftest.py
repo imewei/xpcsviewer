@@ -46,9 +46,10 @@ def _destroy_window(app, window):
             shiboken6.invalidate(root._real_item)
     window.deleteLater()
     app.sendPostedEvents(window, QtCore.QEvent.Type.DeferredDelete)
+    _deleted.append(True)
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
 def destroy_window():
     return _destroy_window
 
@@ -94,7 +95,6 @@ def _delete_test_windows():
     for window in new:
         if isalive(window):  # not already gone with its parent window
             _destroy_window(app, window)
-            _deleted.append(True)
 
 
 if sys.platform == "win32":

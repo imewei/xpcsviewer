@@ -58,6 +58,7 @@ from .fileIO.qmap_utils import (
     SaxsNormalizationRefused,
     get_qmap,
 )
+from .module.average_checks import g2_partial_problem
 from .module.twotime_utils import get_c2_stream, get_single_c2_from_hdf
 from .utils.exceptions import XPCSFileError
 from .utils.export_guard import ExportGuard
@@ -583,7 +584,8 @@ class XpcsFile:
 
         # append other extra fields, eg "G2", "IP", "IF"
         if isinstance(extra_fields, list):
-            fields += extra_fields
+            # partials are only read lazily, where one family is chosen for all
+            fields += [k for k in extra_fields if k not in self._G2_PARTIAL_KEYS]
 
         # avoid duplicated keys
         fields = list(set(fields))
@@ -1111,6 +1113,33 @@ class XpcsFile:
 
         return result
 
+    def _read_optional(self, name: str) -> Any:
+        """Read one aliased dataset; None if the file does not have it."""
+        return get(
+            self.fname,
+            [name],
+            "alias",
+            ftype="nexus",
+            use_pool=True,
+            optional=[name],
+        )[name]
+
+    def _g2_partial_suffix(self) -> str:
+        """Dataset-name suffix of the one partial-g2 family this file is read from.
+
+        The curves read to decide it are kept as ``g2_partial``.
+        """
+        if "_g2_partial_family" not in self.__dict__:
+            suffix = ""
+            for candidate in ("", "_segments"):
+                value = self._read_optional(f"g2_partial{candidate}")
+                if value is not None:
+                    suffix = candidate
+                    break
+            self.__dict__.setdefault("g2_partial", value)
+            self.__dict__["_g2_partial_family"] = suffix
+        return self.__dict__["_g2_partial_family"]
+
     def __getattr__(self, key):
         # keys from qmap — O(1) frozenset lookup
         if key in self._QMAP_KEYS:
@@ -1130,23 +1159,14 @@ class XpcsFile:
         if key in self._G2_PARTIAL_KEYS:
             if key not in self.__dict__:
                 try:
-                    for name in (key, f"{key}_segments"):
-                        value = get(
-                            self.fname,
-                            [name],
-                            "alias",
-                            ftype="nexus",
-                            use_pool=True,
-                            optional=[name],
-                        )[name]
-                        if value is not None:
-                            break
-                    self.__dict__[key] = value
+                    suffix = self._g2_partial_suffix()
+                    if key not in self.__dict__:  # the probe reads the curves
+                        self.__dict__[key] = self._read_optional(f"{key}{suffix}")
                 except MemoryError:
                     raise
                 except Exception as e:
-                    self.__dict__[key] = None
-                    logger.warning("Cannot load %s due to %s", key, str(e))
+                    # unreadable data must not pass for absent data
+                    raise ValueError(f"Cannot load {key}: {e}") from e
             return self.__dict__[key]
         if key in self.__dict__:
             return self.__dict__[key]
@@ -1400,10 +1420,16 @@ class XpcsFile:
             (qvalues, t_el, g2, g2_err, qbin_labels, labels) where:
             - qvalues: Q-values for selected bins
             - t_el: delay times
-            - g2: G2 partial data [frames, delays, q_bins]
-            - g2_err: G2 partial errors
+            - g2: float64 G2 partial data [segments, delays, q_bins]
+            - g2_err: float64 G2 partial errors, or None if the file has none
             - qbin_labels: labels for Q-bins
-            - labels: frame labels
+            - labels: segment labels as stored, or None if the file has none
+
+        Raises
+        ------
+        ValueError
+            If a partial dataset cannot be read or does not fit the file's g2, the
+            delays do not match the lag axis, or the Q-map selects a bin g2 lacks.
         """
         if "Multitau" not in self.atype:
             raise ValueError("G2 stability data only available for Multitau analysis")
@@ -1415,29 +1441,39 @@ class XpcsFile:
                 "G2 stability analysis requires partial G2 data."
             )
 
+        # an unreadable dataset raises ValueError on access
+        curves, errors = self.g2_partial, self.g2_partial_err
+        labels = self.g2_partial_labels
+        problem = g2_partial_problem(curves, errors, labels, np.shape(self.g2))
+        if problem is not None:
+            raise ValueError(problem)
+        t_shape, lags = np.shape(self.t_el), np.shape(self.g2)[0]
+        if t_shape != (lags,):
+            count = t_shape[0] if len(t_shape) == 1 else f"{len(t_shape)}-D"
+            raise ValueError(f"{count} delays for {lags} lags")
+
         # qrange can be None
         qindex_selected, qvalues = self.qmap.get_qbin_in_qrange(qrange, zero_based=True)
-        g2 = self.g2_partial[:, :, qindex_selected]
-        g2_err = (
-            self.g2_partial_err[:, :, qindex_selected]
-            if self.g2_partial_err is not None
-            else np.zeros_like(g2)
-        )
+        n_q = np.shape(self.g2)[1]
+        if any(not 0 <= i < n_q for i in qindex_selected):
+            raise ValueError(
+                f"Q bin {max(qindex_selected) + 1} selected, g2 has {n_q} Q bins"
+            )
+        g2 = np.asarray(curves, dtype=np.float64)[:, :, qindex_selected]
+        g2_err = None
+        if errors is not None:
+            g2_err = np.asarray(errors, dtype=np.float64)[:, :, qindex_selected]
 
         qbin_labels = [
             f"qbin={qbin + 1}, {self.qmap.get_qbin_label(qbin + 1)}"
             for qbin in qindex_selected
         ]
-        labels = (
-            self.g2_partial_labels
-            if self.g2_partial_labels is not None
-            else np.arange(g2.shape[0])
-        )
 
         if trange is not None:
             t_roi = (self.t_el >= trange[0]) * (self.t_el <= trange[1])
             g2 = g2[:, t_roi]
-            g2_err = g2_err[:, t_roi]
+            if g2_err is not None:
+                g2_err = g2_err[:, t_roi]
             t_el = self.t_el[t_roi]
         else:
             t_el = self.t_el

@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- **g₂ Stability** tab (the last tab): the g2 of each segment (partial g2) of one multi-tau file, with its own q, delay and g2 ranges, layout and marker controls; the status bar names the file and says when errors, labels or the partial g2 are missing
+- Regroup G2: **Debug…** shows what the outlier settings flag, as a bad-pixel map and per-bin histograms over delays and over static bins
+- Regroup G2: **Pixel image…** shows one delay of `G2`, `IP`, `IF` or the per-pixel `G2/(IP*IF)` as a detector image
 - Mask Editor and `build-qmap`: open IMM, Rigaku (`.bin`, `.bix`, 3M `.bin.000` to `.bin.005`) and TIFF files. TIFF has no geometry, so enter it by hand (`build-qmap --beamline NativeFiles` with the geometry flags). A Rigaku load sets the preview to 100 frames, or to all of them if there are fewer. Reader notes appear in the status bar, where a "Reader notes" label keeps them while the file is open, and on the stderr of `build-qmap` and `qmap-report`. `mask-editor --path` opens these files too. Timepix files (`.tpx`, `.tpx.000`) open if the separate package `timepix_dataset` is installed; the averaged frame range is unknown and there is no frame preview. This has not been tested with the real package or a real file
 - Regroup G2: optional outlier rejection (MeanAbsoluteDeviation, StandardDeviation, G2-smooth-bkg; persistence filter via min tag count; per-pixel or sq-group error model), with settings recorded as /xpcs/multitau attributes in the exported file
 - Image views: on the SAXS 2D, q-map, G2 map and two-time C2 views, scroll-wheel or right-drag zoom-out stops when the visible range is about four times the range that fits all the visible content of the view, image and overlays (magnification about one quarter of the fit); "View All", panning and typed axis ranges are not limited
@@ -45,6 +48,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- **G2 error bars were drawn at the wrong delays** in 0.1.9 and 0.1.10, on the logarithmic delay axis of the g₂ tab and the g₂ Fit tab: the bar of a point at τ seconds stood at 10^τ seconds (the bars of sub-second delays bunched between 1 and 10 s). Values, errors and fits were right, only the drawing was wrong; images of these plots made with those versions show the bars in the wrong places
 - Partitions: static bins could fail to nest in dynamic bins although the static count was a multiple of the dynamic count, so the partition could not be computed
 - Partitions: linear bins of float32 maps could get different labels on the NumPy and JAX backends, and the NumPy backend could leave the largest value unlabeled
 - Partitions: phi offsets equivalent modulo 360 (such as 180 and -180) could give different labels
@@ -54,13 +58,13 @@ All notable changes to this project will be documented in this file.
 - Partitions: a pixel whose map value is NaN or infinite now takes label 0 and no longer enters the bin range (an infinite value gave NaN or infinite bin edges and put every pixel in the last bin), and a mask with no finite value raises `PartitionValidationError`. Linear binning no longer overflows near the float limits: values around 1e300 all fell in the last bin because rounding to 12 decimals overflows beyond about 1e296 (and merges neighbouring floats well below that; from 2**13 up the rounding is now skipped, as it cannot change a float64), and a range wider than the float maximum, or bin centres summing past it, gave infinite edges or centres.
 - Partitions: logarithmic style was silently ignored for a first axis not named `q`
 - Partitions: logarithmic `q-phi` failed when a pixel had q = 0; logarithmic `q` bins of very small values (around 1e-12 and below) could merge, and bin centres of extreme values (such as 1e-200 or 1e200) came out as 0 or infinity
-- Averaging `G2`/IP/IF alone left `g2`, `g2_err` and the partial g2 of one input in the output; they are now averaged with `G2` (the partial g2 only when every input has one, otherwise it is dropped). Averages made that way before should be redone
+- Averaging `G2`/IP/IF alone left `g2`, `g2_err` and the partial g2 of one input in the output; they are now averaged with `G2` (the partial g2 under the rule for partial g2 below). Averages made that way before should be redone
 - Mask Editor, swung detector: Find Beam Center stored the on-image centre as the unswung one, so the swing offset was applied twice; the centre marker and new shapes were drawn at the unswung position; the Beam X/Y fields clamped negative values to 0
 - Mask Editor: a failed Save Mask no longer destroys the file it was replacing. The mask is written beside the target and renamed over it, following a link and keeping the file's permissions; a read-only target is refused, and a directory the user cannot write keeps the old in-place write
 - A file that cannot be added to the Target list, such as a regrouped G2 export, now says why in the status bar and in a warning instead of only in the log, also when the load is deferred (Average tab, more than 256 files)
 - `--label_style` now changes the plot labels; it was accepted and ignored. Fit summaries, the diffusion refit notice and the SAXS 1D left-out list keep every file when two share a label
-- Partial g2 (stability) data is read from `/xpcs/multitau/normalized_g2_partial*`, with the earlier `normalized_g2_segments*` names as a fallback
-- Averaging g2 also averages the partial g2 curves (errors in quadrature); when some input has none or a different shape, the output has no partial g2 or labels, instead of keeping one input's. Averaged curves keep their labels only if every input has the same ones
+- Partial g2 (stability) data is read from `/xpcs/multitau/normalized_g2_partial*`, with the earlier `normalized_g2_segments*` names as a fallback; curves, errors and labels all come from the same one of the two
+- Averaging g2 also averages the partial g2 curves (errors in quadrature) instead of keeping one input's. The output has partial g2 only when every file averaged has curves and errors of the same shape with the same segment labels, or none has labels (then averaged by segment position, with a warning in the log); otherwise it has no partial g2, and g2 itself is still averaged
 - Mask Editor and SAXS 2D view: a removed ROI is now destroyed by Qt; leaving it to Python's garbage collector could crash the application (segmentation fault, reproduced in the Mask Editor on Python 3.12)
 - Averaging: an output path that is (a link to) one of the job's input files is refused, before the job starts and again right before the output is replaced
 - Averaging: the staging file is private (0600) from its first byte, a destination key whose parent is an external link fails the job before anything is written, and a replaced output keeps its permission bits

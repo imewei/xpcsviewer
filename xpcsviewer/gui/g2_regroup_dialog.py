@@ -14,6 +14,8 @@ from xpcsviewer.fileIO.g2_regroup import (
     export_g2_regroup,
     read_g2_regroup,
 )
+from xpcsviewer.gui.g2_outlier_debug_dialog import G2OutlierDebugDialog
+from xpcsviewer.gui.g2_pixel_image_dialog import G2PixelImageDialog
 from xpcsviewer.gui.qt_compat import QtCore, QtGui, QtWidgets, Signal, Slot
 from xpcsviewer.module.g2_outliers import (
     ERROR_MODELS,
@@ -124,6 +126,8 @@ class G2RegroupDialog(QtWidgets.QDialog):
         self._thread_pool = thread_pool
         self._qmap_path: Path | None = None
         self._preview_worker: _PreviewWorker | None = None
+        self._pixel_dialog: G2PixelImageDialog | None = None
+        self._debug_dialog: G2OutlierDebugDialog | None = None
         self._displayed_result: G2RegroupResult | None = None
         self._save_result: G2RegroupResult | None = None
         self._export_active = False
@@ -193,6 +197,9 @@ class G2RegroupDialog(QtWidgets.QDialog):
         controls.addWidget(bin_label)
         controls.addWidget(self._bin_box)
         controls.addStretch()
+        pixel_button = QtWidgets.QPushButton("Pixel image…")
+        pixel_button.clicked.connect(self.open_pixel_image)
+        controls.addWidget(pixel_button)
         self._preview_button = QtWidgets.QPushButton("Preview")
         self._preview_button.clicked.connect(self._preview)
         controls.addWidget(self._preview_button)
@@ -223,6 +230,12 @@ class G2RegroupDialog(QtWidgets.QDialog):
         self._outlier_min_tag.setRange(0, 100000)
         self._error_model = QtWidgets.QComboBox()
         self._error_model.addItems(ERROR_MODELS)
+
+        self._debug_button = QtWidgets.QPushButton("Debug…")
+        self._debug_button.setToolTip(
+            "Show what these settings flag, whether or not rejection is enabled."
+        )
+        self._debug_button.clicked.connect(self.open_debug)
 
         rows: list[tuple[str, str, QtWidgets.QWidget, str]] = [
             (
@@ -277,7 +290,12 @@ class G2RegroupDialog(QtWidgets.QDialog):
             if label:
                 form.addRow(label, widget)
             else:
-                form.addRow(widget)
+                # Debug… shares this row: another row would squeeze the plot.
+                first_row = QtWidgets.QHBoxLayout()
+                first_row.addWidget(widget)
+                first_row.addStretch()
+                first_row.addWidget(self._debug_button)
+                form.addRow(first_row)
 
         self._outlier_enable.toggled.connect(self._settings_changed)
         self._outlier_method.currentIndexChanged.connect(self._settings_changed)
@@ -299,13 +317,16 @@ class G2RegroupDialog(QtWidgets.QDialog):
         error_model = cast("ErrorModel", self._error_model.currentText())
         if not self._outlier_enable.isChecked():
             return None, error_model
-        settings = OutlierSettings(
+        return self._configured_settings(), error_model
+
+    def _configured_settings(self) -> OutlierSettings:
+        """The outlier controls, whether or not rejection is enabled."""
+        return OutlierSettings(
             cast("OutlierMethod", self._outlier_method.currentText()),
             self._outlier_threshold.value(),
             cast("OutlierTarget", self._outlier_target.currentText()),
             self._outlier_min_tag.value(),
         )
-        return settings, error_model
 
     @Slot()
     def _settings_changed(self, *_args: object) -> None:
@@ -347,6 +368,7 @@ class G2RegroupDialog(QtWidgets.QDialog):
         self._outlier_threshold.setEnabled(enabled)
         self._outlier_min_tag.setEnabled(enabled)
         self._outlier_target.setEnabled(enabled and method.currentText() != smooth)
+        self._debug_button.setEnabled(self._qmap_path is not None)
         self._bin_box.setEnabled(self._displayed_result is not None)
         self._preview_button.setEnabled(
             self._qmap_path is not None and self._preview_worker is None
@@ -506,8 +528,52 @@ class G2RegroupDialog(QtWidgets.QDialog):
             self._preview_worker.cancel()
             self._preview_worker = None
 
+    @Slot()
+    def open_pixel_image(self) -> G2PixelImageDialog:
+        """Open the pixel image of the source, or raise the one already open."""
+        if self._pixel_dialog is None:
+            dialog = G2PixelImageDialog(self.source_path, self._thread_pool, self)
+            dialog.finished.connect(self._pixel_image_closed)
+            self._pixel_dialog = dialog
+            dialog.show()
+        self._pixel_dialog.raise_()
+        self._pixel_dialog.activateWindow()
+        return self._pixel_dialog
+
+    @Slot(int)
+    def _pixel_image_closed(self, _result: int) -> None:
+        self._pixel_dialog = None
+
+    @Slot()
+    def open_debug(self) -> G2OutlierDebugDialog:
+        """Open the outlier debug view, or raise the one already open."""
+        if self._debug_dialog is None:
+            dialog = G2OutlierDebugDialog(
+                lambda: (
+                    self.source_path,
+                    self._qmap_path,
+                    self._configured_settings(),
+                ),
+                self._thread_pool,
+                self,
+            )
+            dialog.finished.connect(self._debug_closed)
+            self._debug_dialog = dialog
+            dialog.show()
+        self._debug_dialog.raise_()
+        self._debug_dialog.activateWindow()
+        return self._debug_dialog
+
+    @Slot(int)
+    def _debug_closed(self, _result: int) -> None:
+        self._debug_dialog = None
+
     def done(self, result: int) -> None:
         """Retire preview work when the dialog is dismissed."""
         self._retired = True
         self._cancel_preview()
+        if self._pixel_dialog is not None:
+            self._pixel_dialog.reject()
+        if self._debug_dialog is not None:
+            self._debug_dialog.reject()
         super().done(result)

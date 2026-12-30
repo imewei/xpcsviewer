@@ -33,7 +33,7 @@ tabs on the right. The typical workflow is:
 
 1. Select files from the Source list (left panel)
 2. Add to Target with ``Ctrl+Shift+A`` or drag-and-drop
-3. Choose an analysis tab (SAXS 2D, G2, Twotime, etc.)
+3. Choose an analysis tab (SAXS 2D, g₂, Two-Time, etc.)
 4. Results display in the interactive plot area
 
 CLI Batch Processing

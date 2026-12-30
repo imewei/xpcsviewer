@@ -9,6 +9,7 @@ Functions:
 """
 
 # Standard library imports
+import html
 import logging
 from collections.abc import Sequence
 
@@ -261,15 +262,38 @@ def get_g2_stability_data(xf_obj, q_range=None, t_range=None):
     Returns
     -------
     tuple
-        (q, tel, g2, g2_err, qbin_labels, labels)
+        (q, tel, g2, g2_err, qbin_labels, labels). For a file without Multitau
+        or without partial curves q is False and the rest are None. g2_err and
+        labels are None when the file has none.
+
+    Raises
+    ------
+    ValueError
+        If the partial g2 is unreadable or unusable.
     """
-    if "Multitau" not in xf_obj.atype:
+    if "Multitau" not in xf_obj.atype or xf_obj.g2_partial is None:
         return False, None, None, None, None, None
 
     q, tel, g2, g2_err, qbin_labels, labels = xf_obj.get_g2_stability_data(
         qrange=q_range, trange=t_range
     )
     return q, tel, g2, g2_err, qbin_labels, labels
+
+
+def segment_label(labels, m: int) -> str:
+    """Name segment ``m`` by its stored label, or by position without labels."""
+    if labels is None:
+        return f"segment {m} (unlabeled)"
+    value = labels[m]
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    return f"segment {value!s}"
+
+
+def drawable_mask(x, y, dy=None) -> np.ndarray:
+    """Points a log-x g2 panel can show: finite values at a positive delay."""
+    mask = np.isfinite(x) & np.isfinite(y) & (x > 0)
+    return mask if dy is None else mask & np.isfinite(dy)
 
 
 def pg_plot_stability(
@@ -287,7 +311,7 @@ def pg_plot_stability(
     plot_type="multiple",
     marker_size=5,
     **kwargs,
-):
+) -> dict:
     """
     Plot G2 stability data showing frame-by-frame correlation analysis.
 
@@ -317,6 +341,14 @@ def pg_plot_stability(
         Symbol size
     **kwargs : dict
         Additional plotting parameters
+
+    Returns
+    -------
+    dict
+        ``status`` is "plotted", "no_partials", "invalid_partials" or
+        "empty_selection"; ``reason`` (str or None) explains "invalid_partials";
+        ``missing_errors`` and ``unlabeled`` are True only for a plot drawn
+        without error bars or segment labels. Any other status clears ``hdl``.
     """
     q_range = effective_q_range(q_auto, q_range)
     if t_auto:
@@ -324,25 +356,40 @@ def pg_plot_stability(
     if y_auto:
         y_range = None
 
-    q, tel, g2, g2_err, qbin_labels, labels = get_g2_stability_data(
-        xf_obj, q_range=q_range, t_range=t_range
-    )
+    def nothing_drawn(status, reason=None):
+        hdl.clear()  # never leave the previous selection's curves on screen
+        return {
+            "status": status,
+            "reason": reason,
+            "missing_errors": False,
+            "unlabeled": False,
+        }
+
+    try:
+        q, tel, g2, g2_err, qbin_labels, labels = get_g2_stability_data(
+            xf_obj, q_range=q_range, t_range=t_range
+        )
+    except ValueError as e:
+        logger.warning("G2 stability plot skipped: %s", e)
+        return nothing_drawn("invalid_partials", str(e))
 
     # Handle case where data is not available
     if g2 is False or g2 is None:
         logger.warning("G2 stability data not available for this file")
-        hdl.clear()  # never leave the previous selection's curves on screen
-        return
+        return nothing_drawn("no_partials")
 
     num_figs, num_lines = compute_geometry(g2, plot_type)
     if num_figs < 1 or num_lines < 1:
         logger.warning("G2 stability plot skipped: the Q selection has no Q bins")
-        hdl.clear()
-        return
+        return nothing_drawn("empty_selection")
+
+    if not np.any(drawable_mask(np.asarray(tel)[None, :, None], g2, g2_err)):
+        logger.warning("G2 stability plot skipped: no point at a positive delay")
+        return nothing_drawn("empty_selection")
 
     num_data, num_qval = len(g2), g2[0].shape[1]
     # col and row for the 2d layout
-    col = min(num_figs, num_col)
+    col = min(num_figs, max(1, int(num_col)))
     row = (num_figs + col - 1) // col
 
     # Frame indices for color/symbol cycling
@@ -384,12 +431,14 @@ def pg_plot_stability(
 
         color = colors[frame_indices[m] % color_len]
         symbol = symbols[frame_indices[m] % symbol_len]
+        # pyqtgraph renders titles and legends as HTML
+        segment = html.escape(segment_label(labels, m), quote=False)
 
         for n in range(num_qval):
             label = None
             if plot_type == "multiple":
                 ax = axes[n]
-                label = f"frame={int(labels[m])}"
+                label = segment
                 if m == 0:
                     ax.setTitle(qbin_labels[n])
             elif plot_type == "single":
@@ -398,15 +447,16 @@ def pg_plot_stability(
                 color = colors[n % color_len]
                 label = qbin_labels[n]
                 if m == 0 or n == 0:
-                    ax.setTitle(str(labels[m]))
+                    ax.setTitle(segment)
             elif plot_type == "single-combined":
                 ax = axes[0]
-                label = str(labels[m]) + qbin_labels[n]
+                color = colors[n % color_len]  # the symbol tells the segments apart
+                label = f"{segment}, {qbin_labels[n]}"
 
             x = tel
             # normalize baseline
             y = g2[m][:, n] - baseline_offset[n] + 1.0 + m * offset
-            y_err = g2_err[m][:, n]
+            y_err = None if g2_err is None else g2_err[m][:, n]
 
             pg_plot_one_g2(
                 ax,
@@ -423,7 +473,12 @@ def pg_plot_stability(
             if not t_auto and t_range is not None:
                 ax.setRange(xRange=t0_range)
 
-    return
+    return {
+        "status": "plotted",
+        "reason": None,
+        "missing_errors": g2_err is None,
+        "unlabeled": labels is None,
+    }
 
 
 def compute_geometry(g2, plot_type):
@@ -1082,7 +1137,7 @@ def pg_plot_one_g2(ax, x, y, dy, color, label, symbol, symbol_size=5):
         ax: PyQtGraph PlotItem to draw on.
         x: Delay times array (must be positive for log scale).
         y: G2 correlation values.
-        dy: G2 error bars (standard deviation).
+        dy: G2 error bars (standard deviation), or None to draw no bars.
         color: RGB tuple for plot color, e.g. ``(255, 0, 0)``.
         label: Legend label string, or None.
         symbol: PyQtGraph symbol character (e.g. ``'o'``, ``'s'``).
@@ -1093,33 +1148,41 @@ def pg_plot_one_g2(ax, x, y, dy, color, label, symbol, symbol_size=5):
 
     x = ensure_numpy(x)
     y = ensure_numpy(y)
-    dy = ensure_numpy(dy)
+    if dy is not None:
+        dy = ensure_numpy(dy)
 
     # Validate input data
     if len(x) == 0 or len(y) == 0:
         return
 
     # Filter out invalid data points (NaN, inf, non-positive x for log scale)
-    valid_mask = np.isfinite(x) & np.isfinite(y) & np.isfinite(dy) & (x > 0)
+    valid_mask = drawable_mask(x, y, dy)
     if not np.any(valid_mask):
         return  # Skip if no valid data
 
     x_clean = x[valid_mask]
     y_clean = y[valid_mask]
-    dy_clean = dy[valid_mask]
 
     # Optimize pen creation
     pen_line = pg.mkPen(color=color, width=2)
     pen_symbol = pg.mkPen(color=color, width=1)
 
     # Create error bars more efficiently
-    try:
-        line = pg.ErrorBarItem(
-            x=x_clean, y=y_clean, top=dy_clean, bottom=dy_clean, pen=pen_line
-        )
-    except (ValueError, RuntimeWarning):
-        # Handle edge cases in logarithm calculation
-        return
+    line = None
+    if dy is not None:
+        dy_clean = dy[valid_mask]
+        try:
+            # ErrorBarItem ignores setLogMode: this log10 is needed, not double-logging
+            line = pg.ErrorBarItem(
+                x=np.log10(x_clean),
+                y=y_clean,
+                top=dy_clean,
+                bottom=dy_clean,
+                pen=pen_line,
+            )
+        except (ValueError, RuntimeWarning):
+            # Handle edge cases in logarithm calculation
+            return
 
     # Downsample data if too many points for better performance
     if len(x_clean) > 500:
@@ -1143,7 +1206,8 @@ def pg_plot_one_g2(ax, x, y, dy, color, label, symbol, symbol_size=5):
     )
 
     ax.setLogMode(x=True, y=None)
-    ax.addItem(line)
+    if line is not None:
+        ax.addItem(line)
     return
 
 

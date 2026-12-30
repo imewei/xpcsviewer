@@ -261,3 +261,33 @@ def accept_coords(ref: dict, path: str, coords: dict) -> str | None:
         if not same_coord(name, ref_coords.get(name), coords.get(name)):
             return f"coordinate {name} does not match the reference {ref['path']}"
     return None
+
+
+def g2_partial_problem(values, errors, labels, g2_shape) -> str | None:
+    """Why the partial g2 of one file is unusable, or ``None``.
+
+    ``errors`` and ``labels`` may be ``None``. NaN and inf entries are allowed.
+    """
+    shape, g2_shape = np.shape(values), tuple(g2_shape)
+    if len(shape) != 3:
+        return f"values are {len(shape)}-D, expected (segments, lags, Q)"
+    if shape[1:] != g2_shape:
+        return f"values shape {shape} does not match g2 shape {g2_shape}"
+    # by stored dtype: b"1.5" and complex both convert to float without raising
+    dtype = np.asarray(values).dtype
+    if dtype.kind not in "iuf":
+        return f"values are not numeric ({dtype})"
+    if errors is not None:
+        if np.shape(errors) != shape:
+            return (
+                f"errors shape {np.shape(errors)} does not match values shape {shape}"
+            )
+        dtype = np.asarray(errors).dtype
+        if dtype.kind not in "iuf":
+            return f"errors are not numeric ({dtype})"
+    if labels is not None:
+        if np.ndim(labels) != 1:
+            return "labels are not 1-D"
+        if len(labels) != shape[0]:
+            return f"{len(labels)} labels for {shape[0]} segments"
+    return None

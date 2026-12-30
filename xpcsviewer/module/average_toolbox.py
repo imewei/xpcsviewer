@@ -41,6 +41,7 @@ from .average_checks import (
     check_output_not_input,
     coords_of,
     fresh_file_mode,
+    g2_partial_problem,
     note_rejection,
     resolve_entry,
 )
@@ -770,7 +771,7 @@ class _FileOutcome:
     reason: str | None = None
     coords: dict | None = None
     signature: tuple | None = None
-    partials: tuple | None = None  # (g2_partial, g2_partial_err, labels)
+    partials: tuple | None = None  # as _read_partials returns it
 
 
 def _resolve_inputs(names, paths) -> list:
@@ -824,7 +825,7 @@ def _read_input(name, operand, fields, check, avg_qindex, standalone=False):
                     value = getattr(xf, "saxs_1d")["data_raw"]
                 # reads a lazy array now, so the identity re-check below covers it
                 data[key] = np.asarray(value)
-            partials = _read_partials(xf) if "g2" in fields else None
+            partials = _read_partials(xf, name) if "g2" in fields else None
             scale = 1.0
             if standalone and "saxs_1d" in fields:
                 if xf.abs_cross_section_scale is not None:
@@ -900,49 +901,71 @@ def _error_of_mean(sum_of_squares, n):
     return np.sqrt(sum_of_squares) / n
 
 
-def _read_partials(xf):
-    """(g2_partial, g2_partial_err, labels) of one input, or None if unusable.
+def _read_partials(xf, name):
+    """(g2_partial, g2_partial_err, labels) of one input.
 
-    Optional data: what cannot be read leaves the file in the main average.
+    None if it has no curves, () if it has some that cannot be used. Optional data:
+    what cannot be used leaves the file in the main average.
     """
     try:
-        pair = [getattr(xf, k, None) for k in ("g2_partial", "g2_partial_err")]
-        if any(p is None for p in pair):
+        values = getattr(xf, "g2_partial", None)
+        if values is None:  # errors of unreadable curves fail too, blaming them
             return None
-        values, errors = (np.asarray(p, dtype=np.float64) for p in pair)
-        return values, errors, getattr(xf, "g2_partial_labels", None)
+        errors = getattr(xf, "g2_partial_err", None)
+        labels = getattr(xf, "g2_partial_labels", None)
+        why = g2_partial_problem(values, errors, labels, np.shape(xf.g2))
+        if why is None and errors is None:
+            why = "no partial errors"
+        if why is None:
+            values, errors = (np.asarray(p, np.float64) for p in (values, errors))
+            return values, errors, labels
     except (TypeError, ValueError) as e:
-        logger.warning("unusable partial g2: %s", e)
-        return None
+        why = e
+    logger.warning("partial g2 of %s left out: %s", name, why)
+    return ()
 
 
-def _add_partials(ref, partials) -> None:
+def _add_partials(ref, partials, name) -> None:
     """Sum the partial g2 curves; None for good once one file cannot join."""
     if "partials" not in ref:  # first accepted file, the output's template
+        ref["partials_name"] = name
+        ref["partials_unsaid"] = partials is None  # no curves: nothing logged yet
         ref["partials"] = (
-            None
-            if partials is None
-            else [partials[0].copy(), np.square(partials[1]), partials[2]]
+            [partials[0].copy(), np.square(partials[1]), partials[2]]
+            if partials
+            else None
         )
         return
     total = ref["partials"]
-    if total is None:
+    # already left out: only a first file without curves is still to be reported
+    if total is None and (partials is None or not ref.pop("partials_unsaid", False)):
         return
-    if partials is None or any(
-        p.shape != t.shape for p, t in zip(partials[:2], total[:2], strict=True)
+    if (
+        total is None
+        or not partials
+        or any(p.shape != t.shape for p, t in zip(partials[:2], total[:2], strict=True))
     ):
         logger.warning("partial g2 is not in every input; leaving it out")
         ref["partials"] = None
         return
-    total[0] += partials[0]
-    total[1] += np.square(partials[1])
-    if total[2] is not None:
+    first, labels = total[2], partials[2]
+    if first is None or labels is None:
+        same = first is labels
+    else:
         try:
-            same = np.array_equal(partials[2], total[2])
+            same = np.array_equal(labels, first)
         except (TypeError, ValueError):  # e.g. a compound dataset
             same = False
-        if not same:
-            total[2] = None
+    if not same:
+        logger.warning(
+            "partial g2 left out: segment labels differ between %s and %s",
+            ref["partials_name"],
+            name,
+        )
+        ref["partials"] = None
+        return
+    total[0] += partials[0]
+    total[1] += np.square(partials[1])
 
 
 def _finish_partials(result, ref, n) -> None:
@@ -952,14 +975,18 @@ def _finish_partials(result, ref, n) -> None:
     input's own data rather than let it pass for the average's.
     """
     total = ref.get("partials")
-    removed = ["g2_partial", "g2_partial_err"]
-    if total is None or total[2] is None:  # no curves, or no labels all share
-        removed.append("g2_partial_labels")
-    for key in removed:
+    for key in ("g2_partial", "g2_partial_err", "g2_partial_labels"):
         result[key] = result[f"{key}_segments"] = None
-    if total is not None:
-        result["g2_partial"] = total[0] / n
-        result["g2_partial_err"] = _error_of_mean(total[1], n)
+    if total is None:
+        return
+    result["g2_partial"] = total[0] / n
+    result["g2_partial_err"] = _error_of_mean(total[1], n)
+    if total[2] is None:
+        logger.warning(
+            "partial g2 averaged by segment position: inputs carry no labels"
+        )
+    else:
+        result["g2_partial_labels"] = total[2]
 
 
 def _merge_outcome(result, ref, fields, name, operand, outcome, rejected, first):
@@ -979,7 +1006,7 @@ def _merge_outcome(result, ref, fields, name, operand, outcome, rejected, first)
             ref.setdefault("signature", outcome.signature)
             result.update(sums)
             if "g2" in fields:
-                _add_partials(ref, outcome.partials)
+                _add_partials(ref, outcome.partials, name)
             return True
     note_rejection(rejected, name, why)
     return False

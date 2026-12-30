@@ -105,6 +105,46 @@ def _apply_persistence_filter(bad: np.ndarray, min_tag_count: int) -> np.ndarray
     return bad
 
 
+def _require_pixel_method(method: str) -> None:
+    if method not in PIXEL_METHODS:
+        raise ValueError(f"method must be one of {PIXEL_METHODS}, got {method!r}")
+
+
+def pixel_bin_bounds(
+    vals_roi: np.ndarray, threshold: float, method: str
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per-delay ``center``, ``upper`` and ``empty`` of one static bin.
+
+    Args:
+        vals_roi: The bin's pixel values, shape ``(n_delays, n_pix)``.
+        threshold: Spreads above the center that reject a pixel.
+        method: One of the pixel-statistic methods.
+
+    Returns:
+        ``center``, ``upper = center + threshold * spread`` and ``empty`` (no
+        nonzero non-NaN value), each ``(n_delays,)``. An empty row keeps the
+        placeholders center 0 and spread 1.
+    """
+    _require_pixel_method(method)
+    vals_roi_nan = np.where(vals_roi == 0, np.nan, vals_roi)
+
+    with warnings.catch_warnings():
+        # An all-zero row is an all-NaN row: legitimate, handled via nan_to_num.
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        if method == "StandardDeviation":
+            center = np.nanmean(vals_roi_nan, axis=1, keepdims=True)
+            spread = np.nanstd(vals_roi_nan, axis=1, keepdims=True)
+        else:
+            center = np.nanmedian(vals_roi_nan, axis=1, keepdims=True)
+            spread = np.nanmedian(np.abs(vals_roi_nan - center), axis=1, keepdims=True)
+
+    center = np.nan_to_num(center, nan=0.0)
+    spread = np.nan_to_num(spread, nan=1.0)
+    spread[spread == 0] = 1.0
+    hi = center + threshold * spread
+    return center[:, 0], hi[:, 0], np.isnan(vals_roi_nan).all(axis=1)
+
+
 def find_g2_pixel_outliers(
     sqmap: np.ndarray,
     values: np.ndarray,
@@ -129,8 +169,7 @@ def find_g2_pixel_outliers(
         ValueError: If ``method`` is not a pixel-statistic method
             (``G2-smooth-bkg`` has its own finder).
     """
-    if method not in PIXEL_METHODS:
-        raise ValueError(f"method must be one of {PIXEL_METHODS}, got {method!r}")
+    _require_pixel_method(method)  # here too: with no occupied bin, nothing else would
     sqmap = np.asarray(sqmap)
     bad = np.zeros(values.shape, dtype=bool)
 
@@ -145,24 +184,7 @@ def find_g2_pixel_outliers(
             continue
         pix_idx = order[bounds[k] : bounds[k + 1]]
         vals_roi = values[:, pix_idx]
-        vals_roi_nan = np.where(vals_roi == 0, np.nan, vals_roi)
-
-        with warnings.catch_warnings():
-            # An all-zero row is an all-NaN row: legitimate, handled via nan_to_num.
-            warnings.simplefilter("ignore", category=RuntimeWarning)
-            if method == "StandardDeviation":
-                center = np.nanmean(vals_roi_nan, axis=1, keepdims=True)
-                spread = np.nanstd(vals_roi_nan, axis=1, keepdims=True)
-            else:
-                center = np.nanmedian(vals_roi_nan, axis=1, keepdims=True)
-                spread = np.nanmedian(
-                    np.abs(vals_roi_nan - center), axis=1, keepdims=True
-                )
-
-        center = np.nan_to_num(center, nan=0.0)
-        spread = np.nan_to_num(spread, nan=1.0)
-        spread[spread == 0] = 1.0
-        hi = center + threshold * spread
+        hi = pixel_bin_bounds(vals_roi, threshold, method)[1][:, None]
 
         # Zeros are never flagged, even when hi < 0 (mixed-sign bin).
         bad[:, pix_idx] = (vals_roi > hi) & (vals_roi != 0)
@@ -240,6 +262,24 @@ def fit_scattering_scale(
     return scale_from_mean_intensity(combined_mean, sqmap_1d, scattering_1d)
 
 
+def smooth_bkg_reference(
+    sqmap_1d: np.ndarray, scattering_1d: np.ndarray, scale: float
+) -> np.ndarray:
+    """Per-pixel ``scale * scattering_1d[bin]``, the ``G2-smooth-bkg`` reference.
+
+    0 outside every bin and where ``scattering_1d`` is not finite. Arguments as in
+    :func:`find_g2_smooth_bkg_outliers`.
+    """
+    sqmap_1d = np.asarray(sqmap_1d).astype(np.intp)
+    n_sq = int(sqmap_1d.max())
+    scattering_1d = np.asarray(scattering_1d)[:n_sq].astype(float)
+
+    smooth_by_bin = np.zeros(n_sq + 1)
+    finite = np.isfinite(scattering_1d)
+    smooth_by_bin[1:][finite] = scale * scattering_1d[finite]
+    return smooth_by_bin[sqmap_1d]
+
+
 def find_g2_smooth_bkg_outliers(
     sqmap_1d: np.ndarray,
     G2_channel0: np.ndarray,
@@ -257,18 +297,11 @@ def find_g2_smooth_bkg_outliers(
     bins left unchecked is logged as a warning.
     """
     sqmap_1d = np.asarray(sqmap_1d).astype(np.intp)
-    n_sq = int(sqmap_1d.max())
-    scattering_1d = np.asarray(scattering_1d)[:n_sq].astype(float)
-
-    smooth_by_bin = np.zeros(n_sq + 1)
-    finite = np.isfinite(scattering_1d)
-    smooth_by_bin[1:][finite] = scale * scattering_1d[finite]
-    ipif_smooth = smooth_by_bin[sqmap_1d]
+    ipif_smooth = smooth_bkg_reference(sqmap_1d, scattering_1d, scale)
 
     live = ipif_smooth > 0
     if warn_skipped:
-        counts = np.bincount(sqmap_1d, minlength=n_sq + 1)[1:]
-        skipped = int(np.count_nonzero((counts > 0) & ~(smooth_by_bin[1:] > 0)))
+        skipped = int(np.count_nonzero(np.bincount(sqmap_1d[~live])[1:]))
         if skipped:
             logger.warning(
                 "G2-smooth-bkg: %d populated static bins have a non-finite or "

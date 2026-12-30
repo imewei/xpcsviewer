@@ -193,6 +193,7 @@ def test_r3_19_pg_plot_stability_empty_selection_clears():
     hdl = _Hdl()
     xf = types.SimpleNamespace(
         atype=["Multitau"],
+        g2_partial=[np.zeros((T.size, 0))],
         get_g2_stability_data=lambda qrange=None, trange=None: (
             [],
             T,

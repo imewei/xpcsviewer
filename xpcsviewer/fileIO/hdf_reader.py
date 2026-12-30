@@ -841,7 +841,10 @@ def put(save_path, result, ftype="nexus", mode="raw"):
                 continue
             dest_value = (
                 np.reshape(value, (1, -1))
-                if isinstance(value, np.ndarray) and value.ndim == 1
+                # one label per segment: its readers require 1-D
+                if isinstance(value, np.ndarray)
+                and value.ndim == 1
+                and key != "g2_partial_labels"
                 else value
             )
             f[dest_key] = dest_value

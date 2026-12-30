@@ -4,6 +4,8 @@ import numpy as np
 
 from xpcsviewer.module.g2_outliers import ERROR_MODELS, ErrorModel
 
+PIXEL_TARGETS = ("G2", "IP", "IF", "g2-per-pixel")
+
 
 def _grouped_mean(
     indices: np.ndarray, values: np.ndarray, counts: np.ndarray
@@ -184,3 +186,39 @@ class G2Regrouping:
         if not np.isfinite(g2).all() or not np.isfinite(error).all():
             raise ValueError("Regrouped G2 and standard error must be finite")
         return g2, error
+
+
+def pixel_g2_image(channels: np.ndarray, target: str) -> tuple[np.ndarray, int]:
+    """Return a float64 detector image of one delay and its invalid-pixel count."""
+    if not (
+        isinstance(channels, np.ndarray)
+        and channels.dtype.kind in "iuf"
+        and channels.ndim == 3
+        and channels.shape[0] == 3
+    ):
+        raise ValueError("channels must be a real numeric (3, y, x) array")
+    if target not in PIXEL_TARGETS:
+        raise ValueError(f"target must be one of {PIXEL_TARGETS}")
+    with np.errstate(all="ignore"):
+        channels = channels.astype(np.float64)
+        if target != "g2-per-pixel":
+            return channels[PIXEL_TARGETS.index(target)], 0
+        g2, ip, i_future = channels
+        product = ip * i_future
+        ratio = g2 / product
+    # A negative product gives a finite ratio, so test its sign too.
+    valid = np.isfinite(product) & (product > 0) & np.isfinite(ratio)
+    return np.where(valid, ratio, np.nan), int((~valid).sum())
+
+
+def pixel_image_levels(img: np.ndarray) -> tuple[float, float]:
+    """Return colour levels: the 1-99 percentile of the finite pixels."""
+    finite = np.asarray(img, dtype=np.float64)
+    finite = finite[np.isfinite(finite)]
+    if finite.size == 0:
+        return (0.0, 1.0)  # nothing finite to scale by
+    low, high = (float(q) for q in np.percentile(finite, (1, 99)))
+    if low == high:  # constant image: widen so the colour scale has a range
+        half = 0.5 * abs(low) if low != 0.0 else 0.5
+        return (low - half, high + half)
+    return (low, high)

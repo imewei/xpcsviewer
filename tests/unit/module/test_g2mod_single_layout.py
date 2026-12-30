@@ -50,17 +50,18 @@ def _xf_list():
     ]
 
 
-def _xf_stability():
+def _xf_stability(labels=FRAME_LABELS):
     tel, g2, err = _arrays()
     return SimpleNamespace(
         atype=["Multitau"],
+        g2_partial=[g2] * N_FILES,
         get_g2_stability_data=lambda qrange=None, trange=None: (
             np.arange(N_Q),
             tel,
             [g2] * N_FILES,
             [err] * N_FILES,
             QBIN_LABELS,
-            FRAME_LABELS,
+            labels,
         ),
     )
 
@@ -143,12 +144,12 @@ CASES = {
     "stability-multiple": (
         _draw_stability,
         "multiple",
-        [[f"frame={f}" for f in FRAME_LABELS]] * N_Q,
+        [[f"segment {f}" for f in FRAME_LABELS]] * N_Q,
     ),
     "stability-single-combined": (
         _draw_stability,
         "single-combined",
-        [[str(f) + q for f in FRAME_LABELS for q in QBIN_LABELS]],
+        [[f"segment {f}, {q}" for f in FRAME_LABELS for q in QBIN_LABELS]],
     ),
 }
 
@@ -177,3 +178,54 @@ def test_from_data_single_without_labels(labels, expected):
     _draw_from_data(hdl, "single", labels=labels)
 
     assert _legends(hdl) == expected
+
+
+@pytest.mark.parametrize(
+    "draw", [_draw_pg_plot, _draw_from_data, _draw_stability], ids=lambda f: f.__name__
+)
+def test_error_bars_sit_on_their_points_on_the_log_axis(draw):
+    hdl = _Hdl()
+
+    draw(hdl, "single")
+
+    plots = [i for i in hdl.ci.items if isinstance(i, pg.PlotItem)]
+    assert plots
+    for plot in plots:
+        curves = [i for i in plot.items if isinstance(i, pg.PlotDataItem)]
+        bars = [i for i in plot.items if isinstance(i, pg.ErrorBarItem)]
+        assert len(curves) == len(bars) == N_Q
+        for curve, bar in zip(curves, bars, strict=True):
+            np.testing.assert_allclose(bar.opts["x"], curve.getData()[0])
+
+
+# stored labels that pyqtgraph would read as HTML
+MARKUP_LABELS = np.array([b"<b>sample</b>", b"a &amp; b"])
+MARKUP_SEGMENTS = ["segment <b>sample</b>", "segment a &amp; b"]
+
+
+@pytest.mark.parametrize("plot_type", ["multiple", "single", "single-combined"])
+def test_stability_labels_with_markup_are_shown_as_stored(plot_type):
+    hdl = _Hdl()
+
+    g2mod.pg_plot_stability(
+        hdl,
+        _xf_stability(MARKUP_LABELS),
+        None,
+        None,
+        None,
+        y_auto=True,
+        t_auto=True,
+        show_label=True,
+        plot_type=plot_type,
+    )
+
+    plots = [i for i in hdl.ci.items if isinstance(i, pg.PlotItem)]
+    plots.sort(key=lambda p: hdl.ci.items[p][0])
+    titles = [p.titleLabel.item.toPlainText() for p in plots]
+    legends = [[label.item.toPlainText() for _, label in p.legend.items] for p in plots]
+    if plot_type == "multiple":
+        assert legends == [MARKUP_SEGMENTS] * N_Q
+    elif plot_type == "single":
+        assert titles == MARKUP_SEGMENTS
+    else:
+        assert legends == [[f"{v}, {q}" for v in MARKUP_SEGMENTS for q in QBIN_LABELS]]
