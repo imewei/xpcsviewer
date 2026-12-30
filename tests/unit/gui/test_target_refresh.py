@@ -241,3 +241,14 @@ def test_removing_the_last_target_clears_the_g2_map_tab(viewer1, qtbot, monkeypa
     assert viewer1.pg_g2map.image is None
     assert viewer1.pg_g2map_qmap.image is None
     assert viewer1.pg_g2map_profile.getPlotItem().listDataItems() == []
+
+
+def test_drag_reorder_replots_once(viewer3, qtbot, replots):
+    _select(viewer3, [0])
+    qtbot.wait(20)
+    replots.reset()
+    _select(viewer3, [2])
+    viewer3.list_view_target.items_reordered.emit(0, 2)
+    qtbot.wait(20)
+    assert list(viewer3.vk.target) == ["b.hdf", "c.hdf", "a.hdf"]
+    assert replots.count == 1
