@@ -1,5 +1,8 @@
 """One replot per change of the target selection or list."""
 
+from types import SimpleNamespace
+
+import numpy as np
 import pytest
 
 from tests.unit.gui.helpers import _select, _select_rows, _tab_index
@@ -96,12 +99,15 @@ def test_add_target_on_average_tab_runs_init_average(viewer3, qtbot, monkeypatch
     assert calls == [1]
 
 
-def test_wiring_is_not_duplicated_on_refresh(viewer3, qtbot, replots):
+def test_wiring_is_not_duplicated_on_refresh(viewer3):
+    # counted at the signal: a second connection would be coalesced into one replot
+    signal = QtCore.SIGNAL("selectionChanged(QItemSelection,QItemSelection)")
+    selection = viewer3.list_view_target.selectionModel()
+    connected = selection.receivers(signal)
     for _ in range(3):
         viewer3.update_box(viewer3.vk.target, mode="target")
-    _select(viewer3, [2])
-    qtbot.wait(20)
-    assert replots.count == 1
+    assert viewer3.list_view_target.selectionModel() is selection
+    assert selection.receivers(signal) == connected
 
 
 def test_replaced_model_is_disconnected(viewer3, qtbot, replots):
@@ -166,3 +172,72 @@ def test_removing_the_last_target_updates_the_tab_once(viewer1, qtbot, monkeypat
     qtbot.wait(20)
     assert counter.count == 1
     assert viewer1.get_selected_rows() == []
+
+
+def _only_two_time(viewer, monkeypatch):
+    """Every target now looks like a two-time file, which disables the g2 tabs."""
+    files = [SimpleNamespace(atype=["Twotime"])]
+    monkeypatch.setattr(viewer.vk, "get_xf_list", lambda *args, **kwargs: files)
+
+
+@pytest.mark.parametrize("change", ["add", "remove"])
+def test_format_driven_tab_switch_replots_once(
+    viewer3, qtbot, replots, monkeypatch, change
+):
+    viewer3.tabWidget.setCurrentIndex(_tab_index("g2"))
+    _select(viewer3, [0])
+    _select_source(viewer3, [0])
+    qtbot.wait(20)
+    replots.reset()
+    _only_two_time(viewer3, monkeypatch)
+    viewer3.add_target() if change == "add" else viewer3.remove_target()
+    qtbot.wait(20)
+    assert viewer3.tabWidget.currentIndex() == _tab_index("twotime")
+    assert replots.count == 1
+
+
+def test_tab_switch_plots_at_once(viewer3, replots):
+    viewer3.tabWidget.setCurrentIndex(_tab_index("metadata"))
+    assert replots.count == 1
+
+
+def _show(viewer, name, qtbot):
+    viewer.tabWidget.blockSignals(True)  # the widgets are filled by hand
+    viewer.tabWidget.setCurrentIndex(_tab_index(name))
+    viewer.tabWidget.blockSignals(False)
+    _select(viewer, [0])
+    qtbot.wait(20)
+
+
+def test_removing_the_last_target_clears_two_time(viewer1, qtbot, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(viewer1, "update_plot", lambda: None)
+        _show(viewer1, "twotime", qtbot)
+    handles = viewer1.mp_2t_hdls
+    keys = set(handles)
+    handles["saxs"].setImage(np.full((4, 4), 7.0))
+    handles["dqmap"].setImage(np.full((4, 4), 7.0))
+    handles["tt"].setImage(np.full((4, 4), 7.0))
+    handles["c2g2"].plot([1.0, 2.0], [1.0, 2.0])
+    viewer1.remove_target()
+    qtbot.wait(20)
+    handles = viewer1.mp_2t_hdls
+    assert set(handles) == keys  # the next file is drawn through these
+    assert not np.any(handles["saxs"].image == 7.0)
+    assert not np.any(handles["dqmap"].image == 7.0)
+    assert handles["tt"].image is None
+    assert handles["c2g2"].listDataItems() == []
+
+
+def test_removing_the_last_target_clears_the_g2_map_tab(viewer1, qtbot, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(viewer1, "update_plot", lambda: None)
+        _show(viewer1, "g2_map", qtbot)
+    viewer1.pg_g2map.setImage(np.ones((4, 4)))
+    viewer1.pg_g2map_qmap.setImage(np.ones((4, 4)))
+    viewer1.pg_g2map_profile.plot([1.0, 2.0], [1.0, 2.0])
+    viewer1.remove_target()
+    qtbot.wait(20)
+    assert viewer1.pg_g2map.image is None
+    assert viewer1.pg_g2map_qmap.image is None
+    assert viewer1.pg_g2map_profile.getPlotItem().listDataItems() == []
