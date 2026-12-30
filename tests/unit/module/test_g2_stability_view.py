@@ -374,3 +374,22 @@ def test_unreadable_labels_end_as_invalid_partials_and_clear(qtbot, tmp_path):
     assert info["status"] == "invalid_partials"
     assert "Cannot load g2_partial_labels" in info["reason"]
     assert _items(hdl) == []
+
+
+@pytest.mark.parametrize("trange", [None, (1e-2, 1e-1)], ids=["all_lags", "window"])
+@pytest.mark.parametrize(
+    ("t_el", "count"), [(T[:-1], "3"), (T[:, None], "2-D")], ids=["short", "not_1d"]
+)
+def test_delays_that_do_not_match_the_lag_axis_are_invalid_partials(
+    qtbot, tmp_path, t_el, count, trange
+):
+    hdl = _layout(qtbot)
+    # seed: valid errors and labels, so setup does not depend on this task
+    seed = _fake_xf(np.full((2, T.size, 1), 0.1), np.array([1, 2]))
+    g2mod.pg_plot_stability(hdl, seed, None, None, None, t_auto=True)
+    assert _items(hdl)  # a previous plot is on screen
+    xf = _xf_with_partial_only(tmp_path, t_el=t_el)
+    info = g2mod.pg_plot_stability(hdl, xf, None, trange, None, t_auto=trange is None)
+    assert info["status"] == "invalid_partials"
+    assert info["reason"] == f"{count} delays for {T.size} lags"
+    assert _items(hdl) == []

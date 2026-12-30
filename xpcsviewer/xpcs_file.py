@@ -1436,7 +1436,8 @@ class XpcsFile:
         Raises
         ------
         ValueError
-            If a partial dataset cannot be read or does not fit the file's g2.
+            If a partial dataset cannot be read or does not fit the file's g2, or
+            the delays do not match the lag axis.
         """
         if "Multitau" not in self.atype:
             raise ValueError("G2 stability data only available for Multitau analysis")
@@ -1454,6 +1455,10 @@ class XpcsFile:
         problem = g2_partial_problem(curves, errors, labels, np.shape(self.g2))
         if problem is not None:
             raise ValueError(problem)
+        t_shape, lags = np.shape(self.t_el), np.shape(self.g2)[0]
+        if t_shape != (lags,):
+            count = t_shape[0] if len(t_shape) == 1 else f"{len(t_shape)}-D"
+            raise ValueError(f"{count} delays for {lags} lags")
 
         # qrange can be None
         qindex_selected, qvalues = self.qmap.get_qbin_in_qrange(qrange, zero_based=True)
