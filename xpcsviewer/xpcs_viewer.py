@@ -1419,7 +1419,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return
         item = model.pop(from_index)
         model.insert(min(to_index, len(model)), item)
-        self.update_plot()
+        self._request_replot()
+        self._sync_saxs2d_selection()  # the rows moved; the drawn file did not
 
     # ---- Session management -------------------------------------------------
 
