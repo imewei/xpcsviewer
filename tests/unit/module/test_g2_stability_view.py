@@ -203,7 +203,11 @@ def test_invalid_partials_clear_and_give_the_reason(qtbot):
     def bad(qrange=None, trange=None):
         raise ValueError("3 labels for 2 segments")
 
-    xf = SimpleNamespace(atype=["Multitau"], get_g2_stability_data=bad)
+    xf = SimpleNamespace(
+        atype=["Multitau"],
+        g2_partial=np.ones((2, T.size, 1)),
+        get_g2_stability_data=bad,
+    )
     # seed: valid errors and labels, so setup does not depend on this task
     g2mod.pg_plot_stability(
         hdl,
@@ -421,4 +425,18 @@ def test_q_selection_is_checked_against_the_columns_of_g2(
     xf = _xf_with_partial_only(tmp_path, qmap=qmap)
     info = g2mod.pg_plot_stability(hdl, xf, None, None, None, t_auto=True)
     assert info["status"] == status and info["reason"] == reason
+    assert _items(hdl) == []
+
+
+def test_real_file_without_partial_curves_is_no_partials_and_clears(qtbot, tmp_path):
+    xf = _xf_with_partial_only(tmp_path)
+    with h5py.File(xf.fname, "a") as f:
+        del f[PARTIAL]  # nothing is read until it is asked for
+    hdl = _layout(qtbot)
+    # seed: valid errors and labels, so setup does not depend on this task
+    seed = _fake_xf(np.full((2, T.size, 1), 0.1), np.array([1, 2]))
+    g2mod.pg_plot_stability(hdl, seed, None, None, None, t_auto=True)
+    assert _items(hdl)  # a previous plot is on screen
+    info = g2mod.pg_plot_stability(hdl, xf, None, None, None, t_auto=True)
+    assert info["status"] == "no_partials" and info["reason"] is None
     assert _items(hdl) == []

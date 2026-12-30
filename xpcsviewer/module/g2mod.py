@@ -263,15 +263,15 @@ def get_g2_stability_data(xf_obj, q_range=None, t_range=None):
     -------
     tuple
         (q, tel, g2, g2_err, qbin_labels, labels). For a file without Multitau
-        q is False and the rest are None. g2_err and labels are None when the
-        file has none.
+        or without partial curves q is False and the rest are None. g2_err and
+        labels are None when the file has none.
 
     Raises
     ------
     ValueError
         If the partial g2 is unreadable or unusable.
     """
-    if "Multitau" not in xf_obj.atype:
+    if "Multitau" not in xf_obj.atype or xf_obj.g2_partial is None:
         return False, None, None, None, None, None
 
     q, tel, g2, g2_err, qbin_labels, labels = xf_obj.get_g2_stability_data(

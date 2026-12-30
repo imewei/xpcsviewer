@@ -54,6 +54,7 @@ def _xf_stability(labels=FRAME_LABELS):
     tel, g2, err = _arrays()
     return SimpleNamespace(
         atype=["Multitau"],
+        g2_partial=[g2] * N_FILES,
         get_g2_stability_data=lambda qrange=None, trange=None: (
             np.arange(N_Q),
             tel,
