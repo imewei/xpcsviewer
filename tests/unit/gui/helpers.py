@@ -4,6 +4,7 @@ import h5py
 import numpy as np
 
 from tests.unit.test_review_r3_average import K, _write_nexus
+from xpcsviewer import xpcs_viewer as xv
 from xpcsviewer.gui.qt_compat import QtCore
 
 GOOD_G2 = (3, 3, 2, 2)  # (delays, 3 channels, y, x): the shape the G2 average needs
@@ -36,3 +37,7 @@ def _select_rows(view, rows, extend=False):
 def _select(viewer, rows, extend=False):
     """Select ``rows`` of the target list; ``extend=True`` adds to the current selection."""
     _select_rows(viewer.list_view_target, rows, extend)
+
+
+def _tab_index(name):
+    return next(i for i, n in xv.tab_mapping.items() if n == name)

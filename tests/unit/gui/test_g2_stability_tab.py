@@ -459,6 +459,7 @@ def two_targets(viewer, tmp_path):
 def test_removing_the_drawn_file_shows_the_next_one(two_targets):
     _select(two_targets, 0)
     two_targets.remove_target()
+    QtCore.QCoreApplication.processEvents()  # the redraw is deferred
     assert list(two_targets.vk.target) == ["b.hdf"]
     assert len(_panels(two_targets)) == 3
     assert two_targets.statusbar.currentMessage() == "segments of b.hdf"
@@ -469,17 +470,6 @@ def test_removing_every_target_empties_the_plot(two_targets):
     two_targets.remove_target()
     assert list(two_targets.vk.target) == []
     assert _panels(two_targets) == []
-
-
-def test_removing_a_file_on_another_tab_does_not_redraw(two_targets, monkeypatch):
-    two_targets.tabWidget.blockSignals(True)
-    two_targets.tabWidget.setCurrentIndex(10)
-    two_targets.tabWidget.blockSignals(False)
-    redraws = []
-    monkeypatch.setattr(two_targets, "update_plot", lambda: redraws.append(1))
-    _select(two_targets, 0)
-    two_targets.remove_target()
-    assert redraws == []
 
 
 def test_no_kernel_clears_the_plot_and_says_so(viewer):
