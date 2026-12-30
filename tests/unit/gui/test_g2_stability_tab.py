@@ -263,6 +263,29 @@ def test_tab_switch_skips_an_unchanged_request(viewer):
     assert len(viewer.vk.calls) == 1
 
 
+def _leave_and_return(window):
+    window.tabWidget.setCurrentIndex(10)  # Average: draws nothing on a switch
+    window.statusbar.showMessage("something from another tab")
+    window.tabWidget.setCurrentIndex(TAB)
+
+
+def test_returning_to_the_tab_shows_its_status_again(viewer):
+    viewer.update_plot()
+    _leave_and_return(viewer)
+    assert viewer.statusbar.currentMessage() == "segments of a.hdf"
+    assert len(viewer.vk.calls) == 1
+
+
+def test_returning_after_a_failed_draw_shows_the_error_again(viewer, monkeypatch):
+    def fail(handler, **kwargs):
+        raise OSError("busy")
+
+    monkeypatch.setattr(viewer.vk, "plot_g2_stability", fail)
+    viewer.update_plot()
+    _leave_and_return(viewer)
+    assert viewer.statusbar.currentMessage() == "Error plotting g2 stability: busy"
+
+
 def test_update_button_always_redraws(viewer):
     viewer.update_plot()
     viewer.statusbar.showMessage("something from another tab")
@@ -290,8 +313,8 @@ def test_update_button_without_targets_clears_the_plot(viewer):
     viewer.btn_g2stab_update.click()
     assert viewer.vk.calls == []
     assert list(viewer.mp_g2_stab.ci.items) == []
-    assert viewer.statusbar.currentMessage().startswith(
-        "No files selected for G2 Stability"
+    assert viewer.statusbar.currentMessage() == (
+        "g2 stability: no Multitau file selected"
     )
 
 

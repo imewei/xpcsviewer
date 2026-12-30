@@ -2514,6 +2514,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 func(dryrun=False)
             else:
                 logger.debug(f"No parameter changes for {tab_name}, skipping update")
+                if tab_name == "g2_stability":
+                    self.statusbar.showMessage(self._g2stab_status)
         except Exception as e:
             logger.error(f"update selection in [{tab_name}] failed")
             logger.exception(e)
@@ -2546,6 +2548,11 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                     handler.setImage(empty_image)
                 logger.debug(f"Cleared plot for {tab_name}")
                 # Show status message to user for guidance
+                if tab_name == "g2_stability":
+                    self.statusbar.showMessage(
+                        g2_stability_status({"status": "no_multitau"})
+                    )
+                    return
                 self.statusbar.showMessage(
                     f"No files selected for {tab_name.replace('_', ' ').title()} - please select files from source list and click 'Add Target'",  # nosec B608
                     5000,
@@ -3182,6 +3189,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
     def _init_g2_stability_tab(self):
         """Append the g2 Stability tab: partial-g2 segments of one file."""
+        self._g2stab_status = ""  # the bar is all that names the drawn file
         tab = QtWidgets.QWidget()
         tab.setObjectName("tab_g2stab")
         main_layout = QtWidgets.QGridLayout(tab)
@@ -3924,7 +3932,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         if self.vk is None:
             self.mp_g2_stab.clear()
-            self.statusbar.showMessage(g2_stability_status({"status": "no_multitau"}))
+            self._show_g2_stability_status(
+                g2_stability_status({"status": "no_multitau"})
+            )
             return None
 
         try:
@@ -3932,10 +3942,14 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         except Exception as e:
             logger.exception("Error plotting g2 stability")
             self.mp_g2_stab.clear()  # it may be half drawn, or show another file
-            self.statusbar.showMessage(f"Error plotting g2 stability: {e}")
+            self._show_g2_stability_status(f"Error plotting g2 stability: {e}")
             return None
-        self.statusbar.showMessage(g2_stability_status(out))
+        self._show_g2_stability_status(g2_stability_status(out))
         return None
+
+    def _show_g2_stability_status(self, message: str) -> None:
+        self._g2stab_status = message  # shown again on return to the tab
+        self.statusbar.showMessage(message)
 
     def plot_qmap(self, dryrun=False):
         kwargs = {
