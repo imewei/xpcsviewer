@@ -73,7 +73,7 @@ GUI Workflow
 
 1. **Load Data**: Launch with a directory containing HDF5 files
 2. **Select Files**: Files appear in the Source list; select and add to Target
-3. **Choose Analysis**: Select an analysis tab (SAXS 2D, G2, Twotime, etc.)
+3. **Choose Analysis**: Select an analysis tab (SAXS 2D, g₂, Two-Time, etc.)
 4. **View Results**: Interactive plots display in the main area
 
 Keyboard Shortcuts
@@ -119,24 +119,30 @@ Analysis Tabs
      - Radial averaging of 2D patterns
    * - Stability
      - Sample stability monitoring over time
-   * - Intensity vs Time
+   * - I(t)
      - Time-series intensity analysis
-   * - G2
-     - Multi-tau correlation analysis with fitting
+   * - g₂
+     - Multi-tau correlation curves
+   * - g₂ Fit
+     - Fitting of the g2 curves
+   * - g₂ Map
+     - g2 of every q bin as a map, with the curve of one bin
    * - Diffusion
      - Diffusion analysis and fitting
-   * - Twotime
+   * - Two-Time
      - Two-time correlation maps (q-phi selection)
-   * - Qmap
+   * - Q-Map
      - Q-space mapping visualization
    * - Average
      - File averaging tools for batch processing (see `Averaging partial g2`_)
-   * - Mask Editor
-     - Mask creation, Q-map generation, and Q-binning (see :doc:`how-to/mask_editor_guide`)
    * - Metadata
      - Dataset information and parameters
    * - g₂ Stability
      - g2 of each segment of one file (see `g₂ Stability tab`_)
+
+The Mask Editor (mask creation, Q-map generation and Q-binning) is not a tab.
+Open it with the **Mask Editor** button in the toolbar; see
+:doc:`how-to/mask_editor_guide`.
 
 g₂ Stability tab
 ~~~~~~~~~~~~~~~~

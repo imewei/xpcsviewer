@@ -24,7 +24,7 @@ GUI Workflow
 1. Launch: ``xpcsviewer-gui /path/to/data``
 2. Select files from the Source list (left panel)
 3. Add to Target with ``Ctrl+Shift+A`` or drag-and-drop
-4. Choose an analysis tab (SAXS 2D, G2, Twotime, etc.)
+4. Choose an analysis tab (SAXS 2D, g₂, Two-Time, etc.)
 5. Results display in the interactive plot area
 
 Key Shortcuts

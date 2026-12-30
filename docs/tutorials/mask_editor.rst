@@ -497,8 +497,8 @@ I/O boundaries:
 GUI Workflow
 --------------
 
-In the full GUI application, the mask editor is launched from the
-**Mask Editor** tab. It provides:
+In the full GUI application, the mask editor is launched with the
+**Mask Editor** button in the toolbar. It provides:
 
 - **Drawing tools**: Rectangle, Circle, Polygon, Line, Ellipse, Eraser
 - **Undo/redo history** via the ``MaskAssemble`` class
