@@ -428,15 +428,15 @@ def test_find_g2_smooth_bkg_outliers_excludes_missing_bin_pixels():
 
 def test_find_g2_smooth_bkg_outliers_warns_about_skipped_bins(caplog):
     # Bins 2 (nan) and 3 (zero) are populated without a positive reference;
-    # bin 4 (inf) is empty, so it is not counted.
-    sqmap_1d = np.array([1, 1, 2, 3, 3, 5], dtype=np.uint16)
-    G2_channel0 = np.array([[1.0, 100.0, 1e12, 1e12, 1e12, 1.0]])
+    # bin 4 (inf) is empty and the last pixel is in no bin, so neither is counted.
+    sqmap_1d = np.array([1, 1, 2, 3, 3, 5, 0], dtype=np.uint16)
+    G2_channel0 = np.array([[1.0, 100.0, 1e12, 1e12, 1e12, 1.0, 1e12]])
     scattering_1d = np.array([1.0, np.nan, 0.0, np.inf, 1.0])
     with caplog.at_level("WARNING", logger="xpcsviewer.module.g2_outliers"):
         bad = find_g2_smooth_bkg_outliers(
             sqmap_1d, G2_channel0, scattering_1d, scale=1.0, threshold=3.0
         )
-    assert bad.tolist() == [[False, True, False, False, False, False]]
+    assert bad.tolist() == [[False, True, False, False, False, False, False]]
     assert "2 populated static bins" in caplog.text
 
     caplog.clear()

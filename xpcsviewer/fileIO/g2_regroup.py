@@ -344,6 +344,21 @@ def _scale_pass(
     )
 
 
+def _scale_for(
+    inputs: _Inputs,
+    settings: OutlierSettings,
+    scale: float | None,
+    chunk_size: int,
+    check_cancelled: Callable[[], None] | None,
+) -> float:
+    """Return ``scale`` if known, else fit it; 0.0 for methods that use none."""
+    if scale is not None:
+        return scale
+    if settings.method != SMOOTH_BKG:
+        return 0.0
+    return _scale_pass(inputs, chunk_size, check_cancelled)
+
+
 def _detector(
     inputs: _Inputs, settings: OutlierSettings, scale: float
 ) -> Callable[[np.ndarray], np.ndarray]:
@@ -422,11 +437,7 @@ def read_g2_regroup(
         if outliers is None:
             for_each_delay(regroup)
         else:
-            scale = (
-                _scale_pass(inputs, chunk_size, check_cancelled)
-                if outliers.method == SMOOTH_BKG
-                else 0.0
-            )
+            scale = _scale_for(inputs, outliers, None, chunk_size, check_cancelled)
             detect = _detector(inputs, outliers, scale)
             if outliers.min_tag_count > 0:
                 counts = _count_flags(inputs, detect, chunk_size, check_cancelled)
@@ -581,12 +592,7 @@ def outlier_flag_counts(
     """Return how many delays flag each pixel, int32 detector image, -1 outside."""
     chunk_size = _chunk_size(delays_per_chunk)
     with _open_inputs(source_path, qmap_path, settings) as inputs:
-        if scale is None:
-            scale = (
-                _scale_pass(inputs, chunk_size, check_cancelled)
-                if settings.method == SMOOTH_BKG
-                else 0.0
-            )
+        scale = _scale_for(inputs, settings, scale, chunk_size, check_cancelled)
         detect = _detector(inputs, settings, scale)
         counts = _count_flags(inputs, detect, chunk_size, check_cancelled)
         mask = inputs.regrouping.included_mask
@@ -696,12 +702,7 @@ def bin_sweep_summaries(
         pixels = np.flatnonzero(inputs.regrouping.static_labels == label)
         if not pixels.size:
             raise ValueError(f"Static label {label} is not in the Q-map")
-        if scale is None:
-            scale = (
-                _scale_pass(inputs, chunk_size, check_cancelled)
-                if settings.method == SMOOTH_BKG
-                else 0.0
-            )
+        scale = _scale_for(inputs, settings, scale, chunk_size, check_cancelled)
         summarize = _summarizer(inputs, settings, scale)
         summaries: list[BinSummary] = []
         _for_each_delay(
@@ -726,12 +727,7 @@ def delay_sweep_summaries(
     delay_index = index(delay_index)
     with _open_inputs(source_path, qmap_path, settings) as inputs:
         _check_delay_index(delay_index, inputs.cube.shape[0])
-        if scale is None:
-            scale = (
-                _scale_pass(inputs, 1, check_cancelled)
-                if settings.method == SMOOTH_BKG
-                else 0.0
-            )
+        scale = _scale_for(inputs, settings, scale, 1, check_cancelled)
         summarize = _summarizer(inputs, settings, scale)
         if check_cancelled is not None:
             check_cancelled()

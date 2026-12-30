@@ -1113,6 +1113,17 @@ class XpcsFile:
 
         return result
 
+    def _read_optional(self, name: str) -> Any:
+        """Read one aliased dataset; None if the file does not have it."""
+        return get(
+            self.fname,
+            [name],
+            "alias",
+            ftype="nexus",
+            use_pool=True,
+            optional=[name],
+        )[name]
+
     def _g2_partial_suffix(self) -> str:
         """Dataset-name suffix of the one partial-g2 family this file is read from.
 
@@ -1121,15 +1132,7 @@ class XpcsFile:
         if "_g2_partial_family" not in self.__dict__:
             suffix = ""
             for candidate in ("", "_segments"):
-                name = f"g2_partial{candidate}"
-                value = get(
-                    self.fname,
-                    [name],
-                    "alias",
-                    ftype="nexus",
-                    use_pool=True,
-                    optional=[name],
-                )[name]
+                value = self._read_optional(f"g2_partial{candidate}")
                 if value is not None:
                     suffix = candidate
                     break
@@ -1158,15 +1161,7 @@ class XpcsFile:
                 try:
                     suffix = self._g2_partial_suffix()
                     if key not in self.__dict__:  # the probe reads the curves
-                        name = f"{key}{suffix}"
-                        self.__dict__[key] = get(
-                            self.fname,
-                            [name],
-                            "alias",
-                            ftype="nexus",
-                            use_pool=True,
-                            optional=[name],
-                        )[name]
+                        self.__dict__[key] = self._read_optional(f"{key}{suffix}")
                 except MemoryError:
                     raise
                 except Exception as e:

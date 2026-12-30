@@ -301,9 +301,7 @@ def find_g2_smooth_bkg_outliers(
 
     live = ipif_smooth > 0
     if warn_skipped:
-        counts = np.bincount(sqmap_1d)[1:]
-        unchecked = np.bincount(sqmap_1d[~live], minlength=counts.size + 1)[1:]
-        skipped = int(np.count_nonzero((counts > 0) & (unchecked > 0)))
+        skipped = int(np.count_nonzero(np.bincount(sqmap_1d[~live])[1:]))
         if skipped:
             logger.warning(
                 "G2-smooth-bkg: %d populated static bins have a non-finite or "
