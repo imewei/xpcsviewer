@@ -21,13 +21,17 @@ from xpcsviewer.module.g2_outliers import (
     OutlierSettings,
     find_g2_pixel_outliers,
     find_g2_smooth_bkg_outliers,
+    pixel_bin_bounds,
     scale_from_mean_intensity,
+    smooth_bkg_reference,
 )
 from xpcsviewer.module.g2_regroup import G2Regrouping
 
 from .aps_8idi import key
 
 _NEXUS = key["nexus"]
+HIST_BINS = 40
+_FLOAT = np.finfo(np.float64)
 
 
 @dataclass(frozen=True)
@@ -50,6 +54,25 @@ class G2RegroupResult:
     def __post_init__(self) -> None:
         if self.error_model not in ERROR_MODELS:
             raise ValueError(f"error_model must be one of {ERROR_MODELS}")
+
+
+@dataclass(frozen=True)
+class BinSummary:
+    """What the outlier finder saw in one static bin at one delay.
+
+    ``n`` tested values, ``n_out`` of them above ``upper``. ``counts`` and
+    ``edges`` histogram the finite ones; ``n_nonfinite`` counts the others.
+    ``center`` is None for ``G2-smooth-bkg``. An empty or unchecked bin has
+    ``n == 0`` and ``upper`` NaN.
+    """
+
+    n: int
+    n_out: int
+    center: float | None
+    upper: float
+    counts: np.ndarray  # int64, (HIST_BINS,)
+    edges: np.ndarray  # float64, (HIST_BINS + 1,)
+    n_nonfinite: int = 0
 
 
 def _numeric_dataset(source: h5py.File, path: str) -> h5py.Dataset:
@@ -352,6 +375,13 @@ def _count_flags(
     return counts
 
 
+def _chunk_size(delays_per_chunk: int) -> int:
+    chunk_size = index(delays_per_chunk)
+    if chunk_size <= 0:
+        raise ValueError("delays_per_chunk must be positive")
+    return chunk_size
+
+
 def read_g2_regroup(
     source_path: Path,
     qmap_path: Path,
@@ -368,9 +398,7 @@ def read_g2_regroup(
     for ``G2-smooth-bkg``, a flag-count pass when ``min_tag_count > 0``, then
     the regroup pass.
     """
-    chunk_size = index(delays_per_chunk)
-    if chunk_size <= 0:
-        raise ValueError("delays_per_chunk must be positive")
+    chunk_size = _chunk_size(delays_per_chunk)
     if error_model not in ERROR_MODELS:
         raise ValueError(f"error_model must be one of {ERROR_MODELS}")
 
@@ -497,14 +525,16 @@ def _g2_cube(source: h5py.File) -> h5py.Dataset:
     return cube
 
 
+def _check_delay_index(delay_index: int, delay_count: int) -> None:
+    if not 0 <= delay_index < delay_count:
+        raise IndexError(f"delay index {delay_index} is outside [0, {delay_count})")
+
+
 def read_g2_delay(source_path: Path, delay_index: int) -> np.ndarray:
     """Return the ``(3, y, x)`` channels of one delay, as stored."""
     with h5py.File(source_path, "r") as source:
         cube = _g2_cube(source)
-        if not 0 <= delay_index < cube.shape[0]:
-            raise IndexError(
-                f"delay index {delay_index} is outside [0, {cube.shape[0]})"
-            )
+        _check_delay_index(delay_index, cube.shape[0])
         return cube[delay_index : delay_index + 1][0]
 
 
@@ -513,3 +543,204 @@ def g2_delay_count(source_path: Path) -> tuple[int, np.ndarray]:
     with h5py.File(source_path, "r") as source:
         count = _g2_cube(source).shape[0]
         return count, _read_delays(source, count)[1]
+
+
+# --- outlier debug data -------------------------------------------------------
+
+
+def smooth_bkg_scale(
+    source_path: Path,
+    qmap_path: Path,
+    *,
+    delays_per_chunk: int = 1,
+    check_cancelled: Callable[[], None] | None = None,
+) -> float:
+    """Fit the ``G2-smooth-bkg`` scale as the driver does, reading every delay once."""
+    chunk_size = _chunk_size(delays_per_chunk)
+    with _open_inputs(source_path, qmap_path, OutlierSettings(SMOOTH_BKG)) as inputs:
+        return _scale_pass(inputs, chunk_size, check_cancelled)
+
+
+def static_bin_labels(
+    source_path: Path, qmap_path: Path, settings: OutlierSettings
+) -> np.ndarray:
+    """Return the sorted static labels of the Q-map that detection would use."""
+    with _open_inputs(source_path, qmap_path, settings) as inputs:
+        return inputs.regrouping.static_bin_ids
+
+
+def outlier_flag_counts(
+    source_path: Path,
+    qmap_path: Path,
+    settings: OutlierSettings,
+    *,
+    scale: float | None = None,
+    delays_per_chunk: int = 1,
+    check_cancelled: Callable[[], None] | None = None,
+) -> np.ndarray:
+    """Return how many delays flag each pixel, int32 detector image, -1 outside."""
+    chunk_size = _chunk_size(delays_per_chunk)
+    with _open_inputs(source_path, qmap_path, settings) as inputs:
+        if scale is None:
+            scale = (
+                _scale_pass(inputs, chunk_size, check_cancelled)
+                if settings.method == SMOOTH_BKG
+                else 0.0
+            )
+        detect = _detector(inputs, settings, scale)
+        counts = _count_flags(inputs, detect, chunk_size, check_cancelled)
+        mask = inputs.regrouping.included_mask
+    image = np.full(mask.shape, -1, dtype=np.int32)
+    image[mask] = counts
+    return image
+
+
+def _histogram(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``HIST_BINS`` counts of nonempty finite ``values`` over finite, rising edges."""
+    low, high = float(values.min()), float(values.max())
+    # np.histogram refuses a range with only a few float spacings per bin.
+    step = max(4 * _FLOAT.eps * max(abs(low), abs(high)), _FLOAT.tiny)
+    if high - low <= HIST_BINS * step:
+        pad = max(0.5, HIST_BINS * step)
+        low = max(low - pad, -_FLOAT.max)
+        high = min(high + pad, _FLOAT.max)
+    # A range wider than float64 is binned at half scale.
+    factor = 1.0 if np.isfinite(high - low) else 0.5
+    counts, edges = np.histogram(
+        values * factor, bins=HIST_BINS, range=(low * factor, high * factor)
+    )
+    return counts.astype(np.int64), edges / factor
+
+
+def _summary(
+    tested: np.ndarray, n_out: int, center: float | None, upper: float
+) -> BinSummary:
+    finite = tested[np.isfinite(tested)]
+    if finite.size:
+        counts, edges = _histogram(finite)
+    else:
+        counts = np.zeros(HIST_BINS, dtype=np.int64)
+        edges = np.linspace(0.0, 1.0, HIST_BINS + 1)
+    return BinSummary(
+        tested.size, n_out, center, upper, counts, edges, tested.size - finite.size
+    )
+
+
+def _bin_summary(
+    settings: OutlierSettings,
+    values: np.ndarray,
+    n_out: int,
+    reference: np.ndarray | None,
+) -> BinSummary:
+    """Summarize one bin: ``values`` is the tested statistic, or G2 for smooth-bkg."""
+    if reference is None:
+        center, upper, empty = pixel_bin_bounds(
+            values[None], settings.threshold, settings.method
+        )
+        if not empty[0]:
+            tested = values[values != 0]
+            return _summary(tested, n_out, float(center[0]), float(upper[0]))
+    elif reference[0] > 0:  # one reference per static bin
+        ratio = values / reference**2
+        return _summary(ratio, n_out, None, float(settings.threshold))
+    return _summary(np.empty(0), 0, None, np.nan)
+
+
+def _summarizer(
+    inputs: _Inputs, settings: OutlierSettings, scale: float
+) -> Callable[[np.ndarray, list[np.ndarray]], list[BinSummary]]:
+    """Return ``f(channels, bins)``; ``bins`` holds included-pixel indices."""
+    regrouping = inputs.regrouping
+    detect = _detector(inputs, settings, scale)
+    reference: np.ndarray | None = None
+    if settings.method == SMOOTH_BKG:
+        if inputs.scattering is None:
+            raise ValueError("G2-smooth-bkg requires scattering_1d")
+        with np.errstate(all="ignore"):
+            reference = smooth_bkg_reference(
+                regrouping.static_dense_ids, inputs.scattering, scale
+            )
+
+    def summarize(channels: np.ndarray, bins: list[np.ndarray]) -> list[BinSummary]:
+        flags = detect(channels)
+        active = regrouping.active_pixels(channels)
+        with np.errstate(all="ignore"):
+            values = _pixel_values(settings, active) if reference is None else active[0]
+            return [
+                _bin_summary(
+                    settings,
+                    values[pixels],
+                    int(np.count_nonzero(flags[pixels])),
+                    None if reference is None else reference[pixels],
+                )
+                for pixels in bins
+            ]
+
+    return summarize
+
+
+def bin_sweep_summaries(
+    source_path: Path,
+    qmap_path: Path,
+    settings: OutlierSettings,
+    static_label: int,
+    *,
+    scale: float | None = None,
+    delays_per_chunk: int = 1,
+    check_cancelled: Callable[[], None] | None = None,
+) -> list[BinSummary]:
+    """Summarize one static bin at every delay."""
+    chunk_size = _chunk_size(delays_per_chunk)
+    label = index(static_label)
+    with _open_inputs(source_path, qmap_path, settings) as inputs:
+        pixels = np.flatnonzero(inputs.regrouping.static_labels == label)
+        if not pixels.size:
+            raise ValueError(f"Static label {label} is not in the Q-map")
+        if scale is None:
+            scale = (
+                _scale_pass(inputs, chunk_size, check_cancelled)
+                if settings.method == SMOOTH_BKG
+                else 0.0
+            )
+        summarize = _summarizer(inputs, settings, scale)
+        summaries: list[BinSummary] = []
+        _for_each_delay(
+            inputs.cube,
+            chunk_size,
+            check_cancelled,
+            lambda _, channels: summaries.extend(summarize(channels, [pixels])),
+        )
+    return summaries
+
+
+def delay_sweep_summaries(
+    source_path: Path,
+    qmap_path: Path,
+    settings: OutlierSettings,
+    delay_index: int,
+    *,
+    scale: float | None = None,
+    check_cancelled: Callable[[], None] | None = None,
+) -> dict[int, BinSummary]:
+    """Summarize every static bin, keyed by its label, at one delay."""
+    delay_index = index(delay_index)
+    with _open_inputs(source_path, qmap_path, settings) as inputs:
+        _check_delay_index(delay_index, inputs.cube.shape[0])
+        if scale is None:
+            scale = (
+                _scale_pass(inputs, 1, check_cancelled)
+                if settings.method == SMOOTH_BKG
+                else 0.0
+            )
+        summarize = _summarizer(inputs, settings, scale)
+        if check_cancelled is not None:
+            check_cancelled()
+        channels = inputs.cube[delay_index : delay_index + 1][0]
+        ids = inputs.regrouping.static_dense_ids
+        bins = np.split(
+            np.argsort(ids, kind="stable"), np.cumsum(np.bincount(ids)[1:-1])
+        )
+        with _delay_context(delay_index):
+            summaries = summarize(channels, bins)
+        labels = inputs.regrouping.static_bin_ids
+    return {int(k): v for k, v in zip(labels, summaries, strict=True)}
