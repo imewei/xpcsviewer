@@ -177,3 +177,21 @@ def test_from_data_single_without_labels(labels, expected):
     _draw_from_data(hdl, "single", labels=labels)
 
     assert _legends(hdl) == expected
+
+
+@pytest.mark.parametrize(
+    "draw", [_draw_pg_plot, _draw_from_data, _draw_stability], ids=lambda f: f.__name__
+)
+def test_error_bars_sit_on_their_points_on_the_log_axis(draw):
+    hdl = _Hdl()
+
+    draw(hdl, "single")
+
+    plots = [i for i in hdl.ci.items if isinstance(i, pg.PlotItem)]
+    assert plots
+    for plot in plots:
+        curves = [i for i in plot.items if isinstance(i, pg.PlotDataItem)]
+        bars = [i for i in plot.items if isinstance(i, pg.ErrorBarItem)]
+        assert len(curves) == len(bars) == N_Q
+        for curve, bar in zip(curves, bars, strict=True):
+            np.testing.assert_allclose(bar.opts["x"], curve.getData()[0])

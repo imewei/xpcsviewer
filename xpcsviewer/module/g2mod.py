@@ -1169,8 +1169,13 @@ def pg_plot_one_g2(ax, x, y, dy, color, label, symbol, symbol_size=5):
     if dy is not None:
         dy_clean = dy[valid_mask]
         try:
+            # ErrorBarItem ignores setLogMode: this log10 is needed, not double-logging
             line = pg.ErrorBarItem(
-                x=x_clean, y=y_clean, top=dy_clean, bottom=dy_clean, pen=pen_line
+                x=np.log10(x_clean),
+                y=y_clean,
+                top=dy_clean,
+                bottom=dy_clean,
+                pen=pen_line,
             )
         except (ValueError, RuntimeWarning):
             # Handle edge cases in logarithm calculation
