@@ -15,6 +15,7 @@ images, and automatic fits must never be clamped.
 from __future__ import annotations
 
 import math
+import warnings
 from typing import Any, Final
 
 import numpy as np
@@ -77,3 +78,26 @@ def set_image(view: Any, img: np.ndarray, **setimage_kwargs: Any) -> None:
     vb = getattr(vb, "vb", vb)
     _install_zoom_floor(vb)
     view.setImage(img, **setimage_kwargs)
+
+
+def set_sparse_image(
+    view: Any, img: np.ndarray, levels: tuple[float, float], *, auto_range: bool
+) -> None:
+    """``set_image`` for an image that may be mostly or entirely NaN.
+
+    The caller sets the histogram range.
+    """
+    # pyqtgraph keeps the old curve if it samples no finite pixel.
+    view.ui.histogram.item.plot.setData([], [])
+    with warnings.catch_warnings():
+        # pyqtgraph takes the min and max of a sample that can be all NaN.
+        warnings.filterwarnings("ignore", "All-NaN", RuntimeWarning)
+        set_image(
+            view,
+            img,
+            autoLevels=False,
+            levels=levels,
+            autoRange=auto_range,
+            # pyqtgraph's own range is NaN, and raises, for such a sample.
+            autoHistogramRange=False,
+        )

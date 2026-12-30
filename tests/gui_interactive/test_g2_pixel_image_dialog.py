@@ -239,7 +239,7 @@ def test_exception_while_drawing_ends_like_a_failed_read(qtbot, cube_file, monke
     def refuse(*_args, **_kwargs):
         raise ValueError("cannot draw this")
 
-    monkeypatch.setattr(dialog_module, "set_image", refuse)
+    monkeypatch.setattr(dialog_module, "set_sparse_image", refuse)
     dlg.delay_slider.setValue(1)
     qtbot.waitUntil(lambda: "cannot draw this" in dlg.status.text())
     assert "delay 1" in dlg.status.text()

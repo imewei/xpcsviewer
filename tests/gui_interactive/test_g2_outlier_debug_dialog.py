@@ -108,9 +108,9 @@ def test_min_tag_spinbox_masks_lower_counts(qtbot, debug_files):
 def test_delay_sweep_pages_of_60(qtbot, debug_files):
     dlg, jobs, _ = _dialog(qtbot, debug_files, qmap=debug_files.qmap_b)
     _run(qtbot, dlg, jobs[-1])
-    assert dlg.page_label.text() == "page 1/3"  # 130 static bins
-    dlg.next_page.click()
-    assert dlg.page_label.text() == "page 2/3"
+    assert dlg.delay_pager.label.text() == "page 1/3"  # 130 static bins
+    dlg.delay_pager.next.click()
+    assert dlg.delay_pager.label.text() == "page 2/3"
 
 
 def test_empty_bin_renders_labelled_empty_axes(qtbot, debug_files):
@@ -226,12 +226,12 @@ def test_delay_sweep_shows_the_real_sparse_labels_of_each_page(qtbot, tmp_path):
     _run(qtbot, dlg, jobs[-1])
     assert len(dlg.delay_grid.shown) == DELAY_PAGE_SIZE
     started = len(jobs)
-    dlg.next_page.click()
-    dlg.next_page.click()
+    dlg.delay_pager.next.click()
+    dlg.delay_pager.next.click()
     assert len(jobs) == started  # paging reads nothing
     assert len(dlg.delay_grid.shown) == 10
     assert _titles(dlg.delay_grid.shown)[0].startswith("bin 363 · delay=0")
-    assert not dlg.next_page.isEnabled()
+    assert not dlg.delay_pager.next.isEnabled()
     dlg.delay_slider.setValue(2)
     assert not dlg.delay_grid.shown  # delay 0 must not pass for delay 2
     _run(qtbot, dlg, jobs[-1])

@@ -1,6 +1,5 @@
 """Detector image of one delay of an unnormalized multi-tau G2 cube."""
 
-import warnings
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,7 +14,7 @@ from xpcsviewer.module.g2_regroup import (
     pixel_image_levels,
 )
 from xpcsviewer.plothandler.pyqtgraph_handler import ImageViewDev
-from xpcsviewer.plothandler.view_utils import set_image
+from xpcsviewer.plothandler.view_utils import set_sparse_image
 from xpcsviewer.threading.async_workers import BaseAsyncWorker
 from xpcsviewer.utils.logging_config import get_logger
 
@@ -222,20 +221,9 @@ class G2PixelImageDialog(QtWidgets.QDialog):
             if self.auto_levels_box.isChecked()
             else self.image_view.ui.histogram.getLevels()
         )
-        # pyqtgraph keeps the old curve if it samples no finite pixel.
-        self.image_view.ui.histogram.item.plot.setData([], [])
-        with warnings.catch_warnings():
-            # pyqtgraph takes the min and max of a sample that can be all NaN.
-            warnings.filterwarnings("ignore", "All-NaN", RuntimeWarning)
-            set_image(
-                self.image_view,
-                image,
-                autoLevels=False,
-                levels=levels,
-                autoRange=self.applied_results == 0,
-                # pyqtgraph's own range is NaN, and raises, for such a sample.
-                autoHistogramRange=False,
-            )
+        set_sparse_image(
+            self.image_view, image, levels, auto_range=self.applied_results == 0
+        )
         if span is not None:
             self.image_view.ui.histogram.setHistogramRange(*span)
 

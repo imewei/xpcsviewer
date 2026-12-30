@@ -1,7 +1,6 @@
 """What the outlier finder sees: flag counts and per-bin histograms of a G2 cube."""
 
 import math
-import warnings
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import replace
@@ -27,7 +26,7 @@ from xpcsviewer.gui.qt_compat import QtCore, QtWidgets, Signal, Slot
 from xpcsviewer.module.g2_outliers import SMOOTH_BKG, OutlierSettings
 from xpcsviewer.plothandler.plot_constants import get_theme_colors
 from xpcsviewer.plothandler.pyqtgraph_handler import ImageViewDev
-from xpcsviewer.plothandler.view_utils import set_image
+from xpcsviewer.plothandler.view_utils import set_sparse_image
 from xpcsviewer.threading.async_workers import BaseAsyncWorker
 from xpcsviewer.utils.logging_config import get_logger
 
@@ -305,8 +304,6 @@ class G2OutlierDebugDialog(QtWidgets.QDialog):
         label.setBuddy(self.delay_slider)
         self.delay_label = QtWidgets.QLabel()
         self.delay_pager = _Pager()
-        self.page_label = self.delay_pager.label
-        self.next_page = self.delay_pager.next
         self.delay_legend = _plain_label()
         self.delay_grid = _PlotGrid()
         self.delay_slider.valueChanged.connect(self._request_delay)
@@ -594,20 +591,12 @@ class G2OutlierDebugDialog(QtWidgets.QDialog):
         if counts is None:
             return
         high = max(int(counts.max()), 1)
-        # pyqtgraph keeps the old curve if it samples no finite pixel.
-        self.image_view.ui.histogram.item.plot.setData([], [])
-        with warnings.catch_warnings():
-            # pyqtgraph takes the min and max of a sample that can be all NaN.
-            warnings.filterwarnings("ignore", "All-NaN", RuntimeWarning)
-            set_image(
-                self.image_view,
-                self.bad_map_image(),
-                autoLevels=False,
-                levels=(0, high),
-                autoRange=not self._map_drawn,
-                # pyqtgraph's own range is NaN, and raises, for such a sample.
-                autoHistogramRange=False,
-            )
+        set_sparse_image(
+            self.image_view,
+            self.bad_map_image(),
+            (0, high),
+            auto_range=not self._map_drawn,
+        )
         self.image_view.ui.histogram.setHistogramRange(0, high)
         self._map_drawn = True
         floor = max(self.min_tag_box.value(), 1)
