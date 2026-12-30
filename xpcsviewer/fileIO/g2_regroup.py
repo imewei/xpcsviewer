@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from operator import index
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import NamedTuple
 
 import h5py
 import hdf5plugin  # noqa: F401 - registers HDF5 compression filters
@@ -190,6 +191,16 @@ def _for_each_delay(
         del chunk
 
 
+def _pixel_values(settings: OutlierSettings, active: np.ndarray) -> np.ndarray:
+    """Return the per-pixel statistic that the MAD/STD finder tests."""
+    if settings.target != "g2-per-pixel":
+        return active[0]
+    values = active[0] / (active[1] * active[2])
+    if not np.isfinite(values).all():
+        raise ValueError("Normalized pixel G2 must be finite")
+    return values
+
+
 def _detect_delay(
     grouping: G2Regrouping,
     settings: OutlierSettings,
@@ -212,18 +223,133 @@ def _detect_delay(
                 settings.threshold,
                 warn_skipped=warn_skipped,
             )[0]
-        if settings.target == "g2-per-pixel":
-            values = active[0] / (active[1] * active[2])
-            if not np.isfinite(values).all():
-                raise ValueError("Normalized pixel G2 must be finite")
-        else:
-            values = active[0]
+        values = _pixel_values(settings, active)
         return find_g2_pixel_outliers(
             grouping.static_dense_ids,
             np.asarray(values, dtype=np.float64)[None],
             settings.threshold,
             settings.method,
         )[0]
+
+
+class _Inputs(NamedTuple):
+    cube: h5py.Dataset
+    delay_list: np.ndarray
+    delay_seconds: np.ndarray
+    delay_unit: str | bytes | None
+    static_map: np.ndarray
+    dynamic_map: np.ndarray
+    regrouping: G2Regrouping
+    scattering: np.ndarray | None  # G2-smooth-bkg only
+
+
+@contextmanager
+def _open_inputs(
+    source_path: Path, qmap_path: Path, outliers: OutlierSettings | None
+) -> Iterator[_Inputs]:
+    """Open and validate the source and Q-map; no cube data is read."""
+    smooth = outliers is not None and outliers.method == SMOOTH_BKG
+    if smooth and not os.path.samefile(source_path, qmap_path):
+        raise ValueError(
+            "G2-smooth-bkg requires the Q-map to be the source file, "
+            "whose scattering_1d matches its own ROI maps"
+        )
+
+    with (
+        h5py.File(source_path, "r") as source,
+        # smooth-bkg: the Q-map is the source, so take it from the same handle.
+        nullcontext(source) if smooth else h5py.File(qmap_path, "r") as qmap,
+    ):
+        cube = _g2_cube(source)
+        delay_count = cube.shape[0]
+        if outliers is not None and outliers.min_tag_count > delay_count:
+            # Flag counts are at most delay_count, so nothing could be rejected.
+            raise ValueError(
+                f"min_tag_count {outliers.min_tag_count} exceeds the "
+                f"{delay_count} delays: the persistence filter would reject nothing"
+            )
+        delays, seconds, unit = _read_delays(source, delay_count)
+        static_map, dynamic_map = _read_roi_maps(
+            qmap, cube.shape[-2:], native_only=smooth
+        )
+        regrouping = G2Regrouping(static_map, dynamic_map)
+        scattering = (
+            _read_scattering_1d(source, regrouping.static_labels) if smooth else None
+        )
+        yield _Inputs(
+            cube,
+            delays,
+            seconds,
+            unit,
+            static_map,
+            dynamic_map,
+            regrouping,
+            scattering,
+        )
+
+
+def _scale_pass(
+    inputs: _Inputs,
+    chunk_size: int,
+    check_cancelled: Callable[[], None] | None,
+) -> float:
+    """Fit the ``G2-smooth-bkg`` scale from the mean IP/IF of every delay."""
+    regrouping = inputs.regrouping
+    total = np.zeros(regrouping.static_labels.size)
+    comp = np.zeros_like(total)
+
+    def accumulate(_: int, channels: np.ndarray) -> None:
+        # shortcut: first-order compensation; nested cancellation beyond
+        # ~2**53 dynamic range is not recovered, upgrade to a fully
+        # exact reduction if signed intensities of that range appear.
+        active = regrouping.active_pixels(channels)
+        with np.errstate(all="ignore"):
+            x = (active[1] + active[2]) / 2
+            t = total + x
+            comp[:] += np.where(
+                np.abs(total) >= np.abs(x), (total - t) + x, (x - t) + total
+            )
+            total[:] = t
+
+    _for_each_delay(inputs.cube, chunk_size, check_cancelled, accumulate)
+    if inputs.scattering is None:
+        raise ValueError("G2-smooth-bkg requires scattering_1d")
+    with np.errstate(all="ignore"):
+        mean = (total + comp) / inputs.cube.shape[0]
+    return scale_from_mean_intensity(
+        mean, regrouping.static_dense_ids, inputs.scattering
+    )
+
+
+def _detector(
+    inputs: _Inputs, settings: OutlierSettings, scale: float
+) -> Callable[[np.ndarray], np.ndarray]:
+    """Bind ``_detect_delay``, logging the skipped-bin warning only once."""
+    first_detection = [True]  # the skipped-bin warning is the same per delay
+
+    def detect(channels: np.ndarray) -> np.ndarray:
+        warn, first_detection[0] = first_detection[0], False
+        return _detect_delay(
+            inputs.regrouping, settings, channels, scale, inputs.scattering, warn
+        )
+
+    return detect
+
+
+def _count_flags(
+    inputs: _Inputs,
+    detect: Callable[[np.ndarray], np.ndarray],
+    chunk_size: int,
+    check_cancelled: Callable[[], None] | None,
+) -> np.ndarray:
+    """Return the int32 ``(n_included,)`` number of delays flagging each pixel."""
+    counts = np.zeros(inputs.regrouping.static_labels.size, dtype=np.int32)
+
+    def count(_: int, channels: np.ndarray) -> None:
+        counts[:] += detect(channels)
+
+    _for_each_delay(inputs.cube, chunk_size, check_cancelled, count)
+    return counts
 
 
 def read_g2_regroup(
@@ -247,42 +373,16 @@ def read_g2_regroup(
         raise ValueError("delays_per_chunk must be positive")
     if error_model not in ERROR_MODELS:
         raise ValueError(f"error_model must be one of {ERROR_MODELS}")
-    smooth = outliers is not None and outliers.method == SMOOTH_BKG
-    if smooth and not os.path.samefile(source_path, qmap_path):
-        raise ValueError(
-            "G2-smooth-bkg requires the Q-map to be the source file, "
-            "whose scattering_1d matches its own ROI maps"
-        )
 
-    with (
-        h5py.File(source_path, "r") as source,
-        # smooth-bkg: the Q-map is the source, so take it from the same handle.
-        nullcontext(source) if smooth else h5py.File(qmap_path, "r") as qmap,
-    ):
-        cube = _numeric_dataset(source, _NEXUS["G2"])
-        if cube.ndim != 4 or cube.shape[1] != 3:
-            raise ValueError("unnormalized_G2 must have shape (delays, 3, y, x)")
-        delay_count = cube.shape[0]
-        if outliers is not None and outliers.min_tag_count > delay_count:
-            # Flag counts are at most delay_count, so nothing could be rejected.
-            raise ValueError(
-                f"min_tag_count {outliers.min_tag_count} exceeds the "
-                f"{delay_count} delays: the persistence filter would reject nothing"
-            )
-        delays, seconds, unit = _read_delays(source, delay_count)
-        static_map, dynamic_map = _read_roi_maps(
-            qmap, cube.shape[-2:], native_only=smooth
-        )
-        regrouping = G2Regrouping(static_map, dynamic_map)
-        scattering = (
-            _read_scattering_1d(source, regrouping.static_labels) if smooth else None
-        )
+    with _open_inputs(source_path, qmap_path, outliers) as inputs:
+        regrouping = inputs.regrouping
+        delay_count = inputs.cube.shape[0]
         bin_ids = regrouping.dynamic_bin_ids
         g2 = np.empty((delay_count, bin_ids.size), dtype=np.float64)
         error = np.empty_like(g2)
 
         def for_each_delay(fn: Callable[[int, np.ndarray], None]) -> None:
-            _for_each_delay(cube, chunk_size, check_cancelled, fn)
+            _for_each_delay(inputs.cube, chunk_size, check_cancelled, fn)
 
         def regroup(
             delay_index: int, channels: np.ndarray, reject: np.ndarray | None = None
@@ -294,50 +394,15 @@ def read_g2_regroup(
         if outliers is None:
             for_each_delay(regroup)
         else:
-            settings = outliers
-            scale = 0.0
-            if smooth:
-                total = np.zeros(regrouping.static_labels.size)
-                comp = np.zeros_like(total)
-
-                def accumulate(_: int, channels: np.ndarray) -> None:
-                    # shortcut: first-order compensation; nested cancellation beyond
-                    # ~2**53 dynamic range is not recovered, upgrade to a fully
-                    # exact reduction if signed intensities of that range appear.
-                    active = regrouping.active_pixels(channels)
-                    with np.errstate(all="ignore"):
-                        x = (active[1] + active[2]) / 2
-                        t = total + x
-                        comp[:] += np.where(
-                            np.abs(total) >= np.abs(x), (total - t) + x, (x - t) + total
-                        )
-                        total[:] = t
-
-                for_each_delay(accumulate)
-                if scattering is None:
-                    raise ValueError("G2-smooth-bkg requires scattering_1d")
-                with np.errstate(all="ignore"):
-                    mean = (total + comp) / delay_count
-                scale = scale_from_mean_intensity(
-                    mean, regrouping.static_dense_ids, scattering
-                )
-
-            first_detection = [True]  # the skipped-bin warning is the same per delay
-
-            def detect(channels: np.ndarray) -> np.ndarray:
-                warn, first_detection[0] = first_detection[0], False
-                return _detect_delay(
-                    regrouping, settings, channels, scale, scattering, warn
-                )
-
-            if settings.min_tag_count > 0:
-                counts = np.zeros(regrouping.static_labels.size, dtype=np.int32)
-
-                def count(_: int, channels: np.ndarray) -> None:
-                    counts[:] += detect(channels)
-
-                for_each_delay(count)
-                reject = counts >= settings.min_tag_count
+            scale = (
+                _scale_pass(inputs, chunk_size, check_cancelled)
+                if outliers.method == SMOOTH_BKG
+                else 0.0
+            )
+            detect = _detector(inputs, outliers, scale)
+            if outliers.min_tag_count > 0:
+                counts = _count_flags(inputs, detect, chunk_size, check_cancelled)
+                reject = counts >= outliers.min_tag_count
                 for_each_delay(lambda i, channels: regroup(i, channels, reject))
             else:
                 for_each_delay(
@@ -347,14 +412,14 @@ def read_g2_regroup(
     return G2RegroupResult(
         source_path=source_path,
         qmap_path=qmap_path,
-        delay_unit=unit,
-        delay_list=delays,
-        delay_seconds=seconds,
+        delay_unit=inputs.delay_unit,
+        delay_list=inputs.delay_list,
+        delay_seconds=inputs.delay_seconds,
         dynamic_bin_ids=bin_ids,
         normalized_g2=g2,
         normalized_g2_err=error,
-        static_roi_map=static_map,
-        dynamic_roi_map=dynamic_map,
+        static_roi_map=inputs.static_map,
+        dynamic_roi_map=inputs.dynamic_map,
         outliers=outliers,
         error_model=error_model,
     )
