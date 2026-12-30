@@ -907,10 +907,11 @@ def _read_partials(xf, name):
     Optional data: what cannot be used leaves the file in the main average.
     """
     try:
-        values, errors = (
-            getattr(xf, k, None) for k in ("g2_partial", "g2_partial_err")
-        )
-        if values is None or errors is None:
+        values = getattr(xf, "g2_partial", None)
+        if values is None:  # errors of unreadable curves fail too, blaming them
+            return None
+        errors = getattr(xf, "g2_partial_err", None)
+        if errors is None:
             return None
         labels = getattr(xf, "g2_partial_labels", None)
         why = g2_partial_problem(values, errors, labels, np.shape(xf.g2))

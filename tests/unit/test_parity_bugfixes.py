@@ -9,6 +9,7 @@ import h5py
 import numpy as np
 import pytest
 
+from tests.unit.test_review_r3_average import _write_nexus
 from xpcsviewer.fileIO.hdf_reader import clear_connection_pool, put
 from xpcsviewer.gui.state.session_manager import FileEntry, SessionState
 from xpcsviewer.module import average_toolbox as at
@@ -242,10 +243,39 @@ def _loader(path):
     return xf
 
 
+def test_requested_partial_fields_follow_the_family(tmp_path):
+    path = tmp_path / "a.hdf"
+    _write_nexus(path)
+    with h5py.File(path, "a") as f:
+        _write_mixed_family(f)
+    requested = ["g2_partial_labels", "g2_partial_err", "G2"]
+
+    xf = XpcsFile(str(path), fields=requested)
+
+    np.testing.assert_array_equal(xf.g2_partial_labels, [10, 20])
+    np.testing.assert_allclose(xf.g2_partial_err, 0.1)
+    np.testing.assert_allclose(xf.g2_partial, 1.5)
+    assert "G2" in xf.__dict__  # other extra fields are still read up front
+    assert requested == ["g2_partial_labels", "g2_partial_err", "G2"]
+
+
+def _count_reads(monkeypatch):
+    """Every dataset name the lazy loader asks ``get`` for, in order."""
+    module = sys.modules[XpcsFile.__module__]
+    real_get, reads = module.get, []
+
+    def counting_get(fname, fields, *args, **kwargs):
+        reads.extend(fields)
+        return real_get(fname, fields, *args, **kwargs)
+
+    monkeypatch.setattr(module, "get", counting_get)
+    return reads
+
+
 _FAMILY = {"": np.ones((2, 3, 1)), "_err": np.ones((2, 3, 1)), "_labels": [1, 2]}
 
 
-@pytest.mark.parametrize("broken", ["", "_err", "_labels"])
+@pytest.mark.parametrize("broken", ["_err", "_labels"])
 def test_unreadable_partial_dataset_is_not_taken_for_absent(tmp_path, caplog, broken):
     from xpcsviewer.module.average_toolbox import _read_partials
 
@@ -262,15 +292,31 @@ def test_unreadable_partial_dataset_is_not_taken_for_absent(tmp_path, caplog, br
     assert "partial g2 of a.hdf left out" in caplog.text
 
 
-def test_unreadable_curves_read_as_none_and_name_the_file(tmp_path, caplog):
+def test_unreadable_curves_read_as_none_and_name_the_file(
+    tmp_path, monkeypatch, caplog
+):
+    from xpcsviewer.module.average_toolbox import _read_partials
+
     caplog.set_level(logging.WARNING)
     path = tmp_path / "curves.hdf"
     with h5py.File(path, "w") as f:
         f.create_group(PARTIAL)
 
-    assert _loader(path).g2_partial is None
-    ours = [m for m in caplog.messages if m.startswith("Cannot load g2_partial ")]
-    assert len(ours) == 1 and "curves.hdf" in ours[0]
+    reads = _count_reads(monkeypatch)
+
+    assert _read_partials(_loader(path), "curves.hdf") is None
+
+    # the reader's own pool message aside, one warning, and it blames the curves
+    ours = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name != "xpcsviewer.fileIO.hdf_reader"
+    ]
+    assert len(ours) == 1, ours
+    assert ours[0].startswith("Cannot load g2_partial of ")
+    assert "curves.hdf" in ours[0]
+    assert "g2_partial_err" not in caplog.text
+    assert reads == ["g2_partial"]
 
 
 @pytest.mark.parametrize("key", ["g2_partial_err", "g2_partial_labels"])
@@ -309,14 +355,7 @@ def test_partial_curves_are_read_once(tmp_path, monkeypatch, name, first):
     with h5py.File(path, "w") as f:
         for suffix, value in _FAMILY.items():
             f[f"{name}{suffix}"] = value
-    module = sys.modules[XpcsFile.__module__]
-    real_get, reads = module.get, []
-
-    def counting_get(fname, fields, *args, **kwargs):
-        reads.extend(fields)
-        return real_get(fname, fields, *args, **kwargs)
-
-    monkeypatch.setattr(module, "get", counting_get)
+    reads = _count_reads(monkeypatch)
     xf = _loader(path)
     getattr(xf, first)
     np.testing.assert_array_equal(xf.g2_partial, _FAMILY[""])
@@ -562,15 +601,19 @@ def test_average_of_legacy_inputs_writes_one_canonical_family(
         assert not [name for name in legacy if name in out]
 
 
+def _write_mixed_family(f):
+    f[OLD_PARTIAL] = np.full((2, 3, 1), 1.5)
+    f[f"{OLD_PARTIAL}_err"] = np.full((2, 3, 1), 0.1)
+    f[f"{OLD_PARTIAL}_labels"] = [10, 20]
+    # same shapes, other family, no canonical curves
+    f[f"{PARTIAL}_err"] = np.full((2, 3, 1), 9.0)
+    f[f"{PARTIAL}_labels"] = [7, 8]
+
+
 def test_partial_family_is_read_as_one(tmp_path):
     path = tmp_path / "a.hdf"
     with h5py.File(path, "w") as f:
-        f[OLD_PARTIAL] = np.full((2, 3, 1), 1.5)
-        f[f"{OLD_PARTIAL}_err"] = np.full((2, 3, 1), 0.1)
-        f[f"{OLD_PARTIAL}_labels"] = [10, 20]
-        # same shapes, other family, no canonical curves
-        f[f"{PARTIAL}_err"] = np.full((2, 3, 1), 9.0)
-        f[f"{PARTIAL}_labels"] = [7, 8]
+        _write_mixed_family(f)
     xf = XpcsFile.__new__(XpcsFile)  # only the lazy loader is under test
     xf.__dict__["fname"] = str(path)
 

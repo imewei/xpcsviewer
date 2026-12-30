@@ -583,7 +583,8 @@ class XpcsFile:
 
         # append other extra fields, eg "G2", "IP", "IF"
         if isinstance(extra_fields, list):
-            fields += extra_fields
+            # partials are only read lazily, where one family is chosen for all
+            fields += [k for k in extra_fields if k not in self._G2_PARTIAL_KEYS]
 
         # avoid duplicated keys
         fields = list(set(fields))
