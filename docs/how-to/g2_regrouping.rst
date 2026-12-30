@@ -171,6 +171,10 @@ Missing data is marked, not filled in:
      - The bin sweep failed.
    * - ``Could not read delay <index>. <reason>``
      - The delay sweep failed.
+   * - ``The source or the Q-map changed on disk. Select Refresh.``
+     - A file was replaced or modified since the last count. Old and new data
+       are not mixed; **Refresh** reads the new file. This follows one of the
+       three messages above.
    * - ``No Q-map. Choose one in the Regroup dialog, then select Refresh.``
      - **Refresh** was pressed while no Q-map was registered.
 
@@ -194,9 +198,10 @@ The line below the image reads, for example, ``G2 at delay 3.`` For
 where ``IP × IF`` is not finite and positive or the ratio is not finite. Values
 that are not finite are left blank in every quantity, and an image with no
 finite value adds ``There is no finite pixel.`` If the data cannot be read or
-shown, the
-image is cleared and the line starts with ``Could not read G2.``,
-``Could not read delay <index>.`` or ``Could not show delay <index>.``
+shown, the image is cleared and the line starts with ``Could not read G2.``,
+``Could not read delay <index>.`` or ``Could not show delay <index>.`` If the
+file was replaced or modified while the window was open, the line ends with
+``The source changed on disk. Close and reopen this window.``
 
 Export file layout
 ------------------
