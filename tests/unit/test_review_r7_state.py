@@ -579,7 +579,7 @@ def test_sweep_c_a_refused_background_is_reported_on_the_status_bar(
     kernel.select_bkgfile(str(tmp_path / "bkg.h5"))
     kw = {"subtract_background": True, "weight": 1.0}
     drawn = r5._plot(kernel, [0], monkeypatch, **kw)
-    assert drawn[0][0] == [10.0] * 3  # the sample trace is unchanged ...
+    assert drawn[0] == [10.0] * 3  # the sample trace is unchanged ...
     message = status.currentMessage()  # ... and the user is told why
     assert "Background NOT subtracted" in message and "sample.h5" in message
     assert "axis units" in message
@@ -593,7 +593,7 @@ def test_sweep_c_a_compatible_background_shows_no_warning(tmp_path, qapp, monkey
     kernel.add_target(["sample.h5"])
     kernel.select_bkgfile(str(tmp_path / "bkg.h5"))
     drawn = r5._plot(kernel, [0], monkeypatch, subtract_background=True, weight=1.0)
-    assert drawn[0][0] == [9.0] * 3
+    assert drawn[0] == [9.0] * 3
     assert status.currentMessage() == ""
 
 
