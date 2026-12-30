@@ -161,6 +161,7 @@ Missing data is marked, not filled in:
      - Meaning
    * - ``n=0`` in a title
      - The bin has no value to test at that delay (pixels at 0 are not tested).
+       Not used by ``G2-smooth-bkg``.
    * - ``unchecked`` in a title
      - ``G2-smooth-bkg`` has no usable scattering reference for the bin.
    * - ``not finite=<k>`` in a title

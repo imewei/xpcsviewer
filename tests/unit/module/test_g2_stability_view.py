@@ -397,6 +397,20 @@ def test_unreadable_labels_end_as_invalid_partials_and_clear(qtbot, tmp_path):
     assert _items(hdl) == []
 
 
+def test_single_combined_curves_all_look_different(qtbot):
+    xf = _fake_xf(None, np.array([1, 2]), n_q=3)  # 2 segments, 3 Q bins
+    hdl = _layout(qtbot)
+    g2mod.pg_plot_stability(
+        hdl, xf, None, None, None, t_auto=True, plot_type="single-combined"
+    )
+    curves = [i for i in _items(hdl) if isinstance(i, pg.PlotDataItem)]
+    styles = [
+        (pg.mkPen(c.opts["symbolPen"]).color().name(), c.opts["symbol"]) for c in curves
+    ]
+    assert len(styles) == 6 and len(set(styles)) == 6
+    assert len({color for color, _ in styles}) == 3  # one per Q bin, as "single"
+
+
 def test_unreadable_curves_are_not_reported_as_absent(qtbot, tmp_path):
     xf = _xf_with_partial_only(tmp_path)
     with h5py.File(xf.fname, "a") as f:

@@ -181,7 +181,8 @@ the file's partial errors as error bars.
    * - **Plot type**
      - ``multiple`` (default): one panel per q bin, one curve per segment.
        ``single``: one panel per segment, one curve per q bin.
-       ``single-combined``: every curve in one panel.
+       ``single-combined``: every curve in one panel, with a color per q bin
+       and a symbol per segment.
    * - **show labels**
      - Adds a legend to each panel.
    * - **Columns**

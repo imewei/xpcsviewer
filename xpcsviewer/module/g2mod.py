@@ -450,6 +450,7 @@ def pg_plot_stability(
                     ax.setTitle(segment)
             elif plot_type == "single-combined":
                 ax = axes[0]
+                color = colors[n % color_len]  # the symbol tells the segments apart
                 label = f"{segment}, {qbin_labels[n]}"
 
             x = tel
