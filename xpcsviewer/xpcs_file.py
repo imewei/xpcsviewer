@@ -1111,6 +1111,26 @@ class XpcsFile:
 
         return result
 
+    def _g2_partial_suffix(self) -> str:
+        """Dataset-name suffix of the one partial-g2 family this file is read from."""
+        if "_g2_partial_family" not in self.__dict__:
+            suffix = ""
+            for candidate in ("", "_segments"):
+                name = f"g2_partial{candidate}"
+                value = get(
+                    self.fname,
+                    [name],
+                    "alias",
+                    ftype="nexus",
+                    use_pool=True,
+                    optional=[name],
+                )[name]
+                if value is not None:
+                    suffix = candidate
+                    break
+            self.__dict__["_g2_partial_family"] = suffix
+        return self.__dict__["_g2_partial_family"]
+
     def __getattr__(self, key):
         # keys from qmap — O(1) frozenset lookup
         if key in self._QMAP_KEYS:
@@ -1130,18 +1150,15 @@ class XpcsFile:
         if key in self._G2_PARTIAL_KEYS:
             if key not in self.__dict__:
                 try:
-                    for name in (key, f"{key}_segments"):
-                        value = get(
-                            self.fname,
-                            [name],
-                            "alias",
-                            ftype="nexus",
-                            use_pool=True,
-                            optional=[name],
-                        )[name]
-                        if value is not None:
-                            break
-                    self.__dict__[key] = value
+                    name = f"{key}{self._g2_partial_suffix()}"
+                    self.__dict__[key] = get(
+                        self.fname,
+                        [name],
+                        "alias",
+                        ftype="nexus",
+                        use_pool=True,
+                        optional=[name],
+                    )[name]
                 except MemoryError:
                     raise
                 except Exception as e:

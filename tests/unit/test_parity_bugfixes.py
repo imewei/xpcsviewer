@@ -1,5 +1,6 @@
 """Bugs found by the 2026-12-08 upstream parity check."""
 
+import logging
 import os
 from types import SimpleNamespace
 
@@ -99,6 +100,8 @@ def _average(
     labels=None,
     name_on_disk=PARTIAL,
     shapes=None,
+    err_shapes=None,
+    arrays=None,
 ):
     """Average one fake-read file per entry of ``partials``; return the output.
 
@@ -109,13 +112,16 @@ def _average(
     names = [f"f{i}_0001.h5" for i in range(len(partials))]
     labels = [None] * len(partials) if labels is None else labels
     shapes = [(2, 3, 1)] * len(partials) if shapes is None else shapes
+    err_shapes = shapes if err_shapes is None else err_shapes
     accepted = sum(p != "unreadable" for p in partials)
-    for name, pair, label, shape in zip(names, partials, labels, shapes, strict=True):
+    for name, pair, label, shape, err_shape in zip(
+        names, partials, labels, shapes, err_shapes, strict=True
+    ):
         with h5py.File(tmp_path / name, "w") as f:
             if pair is not None and pair != "unreadable":
                 f[name_on_disk] = np.full(shape, pair[0])
                 f[f"{name_on_disk}_err"] = np.full(
-                    shape, 0.0 if isinstance(pair[1], str) else pair[1]
+                    err_shape, 0.0 if isinstance(pair[1], str) else pair[1]
                 )
             if label is not None:
                 f[f"{name_on_disk}_labels"] = label
@@ -126,13 +132,18 @@ def _average(
         if pair == "unreadable":
             raise OSError("cannot read this one")
         value, err = (None, None) if pair is None else pair
+        curves = None if value is None else np.full(shapes[i], value)
+        errors = None if err is None else np.full(err_shapes[i], err)
+        if arrays is not None:
+            curves, errors = arrays[i]
         return SimpleNamespace(
             g2=np.ones((3, 1)),
             g2_err=np.full((3, 1), 0.01),
             saxs_1d={"data_raw": np.ones(2)},
             abs_cross_section_scale=1.0,
-            g2_partial=None if value is None else np.full(shapes[i], value),
-            g2_partial_err=None if err is None else np.full(shapes[i], err),
+            G2=np.ones((3, 3, 2, 2)),  # delays, channels, y, x
+            g2_partial=curves,
+            g2_partial_err=errors,
             g2_partial_labels=None if labels[i] is None else np.array(labels[i]),
             t_el=np.array([0.01, 0.1]),
             dqlist=np.array([0.1, 0.2]),
@@ -239,16 +250,196 @@ def test_bad_partial_data_keeps_the_file_in_the_average(tmp_path, monkeypatch, k
         assert PARTIAL not in out
 
 
+@pytest.mark.parametrize("kind", ["class", "standalone"])
 @pytest.mark.parametrize(
     ("labels", "kept"),
-    [([[1, 2], [1, 2]], True), ([[1, 2], [3, 4]], False), ([[1, 2], None], False)],
+    [
+        ([[1, 2], [1, 2]], True),
+        ([None, None], True),
+        ([[1, 2], [3, 4]], False),
+        ([[1, 2], None], False),
+    ],
 )
-def test_partial_labels_survive_only_if_every_input_agrees(
-    tmp_path, monkeypatch, labels, kept
+def test_partial_g2_needs_matching_segment_labels(
+    tmp_path, monkeypatch, caplog, kind, labels, kept
+):
+    caplog.set_level(logging.WARNING, logger=TARGET)
+    pairs = [(1.0, 0.03), (2.0, 0.04)]
+    with _average(kind, tmp_path, monkeypatch, pairs, labels=labels) as out:
+        assert (PARTIAL in out) is kept
+        assert (f"{PARTIAL}_err" in out) is kept
+        assert (f"{PARTIAL}_labels" in out) is (kept and labels[0] is not None)
+        if kept:
+            np.testing.assert_allclose(out[PARTIAL][()], 1.5)
+    warning = "segment labels differ between f0_0001.h5 and f1_0001.h5"
+    assert (warning in caplog.text) is not kept
+
+
+def test_incomparable_labels_drop_partials_not_the_file(tmp_path, monkeypatch):
+    compound = np.array([(1,), (2,)], dtype=[("frame", "i4")])
+    pairs = [(1.0, 0.03), (2.0, 0.04)]
+    labels = [[1, 2], compound]
+    with _average("standalone", tmp_path, monkeypatch, pairs, labels=labels) as out:
+        assert PARTIAL not in out
+        np.testing.assert_allclose(out["/xpcs/multitau/normalized_g2"][()], 1.0)
+
+
+@pytest.mark.parametrize("kind", ["class", "standalone"])
+@pytest.mark.parametrize(
+    ("shape", "err_shape", "label"),
+    [
+        ((2, 4, 1), None, None),  # lag axis does not match g2 (3, 1)
+        ((3, 1), None, None),  # not 3-D
+        ((2, 3, 1), (2, 3, 2), None),  # errors shaped differently
+        ((2, 3, 1), None, [1, 2, 3]),
+    ],  # 3 labels for 2 segments
+    ids=["lag_axis", "rank", "err_shape", "label_length"],
+)
+def test_partials_inconsistent_with_their_own_file_are_left_out(
+    tmp_path, monkeypatch, caplog, kind, shape, err_shape, label
+):
+    # every input carries the same defect, so only the per-file check catches it
+    caplog.set_level(logging.WARNING, logger=TARGET)
+    pairs = [(1.0, 0.03), (2.0, 0.04)]
+    with _average(
+        kind,
+        tmp_path,
+        monkeypatch,
+        pairs,
+        labels=[label, label],
+        shapes=[shape, shape],
+        err_shapes=[err_shape or shape] * 2,
+    ) as out:
+        assert PARTIAL not in out and f"{PARTIAL}_err" not in out
+        np.testing.assert_allclose(out["/xpcs/multitau/normalized_g2"][()], 1.0)
+    assert "f0_0001.h5" in caplog.text  # the first input is checked too
+
+
+_OK = np.ones((2, 3, 1))
+_TEXT = np.full((2, 3, 1), b"1.5")  # right shape; converts to 1.5 under float64
+_COMPOUND = np.zeros((2, 3, 1), dtype=[("v", "f8")])
+BAD_PARTIALS = {
+    "text_values": (_TEXT, _OK),
+    "compound_values": (_COMPOUND, _OK),
+    "complex_values": (_OK.astype(complex), _OK),
+    "text_errors": (_OK, _TEXT),
+    "compound_errors": (_OK, _COMPOUND),
+}
+
+
+@pytest.mark.parametrize(
+    ("values", "errors", "labels", "reason"),
+    [
+        (np.ones((3, 1)), None, None, "2-D"),
+        (np.ones((2, 4, 1)), None, None, "does not match g2 shape"),
+        (_TEXT, None, None, "values are not numeric"),
+        (_COMPOUND, _OK, None, "values are not numeric"),
+        (_OK.astype(complex), None, None, "values are not numeric"),
+        (_OK, np.ones((2, 3, 2)), None, "errors shape"),
+        (_OK, _TEXT, None, "errors are not numeric"),
+        (_OK, _COMPOUND, None, "errors are not numeric"),
+        (_OK, None, np.zeros((2, 2)), "labels are not 1-D"),
+        (_OK, None, [1, 2, 3], "3 labels for 2 segments"),
+        (_OK.astype(np.int32), _OK, None, None),
+        (np.full((2, 3, 1), np.nan), _OK, np.array([b"a", b"b"]), None),
+    ],
+)
+def test_partial_problem_names_the_first_defect(values, errors, labels, reason):
+    from xpcsviewer.module.average_checks import g2_partial_problem
+
+    got = g2_partial_problem(values, errors, labels, (3, 1))
+    assert got is None if reason is None else reason in got
+
+
+@pytest.mark.parametrize(
+    ("curves", "errors"),
+    [(None, _OK), (_OK, None), (None, None)],
+    ids=["no_curves", "no_errors", "neither"],
+)
+def test_absent_partials_are_quiet(caplog, curves, errors):
+    # a file without partials is normal: None, and no warning (master returns None here)
+    from types import SimpleNamespace
+
+    from xpcsviewer.module.average_toolbox import _read_partials
+
+    caplog.set_level(logging.WARNING, logger=TARGET)
+    xf = SimpleNamespace(
+        g2=np.ones((3, 1)),
+        g2_partial=curves,
+        g2_partial_err=errors,
+        g2_partial_labels=None,
+        fname="f0_0001.h5",
+    )
+    assert _read_partials(xf, "f0_0001.h5") is None
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("kind", ["class", "standalone"])
+@pytest.mark.parametrize("case", sorted(BAD_PARTIALS))
+@pytest.mark.parametrize("bad", [(0, 1), (1,)], ids=["every_input", "second_only"])
+def test_right_shaped_non_numeric_partials_are_left_out(
+    tmp_path, monkeypatch, caplog, kind, case, bad
+):
+    # the main average must survive: only the optional partials are refused
+    caplog.set_level(logging.WARNING, logger=TARGET)
+    good = (np.full((2, 3, 1), 1.0), np.full((2, 3, 1), 0.03))
+    arrays = [BAD_PARTIALS[case] if i in bad else good for i in (0, 1)]
+    pairs = [(1.0, 0.03), (2.0, 0.04)]
+    with _average(kind, tmp_path, monkeypatch, pairs, arrays=arrays) as out:
+        assert PARTIAL not in out and f"{PARTIAL}_err" not in out
+        np.testing.assert_allclose(out["/xpcs/multitau/normalized_g2"][()], 1.0)
+    assert f"partial g2 of f{bad[0]}_0001.h5 left out" in caplog.text
+    assert "not numeric" in caplog.text
+
+
+@pytest.mark.parametrize("kind", ["class", "standalone"])
+@pytest.mark.parametrize("fields", [("g2", "g2_err"), ("G2",)])
+def test_unlabelled_inputs_average_by_position_and_say_so(
+    tmp_path, monkeypatch, caplog, kind, fields
+):
+    caplog.set_level(logging.WARNING, logger=TARGET)
+    pairs = [(1.0, 0.03), (2.0, 0.04)]
+    with _average(kind, tmp_path, monkeypatch, pairs, fields=fields) as out:
+        np.testing.assert_allclose(out[PARTIAL][()], 1.5)
+        assert f"{PARTIAL}_labels" not in out
+    assert caplog.text.count("by segment position") == 1
+
+
+@pytest.mark.parametrize("kind", ["class", "standalone"])
+def test_average_of_legacy_inputs_writes_one_canonical_family(
+    tmp_path, monkeypatch, kind
 ):
     pairs = [(1.0, 0.03), (2.0, 0.04)]
-    with _average("standalone", tmp_path, monkeypatch, pairs, labels=labels) as out:
-        assert (f"{PARTIAL}_labels" in out) is kept
+    with _average(
+        kind,
+        tmp_path,
+        monkeypatch,
+        pairs,
+        labels=[[1, 2], [1, 2]],
+        name_on_disk=OLD_PARTIAL,
+    ) as out:
+        np.testing.assert_allclose(out[PARTIAL][()], 1.5)
+        np.testing.assert_array_equal(out[f"{PARTIAL}_labels"][()], [1, 2])
+        legacy = (OLD_PARTIAL, f"{OLD_PARTIAL}_err", f"{OLD_PARTIAL}_labels")
+        assert not [name for name in legacy if name in out]
+
+
+def test_partial_family_is_read_as_one(tmp_path):
+    path = tmp_path / "a.hdf"
+    with h5py.File(path, "w") as f:
+        f[OLD_PARTIAL] = np.full((2, 3, 1), 1.5)
+        f[f"{OLD_PARTIAL}_err"] = np.full((2, 3, 1), 0.1)
+        f[f"{OLD_PARTIAL}_labels"] = [10, 20]
+        # same shapes, other family, no canonical curves
+        f[f"{PARTIAL}_err"] = np.full((2, 3, 1), 9.0)
+        f[f"{PARTIAL}_labels"] = [7, 8]
+    xf = XpcsFile.__new__(XpcsFile)  # only the lazy loader is under test
+    xf.__dict__["fname"] = str(path)
+
+    # labels first: the family must not depend on which key is read first
+    np.testing.assert_array_equal(xf.g2_partial_labels, [10, 20])
+    np.testing.assert_allclose(xf.g2_partial_err, 0.1)
+    np.testing.assert_allclose(xf.g2_partial, 1.5)
 
 
 def test_session_restore_warns_about_a_file_it_cannot_load(qtbot, tmp_path):
@@ -270,15 +461,6 @@ def test_session_restore_warns_about_a_file_it_cannot_load(qtbot, tmp_path):
     window._restore_session()
 
     assert any("derived G2 export" in message for message in shown)
-
-
-def test_labels_that_cannot_be_compared_do_not_stop_the_average(tmp_path, monkeypatch):
-    compound = np.array([(1,), (2,)], dtype=[("frame", "i4")])
-    pairs = [(1.0, 0.03), (2.0, 0.04)]
-    labels = [[1, 2], compound]
-    with _average("standalone", tmp_path, monkeypatch, pairs, labels=labels) as out:
-        np.testing.assert_allclose(out[PARTIAL][()], 1.5)
-        assert f"{PARTIAL}_labels" not in out
 
 
 def test_report_key_never_reuses_an_entry():
