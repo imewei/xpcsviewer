@@ -423,3 +423,28 @@ def export_g2_regroup(result: G2RegroupResult, destination: Path) -> None:
             ) from exc
     finally:
         temporary_path.unlink(missing_ok=True)
+
+
+def _g2_cube(source: h5py.File) -> h5py.Dataset:
+    cube = _numeric_dataset(source, _NEXUS["G2"])
+    if cube.ndim != 4 or cube.shape[1] != 3:
+        raise ValueError("unnormalized_G2 must have shape (delays, 3, y, x)")
+    return cube
+
+
+def read_g2_delay(source_path: Path, delay_index: int) -> np.ndarray:
+    """Return the ``(3, y, x)`` channels of one delay, as stored."""
+    with h5py.File(source_path, "r") as source:
+        cube = _g2_cube(source)
+        if not 0 <= delay_index < cube.shape[0]:
+            raise IndexError(
+                f"delay index {delay_index} is outside [0, {cube.shape[0]})"
+            )
+        return cube[delay_index : delay_index + 1][0]
+
+
+def g2_delay_count(source_path: Path) -> tuple[int, np.ndarray]:
+    """Return the delay count and the elapsed seconds of each delay."""
+    with h5py.File(source_path, "r") as source:
+        count = _g2_cube(source).shape[0]
+        return count, _read_delays(source, count)[1]
