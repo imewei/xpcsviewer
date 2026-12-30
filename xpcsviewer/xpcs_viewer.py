@@ -649,7 +649,11 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         # self.saxs1d_lb_type.currentIndexChanged.connect(self.switch_saxs1d_line)
 
         self.tabWidget.currentChanged.connect(self.update_plot)
-        self.list_view_target.clicked.connect(self.update_plot)
+        self._target_selection_model = None  # the one driving replots
+        self._replot_pending = False
+        self._press_replots = False
+        self.list_view_target.pressed.connect(self._target_pressed)
+        self.list_view_target.clicked.connect(self._target_clicked)
 
         self.mp_2t_hdls = None
         self._placeholder_qmap_label: QtWidgets.QLabel | None = None
@@ -2243,6 +2247,45 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         # Convert JAX arrays to NumPy before passing to PyQtGraph (BUG-027)
         set_image(self.pg_qmap, ensure_numpy(image_data), levels=levels)
+
+    def _wire_target_selection(self) -> None:
+        """Replot on changes of the target view's current selection model.
+
+        ``setModel`` with another model object makes a new selection model; the
+        old one lives on with its model and must not drive plots.
+        """
+        selection = self.list_view_target.selectionModel()
+        if selection is self._target_selection_model:
+            return
+        if self._target_selection_model is not None:
+            try:
+                self._target_selection_model.selectionChanged.disconnect(
+                    self._request_replot
+                )
+            except (RuntimeError, TypeError):
+                pass  # deleted with its model
+        self._target_selection_model = selection
+        if selection is not None:
+            selection.selectionChanged.connect(self._request_replot)
+
+    def _request_replot(self, *_args) -> None:
+        """Call ``update_plot`` once, after the current event is handled."""
+        if not self._replot_pending:
+            self._replot_pending = True
+            QtCore.QTimer.singleShot(0, self._replot)
+
+    def _replot(self) -> None:
+        self._replot_pending = False
+        self.update_plot()
+
+    def _target_pressed(self, _index) -> None:
+        # the press has changed the selection by now, if it is going to
+        self._press_replots = self._replot_pending
+
+    def _target_clicked(self, _index) -> None:
+        """A click on a row that was already highlighted redraws its file."""
+        if not self._press_replots:
+            self._request_replot()
 
     def get_selected_rows(self) -> list[int]:
         """Return the target rows that tabs plot and export, ascending.
@@ -5287,6 +5330,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.list_view_source.parent().repaint()
         elif mode == "target":
             self.list_view_target.setModel(file_list)
+            self._wire_target_selection()
             # Track the installed model so session save can read the target list.
             self.target_model = file_list
             self.box_target.setTitle(f"Target: {len(file_list):5d}")
@@ -5327,16 +5371,16 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if tab_name == "average":
             self.init_average()
         else:
-            self.update_plot()
+            self._request_replot()
 
         # a deferred load has run by now (update_tab_availability reads targets)
         failures.update(self.vk.load_failures(target))
-        if failures:  # last, so a synchronous plot does not overwrite it
+        if failures:
             name, why = next(iter(failures.items()))
             more = f" (+{len(failures) - 1} more, see log)" if len(failures) > 1 else ""
             message = f"Not loaded: {name}: {why}{more}"
             self.statusbar.showMessage(message, 10000)
-            # a background plot reports to the status bar later; this stays
+            # the plot runs later and may report to the status bar; this stays
             self.toast_manager.show_warning(message)
 
     def update_tab_availability(self):
@@ -5528,7 +5572,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             if model is not None:
                 self.list_view_target.setCurrentIndex(model.index(idx, 0))
         self.list_view_target.repaint()
-        self.update_plot()
+        self._request_replot()
         self._sync_saxs2d_selection()  # the rows moved; the drawn file did not
         return
 
@@ -5559,15 +5603,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.reset_gui()
             self._clear_saxs2d_view()
         self.update_box(self.vk.target, mode="target")
-        if self.vk.target and (
-            tab_mapping.get(self.tabWidget.currentIndex()) == "g2_stability"
-            or (
-                getattr(self.pg_saxs, "rendered_frame", None) is not None
-                and not self._saxs2d_rendered_rows()
-            )
-        ):
-            # the curves or the SAXS image on screen may be of a removed file
-            self.update_plot()
+        self._request_replot()
 
     def _clear_saxs2d_view(self) -> None:
         """Nothing is left to show: the SAXS-2D image and its rendered-frame record go."""

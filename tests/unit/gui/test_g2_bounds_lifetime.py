@@ -96,6 +96,7 @@ def test_g2_fit_bounds_survive_replots_and_nonempty_target_changes(viewer):
     first = viewer.vk.target.index(0, 0)
     viewer.list_view_target.setCurrentIndex(first)
     viewer.list_view_target.clicked.emit(first)
+    QtCore.QCoreApplication.processEvents()  # the redraw is deferred
     assert _bounds(viewer) == (0.03, 2.0)
     assert viewer.g2_tmin.text() == "3.64e-01"
     assert viewer.g2_tmax.text() == "1.76e+00"
