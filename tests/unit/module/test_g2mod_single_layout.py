@@ -143,12 +143,12 @@ CASES = {
     "stability-multiple": (
         _draw_stability,
         "multiple",
-        [[f"frame={f}" for f in FRAME_LABELS]] * N_Q,
+        [[f"segment {f}" for f in FRAME_LABELS]] * N_Q,
     ),
     "stability-single-combined": (
         _draw_stability,
         "single-combined",
-        [[str(f) + q for f in FRAME_LABELS for q in QBIN_LABELS]],
+        [[f"segment {f}, {q}" for f in FRAME_LABELS for q in QBIN_LABELS]],
     ),
 }
 

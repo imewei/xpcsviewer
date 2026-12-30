@@ -135,7 +135,7 @@ def test_get_g2_stability_data_empty_q_selection_returns_empty_columns():
     assert len(q) == 0
     assert qbin_labels == []
     assert g2.shape == (3, 30, 0)
-    assert g2_err.shape == g2.shape
+    assert g2_err is None
 
 
 def test_fit_g2_with_empty_q_selection_raises_clear_error():

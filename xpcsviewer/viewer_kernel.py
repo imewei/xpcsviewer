@@ -391,6 +391,19 @@ def _get_module(module_name: str) -> ModuleType | type:
 logger = get_logger(__name__)
 
 
+# display options pg_plot_stability takes; the G2 tab's fit options are dropped
+STABILITY_KWARGS = (
+    "y_auto",
+    "q_auto",
+    "t_auto",
+    "num_col",
+    "offset",
+    "show_label",
+    "plot_type",
+    "marker_size",
+)
+
+
 class ViewerKernel(FileLocator):
     """
     Backend kernel for XPCS data processing and analysis coordination.
@@ -865,7 +878,7 @@ class ViewerKernel(FileLocator):
     @log_timing(threshold_ms=500)
     def plot_g2_stability(
         self, handler, q_range, t_range, y_range, rows=None, **kwargs
-    ):
+    ) -> dict:
         """
         Generate G2 stability plots showing frame-by-frame correlation analysis.
 
@@ -885,31 +898,45 @@ class ViewerKernel(FileLocator):
         rows : list, optional
             List of file indices (uses first file only)
         **kwargs
-            Additional plotting parameters
+            Display options; only those in ``STABILITY_KWARGS`` are used
+
+        Returns
+        -------
+        dict
+            The result of ``g2mod.pg_plot_stability`` plus ``fname``, the file
+            looked at. ``status`` may also be "no_multitau" (``fname`` is None).
 
         Notes
         -----
         Only processes files with "Multitau" analysis type and requires
         g2_partial data to be available in the HDF5 file.
         """
+        nothing = {"reason": None, "missing_errors": False, "unlabeled": False}
         xf_list = self.get_xf_list(rows=rows, filter_atype="Multitau")
         if not xf_list:
             logger.warning("No Multitau files available for G2 stability analysis")
-            return
+            handler.clear()
+            return {"status": "no_multitau", "fname": None, **nothing}
 
         xf_obj = xf_list[0]
 
         # Safety check: verify g2_partial data is available
         if xf_obj.g2_partial is None:
             logger.info("g2_partial data not available for %s", xf_obj.fname)
-            if self.statusbar is not None:
-                self.statusbar.showMessage("g2_partial data not available", 3000)
-            return
+            handler.clear()
+            return {"status": "no_partials", "fname": xf_obj.fname, **nothing}
 
         g2_module = self.get_module("g2mod")
-        g2_module.pg_plot_stability(
-            handler, xf_obj, q_range, t_range, y_range, **kwargs
+        info = g2_module.pg_plot_stability(
+            handler,
+            xf_obj,
+            q_range,
+            t_range,
+            y_range,
+            **{k: v for k, v in kwargs.items() if k in STABILITY_KWARGS},
         )
+        info["fname"] = xf_obj.fname
+        return info
 
     def plot_qmap(self, hdl, rows=None, target=None, cmap="tab20b"):
         xf_list = self.get_xf_list(rows=rows)

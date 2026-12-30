@@ -5,7 +5,7 @@ g2_partial data is available before plotting.
 
 Scientific testing approach:
 - Verify graceful handling of missing data
-- Test status message display
+- Test the returned status
 - Ensure no exceptions when data is unavailable
 """
 
@@ -109,10 +109,10 @@ class TestG2PartialSafetyCheck:
             # get_module should NOT be called (returned early)
             vk.get_module.assert_not_called()
 
-    def test_status_message_shown_when_data_missing(
+    def test_missing_data_is_returned_not_written_to_statusbar(
         self, mock_xf_without_g2_partial, mock_statusbar, mock_handler
     ):
-        """Status bar should show message when g2_partial is unavailable."""
+        """The outcome goes to the caller, which owns the status bar."""
         from xpcsviewer.viewer_kernel import ViewerKernel
 
         with patch.object(ViewerKernel, "__init__", lambda self: None):
@@ -121,7 +121,7 @@ class TestG2PartialSafetyCheck:
             vk.statusbar = mock_statusbar
             vk.get_module = MagicMock()
 
-            vk.plot_g2_stability(
+            out = vk.plot_g2_stability(
                 mock_handler,
                 q_range=(0.01, 0.1),
                 t_range=(1e-3, 10),
@@ -129,35 +129,10 @@ class TestG2PartialSafetyCheck:
                 rows=[0],
             )
 
-            # Status message should be shown
-            mock_statusbar.showMessage.assert_called_once()
-            call_args = mock_statusbar.showMessage.call_args
-            assert "g2_partial" in call_args[0][0]
-            assert "not available" in call_args[0][0]
-
-    def test_status_message_timeout_is_3_seconds(
-        self, mock_xf_without_g2_partial, mock_statusbar, mock_handler
-    ):
-        """Status message should display for 3 seconds (3000ms)."""
-        from xpcsviewer.viewer_kernel import ViewerKernel
-
-        with patch.object(ViewerKernel, "__init__", lambda self: None):
-            vk = ViewerKernel()
-            vk.get_xf_list = MagicMock(return_value=[mock_xf_without_g2_partial])
-            vk.statusbar = mock_statusbar
-            vk.get_module = MagicMock()
-
-            vk.plot_g2_stability(
-                mock_handler,
-                q_range=(0.01, 0.1),
-                t_range=(1e-3, 10),
-                y_range=(0.9, 1.5),
-                rows=[0],
-            )
-
-            # Verify timeout is 3000ms
-            call_args = mock_statusbar.showMessage.call_args
-            assert call_args[0][1] == 3000, "Timeout should be 3000ms"
+            assert out["status"] == "no_partials"
+            assert out["fname"] == mock_xf_without_g2_partial.fname
+            mock_handler.clear.assert_called_once_with()
+            mock_statusbar.showMessage.assert_not_called()
 
     def test_no_crash_when_statusbar_is_none(
         self, mock_xf_without_g2_partial, mock_handler

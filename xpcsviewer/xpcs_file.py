@@ -58,6 +58,7 @@ from .fileIO.qmap_utils import (
     SaxsNormalizationRefused,
     get_qmap,
 )
+from .module.average_checks import g2_partial_problem
 from .module.twotime_utils import get_c2_stream, get_single_c2_from_hdf
 from .utils.exceptions import XPCSFileError
 from .utils.export_guard import ExportGuard
@@ -1427,10 +1428,15 @@ class XpcsFile:
             (qvalues, t_el, g2, g2_err, qbin_labels, labels) where:
             - qvalues: Q-values for selected bins
             - t_el: delay times
-            - g2: G2 partial data [frames, delays, q_bins]
-            - g2_err: G2 partial errors
+            - g2: float64 G2 partial data [segments, delays, q_bins]
+            - g2_err: float64 G2 partial errors, or None if the file has none
             - qbin_labels: labels for Q-bins
-            - labels: frame labels
+            - labels: segment labels as stored, or None if the file has none
+
+        Raises
+        ------
+        ValueError
+            If a partial dataset cannot be read or does not fit the file's g2.
         """
         if "Multitau" not in self.atype:
             raise ValueError("G2 stability data only available for Multitau analysis")
@@ -1442,29 +1448,30 @@ class XpcsFile:
                 "G2 stability analysis requires partial G2 data."
             )
 
+        # an unreadable errors or labels dataset raises ValueError on access
+        curves, errors = self.g2_partial, self.g2_partial_err
+        labels = self.g2_partial_labels
+        problem = g2_partial_problem(curves, errors, labels, np.shape(self.g2))
+        if problem is not None:
+            raise ValueError(problem)
+
         # qrange can be None
         qindex_selected, qvalues = self.qmap.get_qbin_in_qrange(qrange, zero_based=True)
-        g2 = self.g2_partial[:, :, qindex_selected]
-        g2_err = (
-            self.g2_partial_err[:, :, qindex_selected]
-            if self.g2_partial_err is not None
-            else np.zeros_like(g2)
-        )
+        g2 = np.asarray(curves, dtype=np.float64)[:, :, qindex_selected]
+        g2_err = None
+        if errors is not None:
+            g2_err = np.asarray(errors, dtype=np.float64)[:, :, qindex_selected]
 
         qbin_labels = [
             f"qbin={qbin + 1}, {self.qmap.get_qbin_label(qbin + 1)}"
             for qbin in qindex_selected
         ]
-        labels = (
-            self.g2_partial_labels
-            if self.g2_partial_labels is not None
-            else np.arange(g2.shape[0])
-        )
 
         if trange is not None:
             t_roi = (self.t_el >= trange[0]) * (self.t_el <= trange[1])
             g2 = g2[:, t_roi]
-            g2_err = g2_err[:, t_roi]
+            if g2_err is not None:
+                g2_err = g2_err[:, t_roi]
             t_el = self.t_el[t_roi]
         else:
             t_el = self.t_el
