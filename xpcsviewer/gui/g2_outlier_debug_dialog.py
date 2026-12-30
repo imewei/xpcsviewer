@@ -570,12 +570,14 @@ class G2OutlierDebugDialog(QtWidgets.QDialog):
         elif tab == "bin":
             self.bin_grid.plots(0)
             self.status[tab].setText(f"Could not read bin {self._bin_label}. {reason}")
+            self._bin_label = None  # coming back to the tab tries again
         else:
             self._delay_summaries = None
             self.delay_grid.plots(0)
             self.status[tab].setText(
                 f"Could not read delay {self._delay_key}. {reason}"
             )
+            self._delay_key = None
 
     # --- drawing ---------------------------------------------------------------------
 

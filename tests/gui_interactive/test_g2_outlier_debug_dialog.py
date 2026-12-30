@@ -433,6 +433,11 @@ def test_failed_sweep_clears_the_tab(qtbot, debug_files, monkeypatch, tab, name)
     jobs[-1].run()
     qtbot.waitUntil(lambda: "disk went away" in dlg.status[name].text())
     assert not grid.shown and dlg.applied_results == 2
+    monkeypatch.undo()
+    dlg.tabs.setCurrentIndex(0)
+    dlg.tabs.setCurrentIndex(tab)  # coming back tries again
+    _run(qtbot, dlg, jobs[-1])
+    assert grid.shown and "disk went away" not in dlg.status[name].text()
 
 
 def test_cancelled_job_says_so(qtbot, debug_files):

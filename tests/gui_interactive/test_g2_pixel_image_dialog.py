@@ -121,6 +121,7 @@ def test_failed_read_clears_the_image_and_says_why(qtbot, cube_file, damage):
     dlg.delay_slider.setValue(2)
     qtbot.waitUntil(lambda: "Could not read delay 2" in dlg.status.text())
     assert dlg.image_view.image is None
+    assert not len(dlg.image_view.ui.histogram.item.plot.yData)
     assert dlg.shown_delay is None and not dlg.image_is_current()
     assert "Error in worker" not in dlg.status.text()
 

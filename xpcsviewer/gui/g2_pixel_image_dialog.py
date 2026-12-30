@@ -258,6 +258,7 @@ class G2PixelImageDialog(QtWidgets.QDialog):
     def _show_nothing(self, message: str) -> None:
         # The previous delay must not pass for the one asked for.
         self.image_view.clear()
+        self.image_view.ui.histogram.item.plot.setData([], [])  # clear() keeps it
         self.shown_delay = None
         self.status.setText(message)
 
