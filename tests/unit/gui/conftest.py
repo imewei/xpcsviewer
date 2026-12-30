@@ -4,9 +4,12 @@ import pytest
 
 from xpcsviewer.xpcs_viewer import XpcsViewer
 
+# viewers whose workers did not finish: freeing one waits for them with no timeout
+_held = []
+
 
 @pytest.fixture(scope="module")
-def _module_viewer(qapp):
+def _module_viewer(qapp, destroy_window):
     """Build the real viewer once per module (about 30 s each time)."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(XpcsViewer, "_restore_session", lambda self: None)
@@ -20,7 +23,13 @@ def _module_viewer(qapp):
         }
         yield window, initial
         window.close()
-        window.deleteLater()
+        # deleteLater() alone is never dispatched outside an event loop, and a
+        # live viewer is restyled by every later theme switch in the process
+        if window.thread_pool.waitForDone(5000):
+            # the unit conftest then collects, once the test has let go of it
+            destroy_window(qapp, window)
+        else:
+            _held.append(window)
 
 
 @pytest.fixture
