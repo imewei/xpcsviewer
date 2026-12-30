@@ -2244,7 +2244,12 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         # Convert JAX arrays to NumPy before passing to PyQtGraph (BUG-027)
         set_image(self.pg_qmap, ensure_numpy(image_data), levels=levels)
 
-    def get_selected_rows(self):
+    def get_selected_rows(self) -> list[int]:
+        """Return the target rows that tabs plot and export, ascending.
+
+        The explicitly selected rows, else every target row, else ``[]``. A caller
+        that dispatches work calls this once and keeps the list.
+        """
         selected_index = self.list_view_target.selectedIndexes()
         selected_row = [x.row() for x in selected_index]
         # the selected index is ordered;
