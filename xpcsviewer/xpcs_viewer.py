@@ -2989,7 +2989,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if folder in [None, ""]:
             return
 
-        self.vk.export_saxs_1d(self.pg_saxs, folder)
+        self.vk.export_saxs_1d(self.pg_saxs, folder, rows=self.get_selected_rows())
 
     def _init_twotime_tab(self):
         """Rebuild the two-time tab with a side-panel layout.
