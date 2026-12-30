@@ -155,6 +155,23 @@ def test_curves_with_no_finite_value_are_empty_selection(qtbot):
     assert info["status"] == "empty_selection" and _items(hdl) == []
 
 
+def test_curves_with_only_nan_errors_are_empty_selection(qtbot):
+    hdl = _layout(qtbot)
+    g2mod.pg_plot_stability(
+        hdl,
+        _fake_xf(np.full((2, T.size, 1), 0.1), np.array([1, 2])),
+        None,
+        None,
+        None,
+        t_auto=True,
+    )
+    assert _items(hdl)  # a previous plot is on screen
+    xf = _fake_xf(np.full((2, T.size, 1), np.nan), None)  # finite g2, T > 0
+    info = g2mod.pg_plot_stability(hdl, xf, None, None, None, t_auto=True)
+    assert info["status"] == "empty_selection"
+    assert _items(hdl) == []
+
+
 def test_zero_delay_row_next_to_a_positive_one_is_still_plotted(qtbot):
     hdl = _layout(qtbot)
     info = g2mod.pg_plot_stability(
