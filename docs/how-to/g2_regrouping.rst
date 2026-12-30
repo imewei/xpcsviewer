@@ -109,6 +109,95 @@ A threshold that rejects every pixel of a static bin at some delay is an
 error. The preview fails with a message that names the delay index and the
 static bin.
 
+Check what the settings flag
+----------------------------
+
+**Debug…**, in the **Outlier rejection** group box, shows what the settings
+would flag, without saving anything. It is enabled once you have chosen a Q-map
+and confirmed its registration. It uses **Method**, **Threshold**, **Target**
+and **Min tag count** as they are set, even when **Reject outliers** is off. The
+window is titled ``G2 outlier debug: <file>`` and lists the settings, source and
+Q-map it used.
+
+Later changes in the Regroup dialog do not update the window; press
+**Refresh**. Closing the Regroup dialog closes it. On opening, and on each
+**Refresh**, it reads every delay to count the flags. With ``G2-smooth-bkg`` it
+also reads every delay once to fit the scale, which it then keeps until
+**Refresh**.
+
+It has three tabs.
+
+**Bad pixels**
+   A detector image of the number of delays at which each pixel is flagged.
+   Pixels outside the Q-map's regions are transparent. **Min tag count** hides
+   pixels flagged at fewer delays; it starts at the Regroup dialog's value, or 1
+   if that is 0, and 0 shows every pixel in the regions. It changes only this
+   view. The line below reads
+   ``Flagged at <n> or more of <N> delays: <k> of <m> ROI pixels (<p>%). Maximum count: <c>.``
+
+**Bin sweep**
+   Choose a **Static bin** to see one histogram per delay, 60 per page (turn
+   pages with ◀ and ▶). The last 8 bins viewed are kept; any other bin is read
+   from every delay, which can take seconds on a large detector.
+
+**Delay sweep**
+   Move the **Delay** slider to see one histogram per static bin at that delay,
+   60 per page.
+
+A histogram counts pixels against the tested value: ``G2``, ``G2 / (IP × IF)``,
+or for ``G2-smooth-bkg`` ``G2 / (scale × scattering)²``. The solid line is the
+center and the dashed red line the upper bound; ``G2-smooth-bkg`` has only the
+dashed line, at the threshold. A title such as ``delay=3 n=1200 out=4`` gives
+the pixels tested and the pixels flagged at that delay alone, before any min tag
+count. In the delay sweep it starts with ``bin <label>``.
+
+Missing data is marked, not filled in:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 45 45
+
+   * - Shown
+     - Meaning
+   * - ``n=0`` in a title
+     - The bin has no value to test at that delay (pixels at 0 are not tested).
+   * - ``unchecked`` in a title
+     - ``G2-smooth-bkg`` has no usable scattering reference for the bin.
+   * - ``not finite=<k>`` in a title
+     - ``<k>`` tested values are not finite and are not in the histogram.
+   * - ``Could not count outliers. <reason>``
+     - No tab can be filled.
+   * - ``Could not read bin <label>. <reason>``
+     - The bin sweep failed.
+   * - ``Could not read delay <index>. <reason>``
+     - The delay sweep failed.
+   * - ``No Q-map. Choose one in the Regroup dialog, then select Refresh.``
+     - **Refresh** was pressed while no Q-map was registered.
+
+Look at the pixels of one delay
+-------------------------------
+
+**Pixel image…**, next to **Preview**, shows one delay of the source's
+``unnormalized_G2`` cube as a detector image. It needs no Q-map and shows the
+whole detector. The window is titled ``G2 pixel image: <file>``.
+
+- **Quantity** is ``G2`` (default), ``IP``, ``IF`` or ``g2-per-pixel``, which is
+  ``G2 / (IP × IF)`` pixel by pixel.
+- **Delay** selects the delay, shown as its index and its time in seconds.
+- **Colormap** sets the colors (default ``viridis``).
+- **Auto levels** (on by default) scales the colors to the 1-99 percentile of
+  each image. Dragging the levels on the histogram turns it off and keeps your
+  levels. Choosing another **Quantity** turns it on again.
+
+The line below the image reads, for example, ``G2 at delay 3.`` For
+``g2-per-pixel`` it adds ``<k> pixels invalid, left blank.``: a pixel is invalid
+where ``IP × IF`` is not finite and positive or the ratio is not finite. Values
+that are not finite are left blank in every quantity, and an image with no
+finite value adds ``There is no finite pixel.`` If the data cannot be read or
+shown, the
+image is cleared and the line starts with ``Could not read G2.``,
+``Could not read delay <index>.`` or ``Could not show delay <index>.``
+
 Export file layout
 ------------------
 

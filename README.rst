@@ -22,7 +22,7 @@ Python-based XPCS data analysis and visualization tool.
 
 **Features:**
 
-* G2 correlation analysis across three tabs (g2 view, g2 Fit, g2 Map)
+* G2 correlation analysis across four tabs (g2 view, g2 Fit, g2 Map, g2 Stability)
 * SAXS 1D/2D visualization
 * Two-time correlation analysis
 * Diffusion coefficient extraction (tau-Q analysis)
@@ -34,7 +34,7 @@ Python-based XPCS data analysis and visualization tool.
 
 * Light/dark theme support with system detection
 * Scalable SVG icons with theme-aware coloring
-* Category tab bar grouping 12 analysis tabs
+* Category tab bar grouping 13 analysis tabs
 * Session persistence (resume where you left off)
 * Command palette (Ctrl+Shift+P) for quick access
 * Toast notifications for status updates

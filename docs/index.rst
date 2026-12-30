@@ -15,7 +15,7 @@ At a Glance
    :header-rows: 0
 
    * - **Analysis**
-     - G2 correlation (g2, g2 Fit, g2 Map), SAXS 1D/2D, two-time correlation, stability, diffusion
+     - G2 correlation (g2, g2 Fit, g2 Map, g2 Stability), SAXS 1D/2D, two-time correlation, stability, diffusion
    * - **Fitting**
      - NLSQ 0.6.0 point estimates + NumPyro NUTS Bayesian inference with ArviZ diagnostics
    * - **Backends**
@@ -31,7 +31,7 @@ Key Features
 ------------
 
 **Correlation Analysis**
-   G2 autocorrelation across dedicated tabs (g2 view, g2 Fit, g2 Map), two-time methods,
+   G2 autocorrelation across dedicated tabs (g2 view, g2 Fit, g2 Map, g2 Stability), two-time methods,
    SAXS 1D/2D visualization, sample stability monitoring, and diffusion coefficient extraction
 
 **Fitting Pipeline**

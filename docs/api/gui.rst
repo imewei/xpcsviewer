@@ -189,7 +189,7 @@ Category Tab Bar
 Visual tab grouping with category separators.
 
 Overlays painted separator lines between logical tab groups (Scattering,
-Correlation, Utilities) so users can visually parse the 12-tab interface.
+Correlation, Utilities) so users can visually parse the 13-tab interface.
 
 .. automodule:: xpcsviewer.gui.widgets.category_tab_bar
    :members:

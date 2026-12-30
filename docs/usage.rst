@@ -130,11 +130,115 @@ Analysis Tabs
    * - Qmap
      - Q-space mapping visualization
    * - Average
-     - File averaging tools for batch processing
+     - File averaging tools for batch processing (see `Averaging partial g2`_)
    * - Mask Editor
      - Mask creation, Q-map generation, and Q-binning (see :doc:`how-to/mask_editor_guide`)
    * - Metadata
      - Dataset information and parameters
+   * - g₂ Stability
+     - g2 of each segment of one file (see `g₂ Stability tab`_)
+
+g₂ Stability tab
+~~~~~~~~~~~~~~~~
+
+Some result files hold, besides the g2 of the whole run, one g2 curve for each
+segment of the run: the partial g2, stored as
+``/xpcs/multitau/normalized_g2_partial`` or under the earlier name
+``normalized_g2_segments``. The **g₂ Stability** tab, the last tab, overlays
+these curves, so you can see whether the sample changed during the measurement.
+
+The tab shows one file: the first multi-tau file among the files selected in the
+Target list, or, with nothing selected, the first multi-tau file in the list.
+The status bar names it. The tab is disabled for two-time format files.
+
+Each curve is named ``segment <label>``, with the label as the file stores it.
+In files written by boost_corr the label is the number of frames in the segment.
+A file without labels gives ``segment 0 (unlabeled)``,
+``segment 1 (unlabeled)`` and so on. The curves are g2 against the delay tau in
+seconds, on a logarithmic axis, with the file's partial errors as error bars.
+
+.. list-table::
+   :widths: 20 60
+   :header-rows: 1
+
+   * - Control
+     - What it does
+   * - ``q:``, ``t (s):``, ``g2:``
+     - Minimum and maximum of the q bins, delays and vertical axis shown. All
+       three start on **auto**; clear **auto** to type a range.
+   * - **Plot type**
+     - ``multiple`` (default): one panel per q bin, one curve per segment.
+       ``single``: one panel per segment, one curve per q bin.
+       ``single-combined``: every curve in one panel.
+   * - **show labels**
+     - Adds a legend to each panel.
+   * - **Columns**
+     - Number of panel columns (default 4).
+   * - **Offset**
+     - Raises each segment's curve by this much above the one before it, to
+       separate curves that lie on each other (default 0).
+   * - **Marker size**
+     - Size of the points (default 5).
+   * - **Update**
+     - Draws the plot again.
+
+**Columns**, **Offset**, **show labels** and **Plot type** take effect at once
+(**Columns** and **Offset** when you finish editing). The three ranges, their
+**auto** boxes and **Marker size** take effect when you press **Update**.
+**Update** always redraws. Clicking a file in the Target list, or switching back
+to the tab, redraws only if something changed.
+
+The status bar says what happened. Except when the curves are drawn, the plot is
+left empty.
+
+.. list-table::
+   :widths: 45 45
+   :header-rows: 1
+
+   * - Status bar
+     - Meaning
+   * - ``g2 stability: no Multitau file selected``
+     - There is no multi-tau file to show.
+   * - ``<file>: no partial g2 (segments) in this file``
+     - The file holds no partial g2. An average whose partial g2 was left out
+       (see `Averaging partial g2`_) reads the same.
+   * - ``<file>: partial g2 unusable: <reason>``
+     - The partial data does not fit the file, for example its shape differs
+       from that of g2 or the number of labels from the number of segments.
+   * - ``<file>: no plottable data in the selected ranges``
+     - The q or delay range, or the data itself, leaves no point to draw. Only
+       finite values at positive delays can be drawn.
+   * - ``segments of <file>``
+     - The curves are drawn. ``; no error data`` is added when the file has no
+       partial errors (no error bars are drawn), and ``; unlabeled segments``
+       when it has no labels.
+   * - ``Error plotting g2 stability: <reason>``
+     - Drawing failed for another reason; see the log.
+
+Averaging partial g2
+~~~~~~~~~~~~~~~~~~~~
+
+When the **Average** tab averages g2, it also averages the partial g2 curves,
+segment by segment, with the errors combined in quadrature like those of g2.
+The average has partial g2 only if every file that goes into it
+
+- has partial curves and partial errors that fit its own g2,
+- has the same number of segments, and
+- has the same segment labels, or no file has labels.
+
+Otherwise the output has no partial g2 at all. g2 itself is still averaged, and
+no file is left out of the average for this reason. Segments are averaged in
+their stored order. When no file has labels, the log warns
+``partial g2 averaged by segment position: inputs carry no labels``.
+
+The log (**Help → View Logs**) may also show:
+
+- ``partial g2 left out: segment labels differ between <first> and <file>``
+- ``partial g2 of <file> left out: <reason>``
+- ``partial g2 is not in every input; leaving it out``
+
+If the first file of the average has no partial curves or no partial errors, the
+output has none and the log may not mention it.
 
 CLI Usage
 =========
