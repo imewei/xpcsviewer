@@ -15,7 +15,7 @@ import pytest
 from xpcsviewer.fileIO.qmap_utils import QMap
 from xpcsviewer.fitting import legacy
 from xpcsviewer.utils.memory_manager import MemoryPressure, get_memory_manager
-from xpcsviewer.xpcs_file import XpcsFile
+from xpcsviewer.xpcs_file import MemoryMonitor, XpcsFile
 
 pytestmark = pytest.mark.unit
 
@@ -138,7 +138,11 @@ def test_get_g2_stability_data_empty_q_selection_returns_empty_columns():
     assert g2_err is None
 
 
-def test_fit_g2_with_empty_q_selection_raises_clear_error():
+def test_fit_g2_with_empty_q_selection_raises_clear_error(monkeypatch):
+    # on a nearly full machine fit_g2 clears caches, which the stub cannot do
+    monkeypatch.setattr(
+        MemoryMonitor, "is_memory_pressure_high", lambda threshold=0.85: False
+    )
     xf = _multitau_stub(_cache_prefix="r2_35", _memory_manager=_DictCache())
     bounds = np.array([[0.0, 1e-3, 0.5, 0.9], [1.0, 10.0, 2.0, 1.1]])
     with pytest.raises(ValueError, match="no Q bins"):
