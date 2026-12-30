@@ -26,6 +26,21 @@ def test_negative_product_is_nan_and_counted():
     assert img[0, 1] == 1.0
 
 
+@pytest.mark.parametrize(
+    ("g2", "intensity"),
+    [(np.nan, 1.0), (1e308, 1e-10)],
+    ids=["nan_g2", "quotient_overflow"],
+)
+def test_non_finite_ratio_over_a_valid_product_is_nan_and_counted(g2, intensity):
+    ch = np.ones((3, 2, 2))
+    ch[:, 0, 0] = g2, intensity, intensity
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        img, bad = pixel_g2_image(ch, "g2-per-pixel")
+    assert bad == 1 and np.isnan(img[0, 0])
+    assert img[0, 1] == 1.0
+
+
 def test_raw_channel_is_returned_as_float64():
     ch = np.arange(12, dtype=np.int16).reshape(3, 2, 2)
     img, bad = pixel_g2_image(ch, "IP")
