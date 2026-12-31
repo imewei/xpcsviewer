@@ -16,7 +16,12 @@ import pyqtgraph as pg
 import pytest
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
-from xpcsviewer.plothandler.view_utils import MIN_ZOOM, clip_pan, set_image
+from xpcsviewer.plothandler.view_utils import (
+    MIN_ZOOM,
+    _image_geometry,
+    clip_pan,
+    set_image,
+)
 
 Qt = QtCore.Qt
 SHAPES = [(100, 100), (10, 100), (100, 10), (30, 600), (600, 30)]
@@ -728,3 +733,27 @@ def test_other_views_keep_free_zoom_in_and_pan(qtbot):
     view.autoRange()
     _wheel(view, notches=+60)
     assert min(spans(view)) < 1
+
+
+def test_zoom_in_floor_on_a_rotated_rectangular_image(image_view_100x50):
+    # as SAXS-2D shows a detector image turned by 90 degrees
+    turned = QtGui.QTransform(0, 1, -1, 0, 50, 0)
+    set_image(
+        image_view_100x50, np.zeros((50, 100)), transform=turned, bounded_pan=True
+    )
+    pe()
+    _wheel(image_view_100x50, notches=+60)
+    assert min(spans(image_view_100x50)) == pytest.approx(4, rel=1e-6)
+
+
+def test_set_image_without_bounded_pan_lifts_the_limits(image_view_100x50):
+    set_image(image_view_100x50, np.zeros((50, 100)), autoRange=True)
+    pe()
+    vbof(image_view_100x50).translateBy(x=1e6, y=0)
+    assert vbof(image_view_100x50).viewRange()[0][0] > 1e5
+
+
+def test_non_finite_image_position_gives_no_bounds(image_view_100x50):
+    item = image_view_100x50.getImageItem()
+    item.mapRectToParent = lambda rect: QtCore.QRectF(math.inf, 0, 100, 50)
+    assert _image_geometry(item) is None
