@@ -4788,7 +4788,6 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         - Validates fitting parameters and bounds before processing
         """
         p = self.check_g2_number()
-        bounds, fit_flag, fit_func = self.check_g2_fitting_number()
 
         kwargs = {
             "num_col": self.sb_g2_column.value(),
@@ -4797,17 +4796,15 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "show_label": self.g2_show_label.isChecked(),
             "plot_type": self.g2_plot_type.currentText(),
             "q_range": self._g2_q_range(),
-            "t_range": (p[2], p[3]),
+            # a plot rewrites the boxes under auto: not part of the request
+            "t_range": None if self.g2_tauto.isChecked() else (p[2], p[3]),
             "y_range": (p[4], p[5]),
             "y_auto": self.g2_yauto.isChecked(),
             "q_auto": self.g2_qauto.isChecked(),
             "t_auto": self.g2_tauto.isChecked(),
             "rows": self.get_selected_rows(),
-            "bounds": bounds,
-            "fit_flag": fit_flag,
             "marker_size": self.g2_marker_size.value(),
             "subtract_baseline": self.g2_sub_baseline.isChecked(),
-            "fit_func": fit_func,
             "robust_fitting": True,  # Always use robust sequential fitting for better reliability
         }
         if dryrun:
