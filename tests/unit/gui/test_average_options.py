@@ -248,3 +248,17 @@ def test_an_unchanged_list_reports_the_same_files(viewer_with_files):
     first = viewer_with_files._refresh_average_options(force=True)
     assert [os.path.basename(path) for path in first] == ["b.hdf"]
     assert viewer_with_files._refresh_average_options() == first
+
+
+@pytest.mark.parametrize("on_average", [False, True])
+def test_reload_checks_a_replaced_file_again(viewer_with_files, tmp_path, on_average):
+    v = viewer_with_files
+    v.init_average()
+    assert not v.bx_avg_G2IPIF.isEnabled()
+    v.tabWidget.setCurrentIndex(_tab_index("average" if on_average else "g2"))
+    clear_connection_pool()
+    (tmp_path / "b.hdf").unlink()
+    _file_with_g2(tmp_path, GOOD_G2, "b.hdf")
+    v.reload_source()
+    v.tabWidget.setCurrentIndex(_tab_index("average"))
+    assert v.bx_avg_G2IPIF.isEnabled()

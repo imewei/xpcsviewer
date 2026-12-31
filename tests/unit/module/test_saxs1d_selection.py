@@ -238,3 +238,9 @@ def test_export_with_nothing_loadable_fails(kernel3, hdl, tmp_path):
     break_file(kernel3, 1)
     with pytest.raises(ValueError, match="0/1"):
         kernel3.export_saxs_1d(hdl.pg, str(tmp_path), rows=[1])
+
+
+@pytest.mark.parametrize("rows", [1, iter([0, 1])])
+def test_rows_may_be_one_row_or_an_iterator(kernel3, rows):
+    break_file(kernel3, 1)
+    assert list(kernel3._saxs1d_eligible(rows)[1]) == ["b.h5"]
