@@ -37,6 +37,13 @@ class StubKernel(file_locator.FileLocator):
     def plot_g2(self, **kwargs):
         return [[0.01]], self.delays
 
+    def get_xf_list(self, *args, **kwargs):
+        files = super().get_xf_list(*args, **kwargs)
+        return files or [
+            SimpleNamespace(atype=["Multitau"], t_el=delays, fname=None, qmap=None)
+            for delays in getattr(self, "delays", [])
+        ]
+
     def plot_saxs_2d(self, **kwargs):
         pass
 

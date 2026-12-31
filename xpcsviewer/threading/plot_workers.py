@@ -189,13 +189,7 @@ class G2PlotWorker(BaseAsyncWorker):
         plot_data = {
             "q": q,
             "tel": tel,
-            "fit_delay_extent": g2mod.get_positive_delay_extent(
-                [
-                    xf.t_el
-                    for xf in xf_list
-                    if "Multitau" in xf.atype and getattr(xf, "t_el", None) is not None
-                ]
-            ),
+            "fit_delay_extent": g2mod.fit_delay_extent(xf_list),
             "g2": g2,
             "g2_err": g2_err,
             "labels": labels,

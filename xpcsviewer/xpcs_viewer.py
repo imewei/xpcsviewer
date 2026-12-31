@@ -4891,7 +4891,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         t_auto = self.g2_tauto.isChecked()
 
         extent = g2mod.get_positive_delay_extent(tel)
-        self._initialize_g2_fit_bounds(extent)
+        self._initialize_g2_fit_bounds(
+            g2mod.fit_delay_extent(self.vk.get_xf_list(self.get_selected_rows()))
+        )
 
         if t_auto and extent is not None:
             t_min, t_max = extent

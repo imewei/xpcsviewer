@@ -1658,3 +1658,27 @@ def test_g2_export_leaves_out_a_file_without_g2_columns(viewer3, tmp_path):
     assert left_out == {files[1].label: "no g2 data for any Q bin"}
     names = sorted(p.name for p in out.glob("*_g2_data.txt"))
     assert len(names) == 2 and not any(n.startswith("b") for n in names)
+
+
+@pytest.mark.parametrize("worker", [False, True])
+def test_the_first_fit_bounds_come_from_the_files_that_can_be_fitted(
+    open_folder, tmp_path, qtbot, monkeypatch, worker
+):
+    _twotime_only(tmp_path / "a.hdf", [0.01, 0.02])
+    _decaying_file(tmp_path, "b.hdf")
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    twotime, fitted = viewer.vk.get_xf_list()
+    twotime.c2_delay = np.asarray([1e-3, 1e-2, 1.0, 1e2, 1e6])
+    extents = []
+    monkeypatch.setattr(viewer, "_initialize_g2_fit_bounds", extents.append)
+    if worker:
+        kernel = AsyncViewerKernel(viewer.vk, SimpleNamespace(start=lambda w: w.run()))
+        kernel.plot_ready.connect(viewer.on_async_plot_ready)
+        viewer.async_vk = kernel
+    try:
+        viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
+        _select(viewer, [0, 1])
+        qtbot.waitUntil(lambda: bool(extents))
+    finally:
+        viewer.async_vk = None
+    assert set(extents) == {(fitted.t_el.min(), fitted.t_el.max())}
