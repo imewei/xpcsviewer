@@ -242,3 +242,9 @@ def test_g2_of_a_type_h5py_cannot_read_counts_as_lacking(tmp_path):
             group.id, os.path.basename(K["G2"]).encode(), h5py.h5t.UNIX_D32LE, space
         )
     assert xv._targets_lacking_g2([path]) == [path]
+
+
+def test_an_unchanged_list_reports_the_same_files(viewer_with_files):
+    first = viewer_with_files._refresh_average_options(force=True)
+    assert [os.path.basename(path) for path in first] == ["b.hdf"]
+    assert viewer_with_files._refresh_average_options() == first
