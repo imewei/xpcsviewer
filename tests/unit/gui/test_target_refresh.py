@@ -20,6 +20,7 @@ from xpcsviewer.fileIO.hdf_reader import clear_connection_pool
 from xpcsviewer.gui.qt_compat import QtCore, QtWidgets
 from xpcsviewer.helper.listmodel import ListDataModel
 from xpcsviewer.threading.async_kernel import AsyncViewerKernel
+from xpcsviewer.xpcs_viewer import _same_g2_fit
 
 
 class _Count:
@@ -999,3 +1000,54 @@ def test_a_g2_fit_names_the_file_it_leaves_out(two_axes):
     two_axes.refit_g2()
     message = two_axes.statusbar.currentMessage()
     assert "left out" in message and "b (" in message
+
+
+def test_a_failed_g2_fit_of_other_bins_is_another_fit():
+    fit = {
+        "fit_func": "single",
+        "q_val": np.array([0.01]),
+        "t_el": np.array([0.1, 0.2]),
+        "fit_val": np.full((1, 2, 4), np.nan),
+    }
+    assert _same_g2_fit(fit, {**fit, "fit_val": fit["fit_val"].copy()})
+    assert not _same_g2_fit(fit, {**fit, "q_val": np.array([0.02])})
+    assert not _same_g2_fit(fit, {**fit, "t_el": np.array([0.1, 0.3])})
+
+
+def test_diffusion_reads_the_q_range_as_g2_fit_does(open_folder, tmp_path, monkeypatch):
+    """A two-time file on 1/nm comes first; the fitted file is on 1/A."""
+    _write_twotime(tmp_path / "a.hdf", [0.01, 0.02])
+    with h5py.File(tmp_path / "a.hdf", "a") as f:
+        del f["/xpcs/multitau"]
+        if K["map_units"] in f:
+            del f[K["map_units"]]
+        f[K["map_units"]] = np.array([b"1/nm", b"deg"])
+    _file_with_g2(tmp_path, GOOD_G2, "b.hdf")
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    viewer.g2_qauto.setChecked(False)
+    viewer.g2_qmin.setValue(0.005)
+    viewer.g2_qmax.setValue(0.015)  # one of the two bins, in 1/A
+    _select(viewer, [0, 1])
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+    viewer.refit_g2()
+    (fitted_file,) = viewer.vk.get_xf_list(filter_atype="Multitau")
+    before = fitted_file.fit_summary
+    assert before["q_val"].size == 1
+    viewer.tabWidget.setCurrentIndex(_tab_index("diffusion"))
+    _diffusion_fit(viewer, monkeypatch)
+    assert fitted_file.fit_summary is not before  # fitted again
+    assert np.array_equal(fitted_file.fit_summary["q_val"], before["q_val"])
+
+
+def test_a_g2_map_bin_that_cannot_be_drawn_clears_the_tab(viewer3, qtbot, monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("bad profile")
+
+    viewer3.tabWidget.setCurrentIndex(_tab_index("g2_map"))
+    _select(viewer3, [0])
+    qtbot.wait(20)  # the redraw for the selection
+    assert viewer3.pg_g2map_profile.listDataItems()
+    monkeypatch.setattr(viewer3.vk, "plot_g2map_profile", fail)
+    viewer3.spinBox_g2map_qbin.setValue(1)
+    assert not viewer3.pg_g2map_profile.listDataItems()
+    assert "bad profile" in viewer3.statusbar.currentMessage()

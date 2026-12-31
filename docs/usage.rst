@@ -153,7 +153,8 @@ several files uses the whole list, and a tab that shows one file, such as
 SAXS 2D or Q-Map, uses the first one.
 
 A fit on the **g₂ Fit** or **Diffusion** tab belongs to the files it was made
-from. When the tab is shown with other files selected, the fit is cleared; press
+from. When the tab is shown with other files selected, with the files in another
+order, or after a new g₂ fit replaced the one used, the fit is cleared; press
 the fit button again to fit the new selection.
 
 **SAXS 1D** draws the selected files only, and its export writes the same files.

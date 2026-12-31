@@ -25,7 +25,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- g₂ Fit and Diffusion: a shown fit is cleared when other files are selected, instead of staying next to files it does not belong to
+- g₂ Fit and Diffusion: a shown fit is cleared when other files are selected, their order changes, or a new g₂ fit replaces the one it shows or was made from
 - g₂ and Diffusion export: the status bar names each selected file that was not exported, and why
 - A tab that cannot draw the selected files (unreadable, without the data the tab shows, or a plot that fails) is cleared and the status bar says why; it used to keep the previous plot
 - g₂ Fit: the lower limit of `f` in the double-exponential fit can be set below 0.501, down to 0; the default is unchanged
