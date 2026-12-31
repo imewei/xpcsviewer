@@ -35,6 +35,17 @@ def row_major() -> Iterator[None]:
     pg.setConfigOptions(imageAxisOrder=old)
 
 
+@pytest.fixture(autouse=True)
+def destroy_views() -> Iterator[None]:
+    """Free each test's views: later theme switches restyle every live widget."""
+    yield  # by now pytest-qt has called deleteLater(), which only an event loop runs
+    for widget in QtWidgets.QApplication.topLevelWidgets():
+        if isinstance(widget, (pg.ImageView, QtWidgets.QSplitter)):
+            QtCore.QCoreApplication.sendPostedEvents(
+                widget, QtCore.QEvent.Type.DeferredDelete
+            )
+
+
 @pytest.fixture
 def no_rate_limit() -> Iterator[None]:
     # pyqtgraph's default 100 Hz limit drops closely spaced offscreen moves.
