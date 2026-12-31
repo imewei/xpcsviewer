@@ -1048,8 +1048,8 @@ def test_diffusion_reads_the_q_range_as_g2_fit_does(open_folder, tmp_path, monke
     _file_with_g2(tmp_path, GOOD_G2, "b.hdf")
     viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
     viewer.g2_qauto.setChecked(False)
-    viewer.g2_qmin.setValue(0.005)
-    viewer.g2_qmax.setValue(0.015)  # one of the two bins, in 1/A
+    viewer.g2_qmin.setValue(0.05)
+    viewer.g2_qmax.setValue(0.15)  # one of the two bins, in 1/nm like the g2 plot
     _select(viewer, [0, 1])
     viewer.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
     viewer.refit_g2()
@@ -1538,3 +1538,89 @@ def test_the_highlight_follows_the_bin_not_the_layout(open_folder, tmp_path):
         assert ["q=0.04000" in title for title in _marked_panels(viewer)] == [True]
     finally:
         viewer.sb_g2_column.setValue(columns)
+
+
+def _in_nm(path):
+    with h5py.File(path, "r+") as f:
+        if K["map_units"] in f:
+            del f[K["map_units"]]
+        f[K["map_units"]] = [b"1/nm", b"deg"]
+
+
+def test_a_fit_reads_the_q_range_in_the_unit_of_the_g2_plot(open_folder, tmp_path):
+    """The first file sets the unit of the Q boxes, even if it cannot be fitted."""
+    _twotime_only(tmp_path / "a.hdf", [0.1, 0.2])
+    _in_nm(tmp_path / "a.hdf")
+    _decaying_file(tmp_path, "b.hdf")  # 0.01 and 0.02 in inverse Angstrom
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    viewer.g2_qauto.setChecked(False)
+    viewer.g2_qmin.setValue(0.15)
+    viewer.g2_qmax.setValue(0.25)
+    _fit_message(viewer, [0, 1])
+    fitted = viewer.vk.get_xf_list([1])[0]
+    np.testing.assert_allclose(fitted.fit_summary["q_val"], [0.02])
+    # Diffusion takes the same range: the shown fit is used, not made again
+    shown = fitted.fit_summary
+    viewer.tabWidget.setCurrentIndex(_tab_index("diffusion"))
+    viewer.plot_diffusion()
+    assert fitted.fit_summary["fit_val"] is shown["fit_val"]
+
+
+def test_the_bayesian_bin_control_follows_file_and_range(open_folder, tmp_path, qtbot):
+    _twotime_only(tmp_path / "a.hdf", [0.01, 0.02, 0.03, 0.04])
+    _decaying_file(tmp_path, "b.hdf")
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    viewer.g2_plot_type.setCurrentIndex(viewer.g2_plot_type.findText("multiple"))
+    control = viewer.sb_g2_bayesian_qidx
+    _fit_message(viewer, [0, 1])
+    assert control.maximum() == 3  # the bins of a.hdf, which the fit uses
+    _fit_message(viewer, [1])
+    qtbot.wait(20)  # the redraw for the selection
+    assert control.maximum() == 1
+    control.setValue(1)
+    try:
+        viewer._on_g2_qbin_changed(1)
+        assert ["q=0.02000" in title for title in _marked_panels(viewer)] == [True]
+        viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
+        viewer.g2_qauto.setChecked(False)
+        viewer.g2_qmin.setValue(0.005)
+        viewer.g2_qmax.setValue(0.015)
+        viewer.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+        assert (control.maximum(), control.value()) == (0, 0)
+        assert ["q=0.01000" in title for title in _marked_panels(viewer)] == [True]
+        # the same position is another bin after the range moved
+        viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
+        viewer.g2_qmax.setValue(0.025)
+        viewer.g2_qmin.setValue(0.015)
+        viewer.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+        assert control.value() == 0
+        assert ["q=0.02000" in title for title in _marked_panels(viewer)] == [True]
+    finally:
+        control.setValue(0)
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_a_bayesian_fit_takes_every_delay_under_auto(
+    open_folder, tmp_path, monkeypatch, batch
+):
+    """The delay boxes can be those of a file plotted before."""
+    _decaying_file(tmp_path, "a.hdf")
+    viewer = open_folder(tmp_path, ["a.hdf"])
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+    _select(viewer, [0])
+    viewer.g2_tauto.setChecked(True)
+    viewer.g2_tmin.setText("1")
+    viewer.g2_tmax.setText("10")
+    ranges = []
+    get_data = g2mod.get_data
+
+    def spy(files, q_range=None, t_range=None):
+        ranges.append(t_range)
+        return get_data(files, q_range=q_range, t_range=t_range)
+
+    monkeypatch.setattr(g2mod, "get_data", spy)
+    if batch:
+        assert viewer._extract_g2_all_for_bayesian()["t_range"] is None
+    else:
+        assert viewer._extract_g2_for_bayesian() is not None
+    assert ranges == [None]

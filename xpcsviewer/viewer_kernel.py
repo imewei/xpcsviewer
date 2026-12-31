@@ -823,6 +823,13 @@ class ViewerKernel(FileLocator):
         if xf_list:
             g2_module = self.get_module("g2mod")
             used_q = g2_module.effective_q_range(kwargs.get("q_auto"), q_range)
+            # the Q boxes are in the unit of the first file, fitted or not
+            boxes = xf_list if atype is None else self.get_xf_list(rows=rows)
+            shown = g2_module._shared_q_axis(boxes)
+            if used_q is not None:
+                q_range = used_q = g2_module.q_range_in_file_unit(
+                    xf_list[0], used_q, shown
+                )
             used_t = None if kwargs.get("t_auto") else t_range
             left_out = g2_module.left_out_files(
                 xf_list,
@@ -841,6 +848,9 @@ class ViewerKernel(FileLocator):
                 why += "; no new fit was made." if atype else "."
                 raise self._all_left_out(why, left_out)
             q, tel, *_unused = g2_module.get_data(xf_list)
+            own = map_axis(getattr(xf_list[0], "qmap", None), 0)
+            if own != shown and axis_mismatch(own, shown) is None:
+                q = [convert_q(q_file, own[1], shown[1]) for q_file in q]
             return q, tel
         return None, None
 

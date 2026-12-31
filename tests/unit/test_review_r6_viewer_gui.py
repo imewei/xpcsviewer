@@ -398,6 +398,7 @@ def bayes_env(qtbot, monkeypatch, tmp_path):
 
 
 def _set_g2_range(view, tmin, tmax, qmin=0.0, qmax=0.5):
+    view.g2_tauto.setChecked(False)  # a typed delay range
     for name, val in {
         "g2_qmin": qmin,
         "g2_qmax": qmax,

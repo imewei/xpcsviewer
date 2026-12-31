@@ -2582,6 +2582,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             f"Using {'async' if use_async else 'sync'} plotting for {tab_name}"
         )
 
+        if tab_name == "g2_fitting":  # the file or the Q range can be another now
+            self._sync_g2_qbin()
         if use_async:
             self.update_plot_async(tab_name)
         else:
@@ -4447,7 +4449,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
             # CRITICAL FIX: Force fresh G2 fitting first, then tau-q fitting
             # This ensures tau-q gets fresh G2 results as input
-            # the files g2 Fit takes: the first one sets the unit of the Q range
+            # the files g2 Fit takes
             rows = self.get_selected_rows()
             xf_list = self.vk.get_xf_list(rows, filter_atype="Multitau")
 
@@ -4466,7 +4468,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             g2_t_range = (
                 None if self.g2_tauto.isChecked() else (g2_params[2], g2_params[3])
             )
-            shared = g2mod._shared_q_axis(xf_list) if xf_list else None
+            shared = (
+                g2mod._shared_q_axis(self.vk.get_xf_list(rows)) if xf_list else None
+            )
             refits, not_refitted = [], {}
             for xf in xf_list:
                 if not (hasattr(xf, "fit_summary") and xf.fit_summary is not None):
@@ -4881,12 +4885,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if len(qd_per_file) == 0 or len(tel) == 0:
             return
 
-        # Update Bayesian Q-index spinbox range.
-        # qd_per_file is a list of per-file Q-arrays; use the first file's array length
-        # to get the actual number of Q-bins.
-        if hasattr(self, "sb_g2_bayesian_qidx") and len(qd_per_file) > 0:
-            num_qbins = len(qd_per_file[0])
-            self.sb_g2_bayesian_qidx.setMaximum(max(num_qbins - 1, 0))
+        self._sync_g2_qbin()
 
         q_auto = self.g2_qauto.isChecked()
         t_auto = self.g2_tauto.isChecked()
@@ -6059,7 +6058,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         p = self.check_g2_number()
         q_range = self._g2_q_range()
-        t_range = (p[2], p[3])
+        t_range = None if self.g2_tauto.isChecked() else (p[2], p[3])
 
         result = g2mod.get_data(xf_list, q_range=q_range, t_range=t_range)
         if result[0] is False or len(result[0]) == 0:
@@ -6129,11 +6128,22 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return None
         return bins
 
-    def _on_g2_qbin_changed(self, q_idx):
+    def _sync_g2_qbin(self) -> None:
+        """Fit the Q-bin control to the bins the Bayesian fits take: those of the
+        first selected file in the Q range."""
+        table = self._g2_bin_table()
+        control = self.sb_g2_bayesian_qidx
+        with QtCore.QSignalBlocker(control):
+            control.setMaximum(max(len(table[1]) - 1, 0) if table else 0)
+        self._on_g2_qbin_changed(control.value(), picked=False)
+
+    def _on_g2_qbin_changed(self, q_idx, picked=True):
         """Handle Q-bin spinbox value change in g2 fitting tab.
 
         Updates button labels, highlights the subplot, shows Q-value
-        in the status bar, and refreshes the diagnosis window.
+        in the status bar, and refreshes the diagnosis window. ``picked`` is
+        False when the bins changed, not the control: no message then, and no
+        highlight before the user has picked a bin.
         """
         # 1. Update button labels to reflect the selected Q-bin.
         #    This provides immediate, visible confirmation that the
@@ -6148,7 +6158,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.btn_g2_diagnosis.setText(f"Diagnosis Q-{q_idx} (no fit)")
 
         # 2. Highlight subplot (works even without file selection)
-        highlighted = self._highlight_g2_subplot(q_idx)
+        self._g2_qbin_picked = picked or getattr(self, "_g2_qbin_picked", False)
+        highlighted = self._g2_qbin_picked and self._highlight_g2_subplot(q_idx)
 
         # 3. Show Q-value in status bar
         # The spinbox addresses a position in the current Q range: name the
@@ -6161,7 +6172,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             axis_name, axis_unit = self._g2_first_axis()
             q_label = f"{axis_name} = {q_bin:.4g} {axis_unit} ({label})"
 
-        if q_label:
+        if not picked:
+            pass
+        elif q_label:
             self.statusbar.showMessage(f"Q-bin {q_idx}: {q_label}", 3000)
         elif not highlighted:
             self.statusbar.showMessage(
@@ -6432,7 +6445,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         p = self.check_g2_number()
         q_range = self._g2_q_range()
-        t_range = (p[2], p[3])
+        t_range = None if self.g2_tauto.isChecked() else (p[2], p[3])
 
         result = g2mod.get_data(xf_list, q_range=q_range, t_range=t_range)
         if result[0] is False or len(result[0]) == 0:
