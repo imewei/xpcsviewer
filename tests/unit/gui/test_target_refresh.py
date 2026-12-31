@@ -948,3 +948,54 @@ def test_g2_export_names_what_it_wrote_of_a_failed_file(viewer3, tmp_path):
     left_out = viewer3.vk.export_g2(str(out), [0])
     assert (out / "a_g2_data.txt").is_file()
     assert "only a_g2_data.txt was written" in left_out["a"]
+
+
+def test_a_g2_fit_goes_when_a_diffusion_fit_replaced_it(viewer3, qtbot, monkeypatch):
+    tab = _tab_index("g2_fitting")
+    viewer3.tabWidget.setCurrentIndex(tab)
+    _select(viewer3, [0])
+    shown = _g2_fit(viewer3)
+    fit_func = viewer3.g2_fitting_function
+    fit_func.setCurrentIndex(1 - fit_func.currentIndex())
+    viewer3.tabWidget.setCurrentIndex(_tab_index("diffusion"))
+    _diffusion_fit(viewer3, monkeypatch)
+    viewer3.tabWidget.setCurrentIndex(tab)
+    qtbot.wait(20)
+    assert not shown()  # an export would write the other fit
+
+
+def test_the_plot_button_records_what_it_drew(viewer3, qtbot, monkeypatch):
+    drawn = []
+    draw = viewer3.vk.plot_g2
+    monkeypatch.setattr(
+        viewer3.vk,
+        "plot_g2",
+        lambda **kwargs: drawn.append(kwargs["marker_size"]) or draw(**kwargs),
+    )
+    size = viewer3.g2_marker_size
+    size.setValue(5)
+    viewer3.tabWidget.setCurrentIndex(_tab_index("g2"))
+    _select(viewer3, [0])
+    qtbot.wait(20)
+    drawn.clear()
+
+    def come_back():
+        viewer3.tabWidget.setCurrentIndex(_tab_index("saxs_1d"))
+        viewer3.tabWidget.setCurrentIndex(_tab_index("g2"))
+        qtbot.wait(20)
+
+    size.setValue(6)
+    viewer3.pushButton_4.click()
+    come_back()
+    assert drawn == [6]  # not drawn twice
+    size.setValue(5)
+    come_back()
+    assert drawn == [6, 5]  # not taken for the plot before the button
+
+
+def test_a_g2_fit_names_the_file_it_leaves_out(two_axes):
+    two_axes.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+    _select(two_axes, [0, 1])
+    two_axes.refit_g2()
+    message = two_axes.statusbar.currentMessage()
+    assert "left out" in message and "b (" in message
