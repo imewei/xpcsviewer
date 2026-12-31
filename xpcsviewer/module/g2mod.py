@@ -67,12 +67,20 @@ def get_positive_delay_extent(
 
 
 def fit_delay_extent(xf_list) -> tuple[float, float] | None:
-    """The delay extrema of the files that can be fitted, for the tau bounds."""
+    """The delay extrema of the files that can be fitted, for the tau bounds.
+
+    ``xf_list`` is the whole selection: its first file sets the Q axis.
+    """
+    if not xf_list:
+        return None
+    shared = _shared_q_axis(xf_list)
     return get_positive_delay_extent(
         [
             xf.t_el
             for xf in xf_list
-            if "Multitau" in xf.atype and getattr(xf, "t_el", None) is not None
+            if "Multitau" in xf.atype
+            and getattr(xf, "t_el", None) is not None
+            and not axis_mismatch(map_axis(getattr(xf, "qmap", None), 0), shared)
         ]
     )
 

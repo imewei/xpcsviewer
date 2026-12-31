@@ -645,6 +645,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         # (import, or loss of the override by a reload): part of every plot request.
         self._display_partition_version = 0
         self._g2_fit_bounds_initialized = False
+        self._g2_untouched_bounds = (self.g2_bmin.value(), self.g2_bmax.value())
 
         # list widget models
         self.source_model = None
@@ -2156,6 +2157,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             },
         )
         self._initialize_g2_fit_bounds(result.get("fit_delay_extent"))
+        self._show_auto_g2_ranges(q, tel)
         # a file on another Q axis is not drawn: say so where the user looks
         self.vk.report_left_out("G2", result.get("left_out"))
         logger.info("G2 plot applied successfully from async worker result")
@@ -4849,6 +4851,21 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.tree = worker.get_pg_tree()
         self.tree.show()
 
+    def _prepare_g2_fit_bounds(self) -> None:
+        """Before a fit that no g2 plot came before: tau bounds from the data,
+        unless the user typed some."""
+        from .module import g2mod
+
+        if self._g2_fit_bounds_initialized or not self.vk:
+            return
+        bounds = (self.g2_bmin.value(), self.g2_bmax.value())
+        if bounds != self._g2_untouched_bounds:
+            self._g2_fit_bounds_initialized = True
+            return
+        self._initialize_g2_fit_bounds(
+            g2mod.fit_delay_extent(self.vk.get_xf_list(self.get_selected_rows()))
+        )
+
     def _initialize_g2_fit_bounds(self, extent: tuple[float, float] | None) -> None:
         if not self._g2_fit_bounds_initialized and extent is not None:
             t_min, t_max = extent
@@ -4883,14 +4900,18 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return
 
         self._sync_g2_qbin()
-
-        q_auto = self.g2_qauto.isChecked()
-        t_auto = self.g2_tauto.isChecked()
-
-        extent = g2mod.get_positive_delay_extent(tel)
         self._initialize_g2_fit_bounds(
             g2mod.fit_delay_extent(self.vk.get_xf_list(self.get_selected_rows()))
         )
+        self._show_auto_g2_ranges(qd_per_file, tel)
+
+    def _show_auto_g2_ranges(self, qd_per_file, tel) -> None:
+        """Under "auto" the Q and delay boxes show the range of the plotted data."""
+        from .module import g2mod
+
+        q_auto = self.g2_qauto.isChecked()
+        t_auto = self.g2_tauto.isChecked()
+        extent = g2mod.get_positive_delay_extent(tel)
 
         if t_auto and extent is not None:
             t_min, t_max = extent
@@ -4959,6 +4980,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         """
         logger.info("Fit G2 button clicked - forcing new fit calculation")
 
+        self._prepare_g2_fit_bounds()
         p = self.check_g2_number()
         bounds, fit_flag, fit_func = self.check_g2_fitting_number()
 
@@ -5042,6 +5064,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             If dryrun=True, returns plot parameters dictionary.
             If dryrun=False, returns (q_values, time_delays) tuple.
         """
+        if not dryrun:
+            self._prepare_g2_fit_bounds()
         p = self.check_g2_number()
         bounds, fit_flag, fit_func = self.check_g2_fitting_number()
 
@@ -5809,6 +5833,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
     def _reset_g2_fit_bounds(self) -> None:
         self._retire_plot_operations("g2")
         self._g2_fit_bounds_initialized = False
+        self._g2_untouched_bounds = (self.g2_bmin.value(), self.g2_bmax.value())
 
     def reset_gui(self):
         self._close_g2_regroup()
