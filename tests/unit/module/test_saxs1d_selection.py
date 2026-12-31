@@ -9,6 +9,7 @@ import pytest
 from tests.unit.test_review_r6_kernel_units import _kernel, _saxs_file
 from xpcsviewer import viewer_kernel
 from xpcsviewer.fileIO.hdf_reader import clear_connection_pool
+from xpcsviewer.gui.qt_compat import QtWidgets
 from xpcsviewer.module import saxs1d
 from xpcsviewer.plothandler.pyqtgraph_handler import ImageViewDev
 
@@ -196,3 +197,38 @@ def test_file_whose_data_cannot_be_read_is_reported(kernel3, hdl, monkeypatch):
     left_out = saxs1d.pg_plot(files, hdl.mp, plot_type=0)
     assert list(left_out) == [files[1].label]
     assert "truncated file" in left_out[files[1].label]
+
+
+def test_one_failed_file_does_not_stop_the_export(kernel3, hdl, tmp_path):
+    out = tmp_path / "out"
+    (out / "a_saxs1d.txt").mkdir(parents=True)  # a directory: writing a fails
+    kernel3.statusbar = QtWidgets.QStatusBar()
+    kernel3.export_saxs_1d(hdl.pg, str(out), rows=[0, 1])
+    assert (out / "b_saxs1d.txt").is_file()
+    message = kernel3.statusbar.currentMessage()
+    assert "a.h5" in message and "b.h5" not in message
+
+
+def test_selected_file_that_does_not_load_is_named(kernel3, hdl, tmp_path):
+    break_file(kernel3, 1)
+    kernel3.statusbar = QtWidgets.QStatusBar()
+    kernel3.plot_saxs_1d(hdl.pg, hdl.mp, plot_type=0, rows=[0, 1])
+    assert "b.h5" in kernel3.statusbar.currentMessage()
+    kernel3.statusbar.clearMessage()
+    out = tmp_path / "out"
+    out.mkdir()
+    kernel3.export_saxs_1d(hdl.pg, str(out), rows=[0, 1])
+    assert "b.h5" in kernel3.statusbar.currentMessage()
+
+
+def test_background_refusal_of_an_earlier_plot_is_not_repeated(tmp_path, qapp, hdl):
+    names = [
+        _saxs_file(tmp_path / "a.h5", Q, b"1/A").name,
+        _saxs_file(tmp_path / "p.h5", Q, b"pixel").name,
+    ]
+    kernel = _kernel(tmp_path, names)
+    kernel.statusbar = QtWidgets.QStatusBar()
+    kernel.get_xf_list()[1].background_refusal = "axes differ"  # an earlier request
+    kernel.plot_saxs_1d(hdl.pg, hdl.mp, plot_type=0)
+    message = kernel.statusbar.currentMessage()
+    assert "p.h5" in message and "Background" not in message

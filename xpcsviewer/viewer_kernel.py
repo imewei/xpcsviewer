@@ -1199,24 +1199,36 @@ class ViewerKernel(FileLocator):
             for xf in self.get_xf_list(rows=[r], filter_atype=filter_atype)
         ]
 
-    def _saxs1d_eligible(self, rows=None) -> list[XpcsFile]:
-        """The files SAXS-1D plots and exports: those of ``rows`` that load.
+    def _saxs1d_eligible(self, rows=None) -> tuple[list[XpcsFile], dict[str, str]]:
+        """The files of ``rows`` SAXS-1D plots and exports, and ``{name: reason}``
+        for those that do not load.
 
         ``rows=None`` means every target; without any target, the locator's
         cached files.
         """
         if not self.target:
-            return self.get_xf_list()
-        return [xf for _, xf in self.get_xf_rows(rows)]
+            return self.get_xf_list(), {}
+        if rows is None:
+            rows = range(len(self.target))
+        loaded = dict(self.get_xf_rows(rows))
+        unreadable = {
+            self.target[row]: "the file could not be loaded"
+            for row in rows
+            if row not in loaded and 0 <= row < len(self.target)
+        }
+        return list(loaded.values()), unreadable
 
     def plot_saxs_1d(self, pg_hdl, mp_hdl, rows=None, **kwargs):
         """Draw the files of the target ``rows`` (``None``: every target)."""
-        xf_list = self._saxs1d_eligible(rows)
+        xf_list, left_out = self._saxs1d_eligible(rows)
         if not xf_list and self.target:
             mp_hdl.clear()  # the old curves are not of this selection
+            self.report_left_out("SAXS 1D", left_out)
         if xf_list:
             roi_list = pg_hdl.get_roi_list()
-            left_out = self.get_module("saxs1d").pg_plot(
+            for xf in xf_list:
+                xf.background_refusal = None  # an earlier request's, maybe
+            left_out |= self.get_module("saxs1d").pg_plot(
                 xf_list,
                 mp_hdl,
                 bkg_file=self.get_bkg_xf(),
@@ -1249,7 +1261,7 @@ class ViewerKernel(FileLocator):
 
     def export_saxs_1d(self, pg_hdl, folder, rows=None):
         """Export what ``plot_saxs_1d`` gets for ``rows``; no input is overwritten."""
-        xf_list = self._saxs1d_eligible(rows)
+        xf_list, left_out = self._saxs1d_eligible(rows)
         roi_list = pg_hdl.get_roi_list()
         guard = ExportGuard(self._export_input_paths())
         exported = 0
@@ -1258,10 +1270,12 @@ class ViewerKernel(FileLocator):
         for xf, stem in zip(xf_list, _export_stems(xf_list), strict=True):
             try:
                 xf.export_saxs1d(roi_list, folder, basename=stem, guard=guard)
-            except ExportCollisionError as exc:
-                logger.error(f"SAXS 1D export of {xf.label} refused: {exc}")
+            except Exception as exc:  # one bad file must not stop the others
+                logger.error(f"SAXS 1D export of {xf.label} failed: {exc}")
+                left_out[report_key(left_out, xf)] = str(exc)
                 continue
             exported += 1
+        self.report_left_out("SAXS 1D export", left_out)
         total = len(xf_list)
         if total and exported == total:
             logger.info(f"SAXS 1D export completed: {exported}/{total} files")
