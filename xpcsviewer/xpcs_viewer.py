@@ -700,6 +700,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         # Initialize G2 Fitting tab (dynamic creation - must be before g2 map)
         self._init_g2_fitting_tab()
+        # below 0.501 component 1 may be the smaller one; diffusion fits its tau
+        self.g2_fmin.setMinimum(0.0)
+        self.g2_fmin.setSingleStep(0.01)
 
         # Initialize G2 Map tab (dynamic creation)
         self._init_g2map_tab()

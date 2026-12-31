@@ -25,6 +25,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- g₂ Fit: the lower limit of `f` in the double-exponential fit can be set below 0.501, down to 0; the default is unchanged
 - Target list: the open tab is redrawn, once, whenever the selection or the list changes, also from the keyboard
 - SAXS 1D: only the selected files are drawn and exported; before, all files were, with the unselected ones dimmed. Selected files that cannot be drawn, opened or written are named in the status bar
 - SAXS 2D: zooming in stops at 4 image pixels, and dragging keeps the image in view
