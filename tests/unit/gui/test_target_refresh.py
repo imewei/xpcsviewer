@@ -1356,3 +1356,71 @@ def test_a_fit_of_unusable_files_only_names_each(open_folder, tmp_path):
     message = _fit_message(viewer, [0, 1])
     assert "a.hdf (the file could not be loaded)" in message
     assert "b (no Multitau data)" in message
+
+
+@pytest.mark.parametrize("bad", ["delay zero", "not finite"])
+@pytest.mark.parametrize("worker", [False, True])
+def test_a_g2_file_without_points_does_not_set_the_panels(
+    open_folder, tmp_path, qtbot, bad, worker
+):
+    """a.hdf has nothing a log axis can show; b.hdf has another Q grid."""
+    _decaying_file(tmp_path, "a.hdf")
+    _decaying_file(tmp_path, "b.hdf", q=(0.5, 0.6))
+    with h5py.File(tmp_path / "a.hdf", "r+") as f:
+        if bad == "delay zero":
+            f[K["tau"]][...] = 0.0
+        else:
+            f[K["g2"]][...] = np.nan
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    viewer.g2_plot_type.setCurrentIndex(viewer.g2_plot_type.findText("multiple"))
+    if worker:
+        kernel = AsyncViewerKernel(viewer.vk, SimpleNamespace(start=lambda w: w.run()))
+        kernel.plot_ready.connect(viewer.on_async_plot_ready)
+        viewer.async_vk = kernel
+    try:
+        viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
+        _select(viewer, [0, 1])
+        why = "a (no g2 value at a positive delay)"
+        qtbot.waitUntil(lambda: why in viewer.statusbar.currentMessage())
+        assert "b (" not in viewer.statusbar.currentMessage()
+        panels = [p for p in viewer.mp_g2.ci.items if hasattr(p, "listDataItems")]
+        assert any(p.listDataItems() for p in panels)
+    finally:
+        viewer.async_vk = None
+
+
+@pytest.mark.parametrize("tab", ["saxs_2d", "g2", "stability", "intensity_t", "qmap"])
+def test_a_worker_names_every_unreadable_file(workers3, qtbot, tab):
+    for name in ("a.hdf", "b.hdf"):
+        _break_file(workers3, name)
+    workers3.tabWidget.setCurrentIndex(_tab_index(tab))
+    _select(workers3, [0, 1])
+    names = ["a.hdf"] if tab in ("saxs_2d", "qmap") else ["a.hdf", "b.hdf"]
+    qtbot.waitUntil(
+        lambda: all(
+            f"{name} (the file could not be loaded)"
+            in workers3.statusbar.currentMessage()
+            for name in names
+        )
+    )
+
+
+def test_diffusion_export_keeps_both_reasons_of_one_label(
+    viewer3, tmp_path, monkeypatch
+):
+    good = {"tauq_success": True, "tauq_fit_val": np.array([[2.0, -1.0], [0.1, 0.2]])}
+    files = viewer3.vk.get_xf_list()
+    files[1].label = files[2].label = "sample"
+    monkeypatch.setattr(
+        "xpcsviewer.viewer_kernel._diffusion_fit",
+        lambda xf: (None if xf is files[1] else good, "nlsq"),
+    )
+    monkeypatch.setattr(
+        "xpcsviewer.viewer_kernel._diffusion_axis_problem",
+        lambda xf: "not a q axis" if xf is files[2] else None,
+    )
+    left_out = viewer3.vk.export_diffusion(str(tmp_path), [0, 1, 2])
+    assert left_out == {
+        "sample": "no g2 fit",
+        f"sample ({files[2].fname})": "not a q axis",
+    }

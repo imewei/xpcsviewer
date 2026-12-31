@@ -86,13 +86,16 @@ def q_range_in_file_unit(xf, q_range, shared):
 
 
 def _why_not_shown(i: int, data, plot_type: str, show_fit: bool) -> str | None:
-    q, tel, g2, _g2_err, labels = data
+    q, tel, g2, g2_err, labels = data
     if np.size(tel[i]) == 0:
         return "no delays in the selected delay range"
     if show_fit and not _has_positive_delay(tel[i]):
         return "no positive delays to fit in the selected delay range"
+    if not _has_points(tel[i], g2[i], g2_err[i]):
+        return "no g2 value at a positive delay"
     if plot_type == "multiple":
-        panels = _q_panel_indices(q, i, _n_q(g2[i]), labels, _reference_index(g2))
+        ref = _reference_index(g2, tel, g2_err)
+        panels = _q_panel_indices(q, i, _n_q(g2[i]), labels, ref)
         if all(panel is None for panel in panels):
             return "its Q bins match no panel of the plot"
     return None
@@ -517,7 +520,7 @@ def pg_plot_stability(
     }
 
 
-def compute_geometry(g2, plot_type):
+def compute_geometry(g2, plot_type, tel=None, g2_err=None):
     """Compute subplot grid dimensions for G2 plots.
 
     Determines how many figures (subplots) and how many overlay
@@ -540,7 +543,7 @@ def compute_geometry(g2, plot_type):
     Raises:
         ValueError: If *plot_type* is not a recognised layout mode.
     """
-    ref = _reference_index(g2)
+    ref = _reference_index(g2, tel, g2_err)
     n_ref = 0 if ref is None else _n_q(g2[ref])
     if plot_type == "multiple":
         num_figs = n_ref
@@ -564,9 +567,21 @@ def _n_q(arr) -> int:
     return 0 if arr.size == 0 else arr.shape[1]
 
 
-def _reference_index(g2) -> int | None:
-    """Index of the first file with Q bins; it defines the reference panels."""
-    return next((m for m, arr in enumerate(g2) if _n_q(arr) > 0), None)
+def _reference_index(g2, tel=None, g2_err=None) -> int | None:
+    """Index of the first file with Q bins; it defines the reference panels.
+
+    With ``tel`` and ``g2_err`` a file with something to draw comes first.
+    """
+    with_bins = [m for m, arr in enumerate(g2) if _n_q(arr) > 0]
+    if tel is not None and g2_err is not None:
+        for m in with_bins:
+            if _has_points(tel[m], g2[m], g2_err[m]):
+                return m
+    return with_bins[0] if with_bins else None
+
+
+def _has_points(tel, g2, g2_err) -> bool:
+    return bool(np.any(drawable_mask(np.asarray(tel)[:, None], g2, g2_err)))
 
 
 # Q identity tolerance: float32-storage noise (~6e-8) passes, while bins that
@@ -728,7 +743,7 @@ def pg_plot(
         y_range = None
 
     q, tel, g2, g2_err, labels = get_data(xf_list, q_range=q_range, t_range=t_range)
-    num_figs, _num_lines = compute_geometry(g2 or [], plot_type)
+    num_figs, _num_lines = compute_geometry(g2 or [], plot_type, tel, g2_err)
     # single/single-combined keep one figure, so also check the curve count
     if num_figs < 1 or _num_lines < 1:
         logger.warning("G2 plot skipped: no Q bins or no delays in the selected ranges")
@@ -736,7 +751,7 @@ def pg_plot(
         return False
 
     num_data = len(g2)
-    ref = _reference_index(g2)
+    ref = _reference_index(g2, tel, g2_err)
     # col and rows for the 2d layout
     col = min(num_figs, num_col)
     row = (num_figs + col - 1) // col
@@ -1050,7 +1065,7 @@ def pg_plot_from_data(
         return
 
     num_data = len(g2)
-    ref = _reference_index(g2)
+    ref = _reference_index(g2, tel, g2_err)
     col = min(num_figs, num_col)
     row = (num_figs + col - 1) // col
 

@@ -289,10 +289,13 @@ def _diffusion_axis_problem(xf) -> str | None:
     return None
 
 
-def _diffusion_usable(xf_list) -> tuple[list, dict[str, str]]:
-    """``(files on a reciprocal-length axis, {label: reason} of the refused)``."""
+def _diffusion_usable(
+    xf_list, already: dict[str, str] | None = None
+) -> tuple[list, dict[str, str]]:
+    """``(files on a reciprocal-length axis, {label: reason} of the refused)``,
+    the refused added to a copy of ``already``."""
     usable: list = []
-    refused: dict[str, str] = {}
+    refused = dict(already or {})
     for xf in xf_list:
         problem = _diffusion_axis_problem(xf)
         if problem is None:
@@ -1236,7 +1239,7 @@ class ViewerKernel(FileLocator):
             for xf in self.get_xf_list(rows=[r], filter_atype=filter_atype)
         ]
 
-    def _saxs1d_eligible(self, rows=None) -> tuple[list[XpcsFile], dict[str, str]]:
+    def _readable_files(self, rows=None) -> tuple[list[XpcsFile], dict[str, str]]:
         """The files of ``rows`` SAXS-1D plots and exports, and ``{name: reason}``
         for those that do not load.
 
@@ -1258,7 +1261,7 @@ class ViewerKernel(FileLocator):
 
     def plot_saxs_1d(self, pg_hdl, mp_hdl, rows=None, **kwargs):
         """Draw the files of the target ``rows`` (``None``: every target)."""
-        xf_list, left_out = self._saxs1d_eligible(rows)
+        xf_list, left_out = self._readable_files(rows)
         if not xf_list and self.target:
             mp_hdl.clear()  # the old curves are not of this selection
             self.report_left_out("SAXS 1D", left_out)
@@ -1303,7 +1306,7 @@ class ViewerKernel(FileLocator):
 
     def _unused_files(self, rows, usable, reason: str) -> dict[str, str]:
         """``{name: reason}`` of the files of ``rows`` that are not in ``usable``."""
-        loaded, left_out = self._saxs1d_eligible(rows)
+        loaded, left_out = self._readable_files(rows)
         for xf in loaded:
             if not any(xf is other for other in usable):
                 left_out[report_key(left_out, xf)] = reason
@@ -1316,7 +1319,7 @@ class ViewerKernel(FileLocator):
 
     def export_saxs_1d(self, pg_hdl, folder, rows=None):
         """Export what ``plot_saxs_1d`` gets for ``rows``; no input is overwritten."""
-        xf_list, left_out = self._saxs1d_eligible(rows)
+        xf_list, left_out = self._readable_files(rows)
         total = len(xf_list) + len(left_out)
         roi_list = pg_hdl.get_roi_list()
         guard = ExportGuard(self._export_input_paths())
@@ -1929,13 +1932,11 @@ class ViewerKernel(FileLocator):
                 "No files with tau-q fitting results found.", left_out
             )
         # tau-q is in inverse Angstrom; a file on another axis has no valid result
-        xf_list, refused = _diffusion_usable(xf_list)
-        left_out.update(refused)
+        xf_list, left_out = _diffusion_usable(xf_list, left_out)
 
         # tauq_success is the single truth: a failed fit has no valid parameters
         valid_xf_list = []
         fits: dict[int, tuple[dict, str]] = {}  # id(xf) -> (summary, method)
-        n_failed = 0
         for xf in xf_list:
             fs, method = _diffusion_fit(xf)
             if not fs or not ("tauq_fit_val" in fs or "tauq_success" in fs):
@@ -1945,7 +1946,6 @@ class ViewerKernel(FileLocator):
                 valid_xf_list.append(xf)
                 fits[id(xf)] = (fs, method)
             else:
-                n_failed += 1
                 left_out[report_key(left_out, xf)] = "tau-q fit failed"
                 logger.error(
                     f"Tau-q fit failed for {xf.label}; fit parameters not exported"
@@ -1959,7 +1959,7 @@ class ViewerKernel(FileLocator):
             )
 
         successful_exports = 0
-        total_files = len(valid_xf_list) + n_failed + len(refused)
+        total_files = len(valid_xf_list) + len(left_out)
         written = []  # files whose individual result was written (summary rows)
         # One guard for the whole export (inputs: every target file): no
         # destination may be (a link to) an input or an earlier output of this run.

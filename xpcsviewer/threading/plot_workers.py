@@ -170,7 +170,7 @@ class G2PlotWorker(BaseAsyncWorker):
 
         # Compute geometry for plots
         plot_type = self.plot_kwargs.get("plot_type", "multiple")
-        num_figs, num_lines = g2mod.compute_geometry(g2, plot_type)
+        num_figs, num_lines = g2mod.compute_geometry(g2, plot_type, tel, g2_err)
 
         self.check_cancelled()
 
