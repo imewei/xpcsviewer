@@ -467,7 +467,7 @@ def _break_file(viewer, name):
 
 
 @pytest.fixture
-def use_workers(monkeypatch):
+def use_workers():
     """``use_workers(viewer)``: the real background plot workers, run at once."""
     used = []
 
@@ -477,8 +477,6 @@ def use_workers(monkeypatch):
         kernel.operation_error.connect(viewer.on_async_operation_error)
         viewer.async_vk = kernel
         used.append(viewer)
-        # the timer of a toast keeps the closed window alive for later tests
-        monkeypatch.setattr(viewer.toast_manager, "show_success", lambda *_, **__: None)
 
     yield use
     for viewer in used:
