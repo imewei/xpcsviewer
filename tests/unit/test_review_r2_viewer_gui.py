@@ -166,7 +166,7 @@ def _twotime_stub(qapp, resolved):
         _twotime_last_fname="A.h5",
         _current_twotime_fname=lambda: "A.h5",
         get_selected_rows=lambda: [0],
-        _guard_no_data=lambda _t: True,
+        _guard_undrawable=lambda _t, _atype: True,
         vk=SimpleNamespace(
             plot_twotime=lambda hdl, **kw: ["bin0", "bin1", "bin2"],
             get_xf_list=lambda rows=None, filter_atype=None: [xf],

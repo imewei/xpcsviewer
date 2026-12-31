@@ -1955,6 +1955,15 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self._settle_plot_operation(operation_id, failed=True)
             return
 
+        no_data = result is None or (
+            isinstance(result, dict) and result.get("type") == "info"
+        )
+        if no_data:  # the old plot is of another selection
+            self._show_nothing_to_draw(plot_type, (result or {}).get("message", ""))
+            self.progress_manager.complete_operation(operation_id, True)
+            self._settle_plot_operation(operation_id, failed=False)
+            return
+
         try:
             # Apply the plot result to the GUI
             if plot_type == "saxs_2d":
@@ -2635,6 +2644,11 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.mp_g2_fitting.clear()
         self.statusbar.showMessage("The selection changed: fit again", 5000)
 
+    def _record_fitted_files(self, tab_name) -> None:
+        """Call before drawing a fit: even a half-drawn one belongs to these files."""
+        self._clear_outdated_fit(tab_name)  # not to be taken for one of these files
+        self._fitted_files[tab_name] = self._selected_files()
+
     def _clear_plot_for_tab(self, tab_name):
         """Clear plot display for specified tab when no files are selected."""
         try:
@@ -2694,6 +2708,26 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 f"No data for {tab_name.replace('_', ' ')}. Add files to the target list to plot.",
                 4000,
             )
+        return False
+
+    def _show_nothing_to_draw(self, tab_name: str, reason: str = "") -> None:
+        """Clear a tab that cannot draw the selection, and say why."""
+        self._clear_plot_for_tab(tab_name)
+        names = sorted(os.path.basename(path) for path, _ in self._selected_files())
+        message = f"{tab_name.replace('_', ' ')}: nothing to draw"
+        if names:
+            message += f" from {names[0]}"
+        if len(names) > 1:
+            message += f" and {len(names) - 1} more"
+        self.statusbar.showMessage(f"{message}. {reason}".strip(), 8000)
+
+    def _guard_undrawable(self, tab_name: str, atype: str | None = None) -> bool:
+        """Return False, with the tab cleared, unless a selected file can be drawn."""
+        if not self._guard_no_data(tab_name):
+            return False
+        if self.vk.get_xf_list(self.get_selected_rows(), filter_atype=atype):
+            return True
+        self._show_nothing_to_draw(tab_name)
         return False
 
     def update_plot_async(self, tab_name):
@@ -2950,7 +2984,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         else:
             kwargs["rows"] = self.get_selected_rows()
 
-        if not dryrun and not self._guard_no_data("saxs_2d"):
+        if not dryrun and not self._guard_undrawable("saxs_2d"):
             return None
 
         if dryrun:
@@ -4019,6 +4053,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if not rows:
             self.statusbar.showMessage("Please select files to plot G2 map")
             return None
+        if not self._guard_undrawable("g2_map"):
+            return None
 
         try:
             self.vk.plot_g2map(
@@ -4084,7 +4120,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "target": self.comboBox_qmap_target.currentText(),
             "cmap": self.cb_qmap_cmap.currentText(),
         }
-        if not dryrun and not self._guard_no_data("qmap"):
+        if not dryrun and not self._guard_undrawable("qmap"):
             return None
         if dryrun:
             return kwargs
@@ -4175,11 +4211,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if dryrun:
             return kwargs
 
-        if not self._guard_no_data("twotime"):
-            return None
-        if fname is None:  # the bin list stays: it is restored with its file
-            self._clear_plot_for_tab("twotime")
-            self.statusbar.showMessage("No two-time data in the selected files", 5000)
+        # when cleared, the bin list stays: it is restored with its file
+        if not self._guard_undrawable("twotime", "Twotime"):
             return None
 
         if not self.mp_2t_hdls:
@@ -4258,7 +4291,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "rows": self.get_selected_rows(),
             "loc": self.stab_legend_loc.currentText(),
         }
-        if not dryrun and not self._guard_no_data("stability"):
+        if not dryrun and not self._guard_undrawable("stability"):
             return None
         if dryrun:
             return kwargs
@@ -4273,7 +4306,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "rows": self.get_selected_rows(),
             "xlabel": self.intt_xlabel.currentText(),
         }
-        if not dryrun and not self._guard_no_data("intensity_t"):
+        if not dryrun and not self._guard_undrawable("intensity_t"):
             return None
         if dryrun:
             return kwargs
@@ -4382,7 +4415,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
             # Now force fresh tau-q fitting with the fresh G2 results
             kwargs["force_refit"] = True
-            self._fitted_files["diffusion"] = self._selected_files()
+            self._record_fitted_files("diffusion")
             msg = self.vk.plot_tauq(hdl=self.mp_tauq.hdl, **kwargs)
 
             # Update BOTH display areas: right panel AND left panel
@@ -4827,6 +4860,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.pushButton_4.setDisabled(True)
         self.pushButton_4.setText("plotting")
         try:
+            if not self._guard_undrawable("g2", "Multitau"):
+                return None
             qd_per_file, tel = self.vk.plot_g2(handler=self.mp_g2, **kwargs)
             self.init_g2(qd_per_file, tel)
             # Note: Fitting/diffusion is handled in the g2 fitting tab now
@@ -4878,7 +4913,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.btn_g2_refit.setDisabled(True)
         self.btn_g2_refit.setText("fitting...")
         try:
-            self._fitted_files["g2_fitting"] = self._selected_files()
+            self._record_fitted_files("g2_fitting")
+            if not self._guard_undrawable("g2_fitting", "Multitau"):
+                return
             qd_per_file, tel = self.vk.plot_g2(handler=self.mp_g2_fitting, **kwargs)
             self.init_g2(qd_per_file, tel)
             self.init_diffusion()
@@ -4941,7 +4978,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return kwargs
 
         try:
-            self._fitted_files["g2_fitting"] = self._selected_files()
+            self._record_fitted_files("g2_fitting")
+            if not self._guard_undrawable("g2_fitting", "Multitau"):
+                return None
             qd_per_file, tel = self.vk.plot_g2(handler=self.mp_g2_fitting, **kwargs)
             self.init_g2(qd_per_file, tel)
             self.init_diffusion()
