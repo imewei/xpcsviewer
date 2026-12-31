@@ -87,7 +87,7 @@ def test_both_labellings_are_inside_the_gui_bounds(order, f):
 @pytest.mark.parametrize("order", TRUTH)
 @pytest.mark.parametrize("f_lower", [0.501, 0.0])
 def test_f_bound_reference(
-    f_true, order, f_lower, record_property, tmp_path, monkeypatch
+    f_true, order, f_lower, record_property, tmp_path, monkeypatch, caplog
 ):
     sequential = {"calls": 0, "raised": False}
     real_sequential = fitting.fit_with_fixed_sequential
@@ -129,6 +129,8 @@ def test_f_bound_reference(
         "order": order,
         "f_lower": f_lower,
         "converged": ok,
+        "reason": None,
+        "chi2_red": None,  # undefined for a failed fit
         "truth_reachable": f_true >= f_lower or 1 - f_true >= f_lower,
     }  # f = 0.5 is not, at 0.501
     if ok:
@@ -158,4 +160,6 @@ def test_f_bound_reference(
         assert rec["chi2_red"] is None or np.isfinite(rec["chi2_red"])
     else:
         assert np.isnan(s["fit_val"][0]).all()  # a failed Q is NaN, never a placeholder
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        rec["reason"] = "; ".join(warnings) or "non-finite parameters or errors"
     record_property("result", json.dumps(rec, default=float))
