@@ -148,13 +148,23 @@ Selecting files
 ~~~~~~~~~~~~~~~
 
 The open tab is drawn again when the selection in the Target list changes, and
-when files are added, moved or removed. With nothing selected, a tab uses every
-file in the list, unless its own section says otherwise.
+when files are added, moved or removed. With nothing selected, a tab that shows
+several files uses the whole list, and a tab that shows one file, such as
+SAXS 2D or Q-Map, uses the first one.
 
 **SAXS 1D** draws the selected files only, and its export writes the same files.
 A selected file that cannot be drawn, for example because its Q axis has another
 unit, is named in the status bar and is still exported. A file that cannot be
 opened or written is named too; the others are still exported.
+
+Double-exponential g₂ fit
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``f`` is the share of the first component. Its lower limit is 0.501 by default,
+so the first component is always the larger one. When a fit ends with ``f`` at
+0.501, the limit can be lowered, down to 0. The two components can then change
+places from one q to the next. **Diffusion** uses the time (``b``) of the first
+component only, so check the order before you fit it.
 
 SAXS 2D zoom and pan
 ~~~~~~~~~~~~~~~~~~~~
@@ -257,7 +267,8 @@ Average tab options
 - **G2/IP/IF** can be ticked only if every file in the Target list has a usable
   ``G2`` dataset. The tooltip names the first file without one. The files are
   checked again when the job is sent; if one has lost its ``G2``, the job runs
-  without G2/IP/IF and the status bar says so.
+  without G2/IP/IF and the status bar says so. If nothing else was ticked, no
+  job is started.
 - **reader threads**: how many threads read the files of one job, at most 4.
   **auto** decides from the number of files and processor cores; 1 reads the
   files one by one.
