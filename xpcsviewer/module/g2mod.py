@@ -26,6 +26,7 @@ from xpcsviewer.fileIO.qmap_utils import (
     map_axis,
     same_bin_coordinate,
 )
+from xpcsviewer.helper.utils import report_key
 from xpcsviewer.plothandler.plot_constants import MATPLOTLIB_COLORS_RGB as colors
 
 # Local imports
@@ -84,17 +85,20 @@ def q_range_in_file_unit(xf, q_range, shared):
     return convert_q_range(q_range, shared[1], axis[1])
 
 
-def left_out_files(xf_list, q_range=None) -> dict[str, str]:
+def left_out_files(
+    xf_list, q_range=None, already: dict[str, str] | None = None
+) -> dict[str, str]:
     """``{label: reason}`` of the files ``get_data`` leaves out of the shared axis.
 
     With ``q_range`` (``effective_q_range``) also those without a Q bin in it.
+    They are added to a copy of ``already``, the files left out before.
     The same predicate as ``q_range_in_file_unit``; GUI-free, so the GUI
     boundary (kernel / viewer) can tell the user which files are missing.
     """
+    out = dict(already or {})
     if not xf_list:
-        return {}
+        return out
     shared = _shared_q_axis(xf_list)
-    out = {}
     for xf in xf_list:
         why = axis_mismatch(map_axis(getattr(xf, "qmap", None), 0), shared)
         if why is None and q_range is not None:
@@ -102,7 +106,7 @@ def left_out_files(xf_list, q_range=None) -> dict[str, str]:
             if not len(xf.qmap.get_qbin_in_qrange(own_range)[0]):
                 why = "no Q bins in the selected Q range"
         if why is not None:
-            out[str(getattr(xf, "label", xf))] = why
+            out[report_key(out, xf)] = why
     return out
 
 

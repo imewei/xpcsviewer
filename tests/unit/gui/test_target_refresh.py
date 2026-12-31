@@ -19,6 +19,7 @@ from tests.unit.test_review_r4_cli_average import _write_twotime
 from xpcsviewer.fileIO.hdf_reader import clear_connection_pool
 from xpcsviewer.gui.qt_compat import QtCore, QtWidgets
 from xpcsviewer.helper.listmodel import ListDataModel
+from xpcsviewer.module import g2mod
 from xpcsviewer.threading.async_kernel import AsyncViewerKernel
 from xpcsviewer.xpcs_viewer import _same_g2_fit
 
@@ -1213,3 +1214,28 @@ def test_diffusion_uses_the_shown_fit_of_a_file_with_delay_zero(
     assert np.all(fit["fit_success"])
     _diffusion_fit(viewer, monkeypatch)
     assert xf.fit_summary is fit
+
+
+def test_the_fit_message_names_files_it_cannot_use(open_folder, tmp_path):
+    _decaying_file(tmp_path, "a.hdf")
+    _decaying_file(tmp_path, "b.hdf")
+    _write_twotime(tmp_path / "c.hdf", [0.01, 0.02])
+    with h5py.File(tmp_path / "c.hdf", "a") as f:
+        del f["/xpcs/multitau"]
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf", "c.hdf"])
+    _break_file(viewer, "b.hdf")
+    message = _fit_message(viewer, [0, 1, 2])
+    assert "completed successfully" in message
+    assert "b.hdf (the file could not be loaded)" in message
+    assert "c (no Multitau data)" in message
+
+
+def test_two_left_out_files_with_one_label_are_both_named(open_folder, tmp_path):
+    _decaying_file(tmp_path, "a.hdf")
+    for name in ("b.hdf", "c.hdf"):
+        _decaying_file(tmp_path, name, q=(0.5, 0.6))
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf", "c.hdf"])
+    files = viewer.vk.get_xf_list()
+    files[1].label = files[2].label = "sample"
+    left_out = g2mod.left_out_files(files, (0.005, 0.03))
+    assert list(left_out) == ["sample", f"sample ({files[2].fname})"]
