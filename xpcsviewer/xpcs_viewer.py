@@ -492,8 +492,8 @@ def _targets_lacking_g2(paths: list[str]) -> list[str]:
             with h5py.File(path, "r") as f:
                 g2 = f[NEXUS_KEYS["nexus"]["G2"]]
                 ok = g2.ndim == 4 and g2.shape[1] == 3 and g2.dtype.kind in "iuf"
-        # AttributeError: a group; TypeError: a data type numpy does not have
-        except (OSError, KeyError, AttributeError, TypeError):
+        # AttributeError: a group; TypeError, ValueError: a type numpy does not have
+        except (OSError, KeyError, AttributeError, TypeError, ValueError):
             ok = False
         if not ok:
             lacking.append(path)
