@@ -22,6 +22,7 @@ import h5py
 import numpy as np
 import pytest
 
+from tests.unit.bare_kernel import bare_kernel
 from xpcsviewer.fileIO.aps_8idi import key as hdf_key
 from xpcsviewer.fileIO.hdf_reader import clear_connection_pool
 from xpcsviewer.utils.memory_manager import MemoryPressure
@@ -431,8 +432,7 @@ def _diffusion_kernel(monkeypatch, xf):
     from xpcsviewer.viewer_kernel import ViewerKernel
 
     shown = []
-    kernel = ViewerKernel.__new__(ViewerKernel)
-    monkeypatch.setattr(kernel, "get_xf_list", lambda **k: [xf], raising=False)
+    kernel = bare_kernel(monkeypatch, [xf])
     monkeypatch.setattr(
         viewer_kernel,
         "_get_module",

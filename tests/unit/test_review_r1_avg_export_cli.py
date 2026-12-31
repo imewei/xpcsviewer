@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from tests.unit.bare_kernel import bare_kernel
 from tests.unit.test_review_r4_cli_average import fake_qmap_from_labels
 from xpcsviewer.module import average_toolbox as at
 from xpcsviewer.module.average_toolbox import AverageToolbox
@@ -265,8 +266,7 @@ def test_r1_08_export_g2_labels_cropped_fit_with_its_own_q(tmp_path, monkeypatch
             "fit_x": fit_x,
         },
     )
-    vk = ViewerKernel.__new__(ViewerKernel)
-    monkeypatch.setattr(vk, "get_xf_list", lambda **k: [xf], raising=False)
+    vk = bare_kernel(monkeypatch, [xf])
     vk.export_g2(str(tmp_path))
 
     rows = [

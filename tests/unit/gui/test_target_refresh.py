@@ -536,7 +536,44 @@ def test_the_g2_of_a_two_time_file_is_drawn_but_not_exported(
     )
     mixed.export_g2()
     assert list(tmp_path.glob("*a*_g2_data.txt"))
-    assert "left out (no Multitau data): b" in mixed.statusbar.currentMessage()
+    assert "left out b (no Multitau data)" in mixed.statusbar.currentMessage()
+
+
+@pytest.mark.parametrize("selected", [[0], [0, 1]])
+def test_g2_export_never_writes_through_a_link_to_a_target(mixed, tmp_path, selected):
+    before = (tmp_path / "b.hdf").read_bytes()
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "a_g2_data.txt").symlink_to(tmp_path / "b.hdf")
+    with pytest.raises(ValueError, match="0/1 files"):
+        mixed.vk.export_g2(str(out), selected)
+    assert (tmp_path / "b.hdf").read_bytes() == before
+
+
+def test_diffusion_export_never_writes_through_a_link_to_a_target(
+    mixed, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "xpcsviewer.viewer_kernel._diffusion_fit",
+        lambda _xf: ({"tauq_success": True}, "nlsq"),
+    )
+    before = (tmp_path / "b.hdf").read_bytes()
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "a_diffusion_fitting.txt").symlink_to(tmp_path / "b.hdf")
+    with pytest.raises(ValueError, match="0/1 files"):
+        mixed.vk.export_diffusion(str(out), [0])
+    assert (tmp_path / "b.hdf").read_bytes() == before
+
+
+def test_g2_export_names_the_file_it_could_not_write(viewer3, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "a_g2_data.txt").symlink_to(tmp_path / "c.hdf")
+    left_out = viewer3.vk.export_g2(str(out), [0, 1])
+    assert list(left_out) == ["a"]
+    assert (out / "b_g2_data.txt").is_file()
+    assert "G2 export: left out a (" in viewer3.statusbar.currentMessage()
 
 
 @pytest.mark.parametrize(
@@ -664,3 +701,39 @@ def test_metadata_that_cannot_be_read_is_not_the_old_one(viewer3, qtbot, monkeyp
     _select(viewer3, [1])
     qtbot.waitUntil(lambda: rows() == 0)
     assert "bad data" in viewer3.statusbar.currentMessage()
+
+
+def test_a_new_selection_beats_a_file_picked_just_before(viewer3, qtbot, monkeypatch):
+    viewer3.tabWidget.setCurrentIndex(_tab_index("saxs_2d"))
+    _select(viewer3, [0])
+    qtbot.wait(20)
+    drawn = []
+    monkeypatch.setattr(
+        viewer3.vk, "plot_saxs_2d", lambda rows, **_kwargs: drawn.append(rows)
+    )
+    viewer3.spinBox_saxs2d_selection.setValue(1)  # drawn after 120 ms
+    _select(viewer3, [2])
+    qtbot.wait(200)
+    assert drawn == [[2]]
+
+
+def test_a_worker_failure_is_not_a_completed_operation(workers3, qtbot):
+    _break_file(workers3, "b.hdf")
+    workers3.tabWidget.setCurrentIndex(_tab_index("saxs_2d"))
+    done = []
+    workers3.progress_manager.operation_completed.connect(
+        lambda _operation, success: done.append(success)
+    )
+    _select(workers3, [1])
+    qtbot.waitUntil(lambda: bool(done))
+    assert done == [False]
+
+
+def test_a_left_out_file_is_still_named_after_the_plot(workers3, qtbot, monkeypatch):
+    monkeypatch.setattr(
+        "xpcsviewer.module.g2mod.left_out_files", lambda _files: {"c": "other Q axis"}
+    )
+    workers3.tabWidget.setCurrentIndex(_tab_index("g2"))
+    qtbot.waitUntil(lambda: not workers3.active_plot_operations)
+    qtbot.wait(20)
+    assert "c (other Q axis)" in workers3.statusbar.currentMessage()

@@ -1965,12 +1965,16 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         info = result if isinstance(result, dict) else {}
         if result is None or info.get("type") == "info" or info.get("success") is False:
             # the old plot is of another selection
-            self.progress_manager.complete_operation(operation_id, True)
+            self.progress_manager.complete_operation(
+                operation_id, info.get("success") is not False
+            )
             reason = info.get("message") or info.get("error") or ""
             self._show_nothing_to_draw(plot_type, reason)
             self._settle_plot_operation(operation_id, failed=True)
             return
 
+        if self.vk is not None:
+            self.vk.left_out_note = ""
         try:
             # Apply the plot result to the GUI
             if plot_type == "saxs_2d":
@@ -1987,6 +1991,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 self.apply_qmap_result(result)
 
             self.progress_manager.complete_operation(operation_id, True)
+            if self.vk is not None and self.vk.left_out_note:  # not "completed"
+                self.statusbar.showMessage(self.vk.left_out_note, 10000)
             self.toast_manager.show_success(
                 f"{plot_type.replace('_', ' ').title()} plot updated"
             )
@@ -2308,6 +2314,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
     def _request_replot(self, *_args) -> None:
         """Call ``update_plot`` once, after the current event is handled."""
+        self._saxs2d_selection_timer.stop()  # a file picked before this change
         if not self._replot_pending:
             self._replot_pending = True
             QtCore.QTimer.singleShot(0, self._replot)
@@ -5048,12 +5055,10 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                     )
                 return
 
-            self.vk.export_g2(folder, rows)
-            message = f"G2 data exported to {folder}"
-            skipped = [xf.label for xf in all_files if xf not in multitau_files]
-            if skipped:
-                message += f"; left out (no Multitau data): {', '.join(skipped)}"
-            self.statusbar.showMessage(message, 8000 if skipped else 5000)
+            if not self.vk.export_g2(
+                folder, rows
+            ):  # else the kernel names those left out
+                self.statusbar.showMessage(f"G2 data exported to {folder}", 5000)
         except ValueError as e:
             # Handle data validation errors with specific guidance
             if "No files with G2 data found" in str(e):
@@ -5099,10 +5104,10 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 self.statusbar.showMessage("No files selected for export", 3000)
                 return
 
-            self.vk.export_diffusion(folder, rows)
-            self.statusbar.showMessage(
-                f"Diffusion fitting results exported to {folder}", 5000
-            )
+            if not self.vk.export_diffusion(folder, rows):  # as in export_g2
+                self.statusbar.showMessage(
+                    f"Diffusion fitting results exported to {folder}", 5000
+                )
         except ValueError as e:
             # Handle data validation errors with specific guidance
             if "No files with tau-q fitting results found" in str(e):
