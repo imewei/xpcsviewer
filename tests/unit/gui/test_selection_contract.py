@@ -62,4 +62,4 @@ def test_failed_saxs1d_export_is_reported_not_raised(viewer3, tmp_path, monkeypa
     )
     _select(viewer3, [0])
     viewer3.saxs1d_export()
-    assert "left out a.hdf" in viewer3.statusbar.currentMessage()
+    assert "left out a (" in viewer3.statusbar.currentMessage()
