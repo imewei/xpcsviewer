@@ -86,11 +86,12 @@ def q_range_in_file_unit(xf, q_range, shared):
 
 
 def left_out_files(
-    xf_list, q_range=None, already: dict[str, str] | None = None
+    xf_list, q_range=None, tel=None, already: dict[str, str] | None = None
 ) -> dict[str, str]:
     """``{label: reason}`` of the files ``get_data`` leaves out of the shared axis.
 
-    With ``q_range`` (``effective_q_range``) also those without a Q bin in it.
+    With ``q_range`` (``effective_q_range``) also those without a Q bin in it,
+    with ``tel`` (the delays of ``get_data``) also those without any delay.
     They are added to a copy of ``already``, the files left out before.
     The same predicate as ``q_range_in_file_unit``; GUI-free, so the GUI
     boundary (kernel / viewer) can tell the user which files are missing.
@@ -99,12 +100,14 @@ def left_out_files(
     if not xf_list:
         return out
     shared = _shared_q_axis(xf_list)
-    for xf in xf_list:
+    for i, xf in enumerate(xf_list):
         why = axis_mismatch(map_axis(getattr(xf, "qmap", None), 0), shared)
-        if why is None and q_range is not None:
+        if why is None:
             own_range = q_range_in_file_unit(xf, q_range, shared)
-            if not len(xf.qmap.get_qbin_in_qrange(own_range)[0]):
+            if q_range and not len(xf.qmap.get_qbin_in_qrange(own_range)[0]):
                 why = "no Q bins in the selected Q range"
+            elif tel is not None and np.size(tel[i]) == 0:
+                why = "no delays in the selected delay range"
         if why is not None:
             out[report_key(out, xf)] = why
     return out
@@ -686,7 +689,8 @@ def pg_plot(
             Includes ``force_refit`` (bool) to force re-fitting.
 
     Returns:
-        False if the Q range holds no Q bin, so nothing was drawn or fitted.
+        False if no file has Q bins and delays in the ranges, so nothing was
+        drawn or fitted.
 
     Example:
         >>> pg_plot(hdl, xf_list, q_range=(0.01, 0.1),
@@ -703,7 +707,7 @@ def pg_plot(
     num_figs, _num_lines = compute_geometry(g2 or [], plot_type)
     # single/single-combined keep one figure, so also check the curve count
     if num_figs < 1 or _num_lines < 1:
-        logger.warning("G2 plot skipped: the Q selection contains no Q bins")
+        logger.warning("G2 plot skipped: no Q bins or no delays in the selected ranges")
         hdl.clear()  # never leave the previous selection's curves on screen
         return False
 
@@ -1017,7 +1021,7 @@ def pg_plot_from_data(
         return
 
     if num_figs < 1:
-        logger.warning("G2 plot skipped: the Q selection contains no Q bins")
+        logger.warning("G2 plot skipped: no Q bins or no delays in the selected ranges")
         hdl.clear()
         return
 

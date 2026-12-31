@@ -2131,8 +2131,10 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if q is None or g2 is None:
             logger.warning("G2 worker result missing required data fields")
             return
-        if not any(np.size(file_q) for file_q in q):
-            raise ValueError("no Q bins in the selected Q range")
+        if not any(np.size(file_g2) for file_g2 in g2):
+            raise self.vk._all_left_out(
+                "no g2 data in the selected ranges.", result.get("left_out") or {}
+            )
 
         # Render the pre-computed data into the plot handler without
         # re-calling get_data() or get_xf_list() on the main thread.
@@ -3433,9 +3435,15 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         # Changing colormap or scale re-plots immediately (same as SAXS2D)
         # (the combo's int index must not become plot_g2_map's dryrun flag)
-        self.cb_g2map_cmap.currentIndexChanged.connect(lambda: self.plot_g2_map())
-        self.cb_g2map_scale.currentIndexChanged.connect(lambda: self.plot_g2_map())
-        self.cb_g2map_qmap_cmap.currentIndexChanged.connect(lambda: self.plot_g2_map())
+        self.cb_g2map_cmap.currentIndexChanged.connect(
+            lambda: self._draw_again("g2_map")
+        )
+        self.cb_g2map_scale.currentIndexChanged.connect(
+            lambda: self._draw_again("g2_map")
+        )
+        self.cb_g2map_qmap_cmap.currentIndexChanged.connect(
+            lambda: self._draw_again("g2_map")
+        )
 
         logger.info("g2 map tab initialized")
 
@@ -4051,6 +4059,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if qbin is not None:
             with QtCore.QSignalBlocker(self.spinBox_g2map_qbin):
                 self.spinBox_g2map_qbin.setValue(qbin)
+            if self.plot_kwargs_record["g2_map"]:
+                self.plot_kwargs_record["g2_map"]["qbin"] = qbin
         if self.pg_g2map_profile.listDataItems():
             self.statusbar.showMessage("G2 map updated successfully")
         else:
@@ -4064,7 +4074,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if not rows:
             return
         if self._plot_request({"rows": rows})["source_revisions"] != self._g2map_files:
-            self.plot_g2_map()  # the maps are of a file replaced or deselected since
+            # the maps are of a file replaced or deselected since
+            self._draw_again("g2_map")
             return
         try:
             drawn = self.vk.plot_g2map_profile(self.pg_g2map_profile, rows, qbin)

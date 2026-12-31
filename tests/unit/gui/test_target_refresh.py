@@ -38,12 +38,19 @@ def controls(shared_viewer):
     boxes = [w.g2_qmin, w.g2_qmax, w.g2_marker_size, w.spinBox_g2map_qbin]
     values = [box.value() for box in boxes]
     q_auto, func = w.g2_qauto.isChecked(), w.g2_fitting_function.currentIndex()
+    t_auto, t_range = w.g2_tauto.isChecked(), (w.g2_tmin.text(), w.g2_tmax.text())
+    cmap = w.cb_g2map_cmap.currentIndex()
     yield
     for box, value in zip(boxes, values, strict=True):
         with QtCore.QSignalBlocker(box):
             box.setValue(value)
     w.g2_qauto.setChecked(q_auto)
     w.g2_fitting_function.setCurrentIndex(func)
+    w.g2_tauto.setChecked(t_auto)
+    w.g2_tmin.setText(t_range[0])
+    w.g2_tmax.setText(t_range[1])
+    with QtCore.QSignalBlocker(w.cb_g2map_cmap):
+        w.cb_g2map_cmap.setCurrentIndex(cmap)
 
 
 @pytest.fixture
@@ -1239,3 +1246,64 @@ def test_two_left_out_files_with_one_label_are_both_named(open_folder, tmp_path)
     files[1].label = files[2].label = "sample"
     left_out = g2mod.left_out_files(files, (0.005, 0.03))
     assert list(left_out) == ["sample", f"sample ({files[2].fname})"]
+
+
+def _delays(viewer, t_min, t_max):
+    viewer.g2_tauto.setChecked(False)
+    viewer.g2_tmin.setText(str(t_min))
+    viewer.g2_tmax.setText(str(t_max))
+
+
+def test_the_fit_message_names_a_file_without_delays(open_folder, tmp_path):
+    _decaying_file(tmp_path, "a.hdf")
+    _file_with_g2(tmp_path, GOOD_G2, "b.hdf")  # delays up to 0.4 s only
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    _delays(viewer, 0.45, 2000)
+    message = _fit_message(viewer, [0, 1])
+    assert "completed successfully" in message
+    assert "b (no delays in the selected delay range)" in message
+    _delays(viewer, 5000, 6000)
+    message = _fit_message(viewer, [0, 1])
+    assert "no Q bins" not in message
+    assert "a (no delays in the selected delay range)" in message
+
+
+def test_g2_without_delays_says_so(workers3, qtbot):
+    _delays(workers3, 5000, 6000)
+    workers3.tabWidget.setCurrentIndex(_tab_index("g2"))
+    _select(workers3, [0])
+    why = "a (no delays in the selected delay range)"
+    qtbot.waitUntil(lambda: why in workers3.statusbar.currentMessage())
+
+
+def test_the_g2_worker_names_a_file_it_cannot_read(workers3, qtbot):
+    _break_file(workers3, "b.hdf")
+    workers3.tabWidget.setCurrentIndex(_tab_index("g2"))
+    _select(workers3, [0, 1])
+    why = "b.hdf (the file could not be loaded)"
+    qtbot.waitUntil(lambda: why in workers3.statusbar.currentMessage())
+
+
+@pytest.mark.parametrize("change", ["bin", "colormap", "file"])
+def test_g2_map_is_not_drawn_twice(viewer3, qtbot, monkeypatch, change):
+    viewer3.tabWidget.setCurrentIndex(_tab_index("g2_map"))
+    _select(viewer3, [0])
+    qtbot.wait(20)
+    full = []
+    draw = viewer3.vk.plot_g2map
+    monkeypatch.setattr(
+        viewer3.vk, "plot_g2map", lambda **kwargs: full.append(True) or draw(**kwargs)
+    )
+    if change == "colormap":
+        viewer3.cb_g2map_cmap.setCurrentIndex(1)
+    elif change == "file":
+        clear_connection_pool()
+        path = Path(viewer3.vk.path)
+        (path / "a.hdf").unlink()
+        _file_with_g2(path, GOOD_G2, "a.hdf")
+    if change != "colormap":
+        viewer3.spinBox_g2map_qbin.setValue(1)
+    drawn = len(full)
+    assert drawn == (change != "bin")
+    viewer3.update_plot()
+    assert len(full) == drawn
