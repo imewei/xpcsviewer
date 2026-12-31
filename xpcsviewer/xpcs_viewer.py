@@ -509,6 +509,8 @@ def _refused_output(path, error) -> str:
 def _is_g2_fit_of(fit: dict, data: tuple, bounds, fit_flag, fit_func) -> bool:
     """Whether ``fit`` was made from ``data`` (of ``get_g2_data``) as set."""
     q_val, t_el, *_ = data
+    t_el = np.asarray(t_el, dtype=float)
+    t_el = t_el[np.isfinite(t_el) & (t_el > 0)]  # _positive_delay_fit_data
     return (
         fit.get("fit_func") == fit_func
         and fit.get("fit_flag") == str(fit_flag)
@@ -4981,6 +4983,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.btn_g2_refit.setText("fitting...")
         try:
             self._record_fitted_files("g2_fitting")
+            before = self._fitted_files["g2_fitting"][1]
             if not self._guard_undrawable("g2_fitting", kwargs["rows"], "Multitau"):
                 return
             self.vk.left_out_note = ""
@@ -4988,14 +4991,26 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self._fitted_files["g2_fitting"] = self._fit_record("g2_fitting")
             self.init_g2(qd_per_file, tel)
             self.init_diffusion()
-            if not self.vk.left_out_note:  # keep the files left out on screen
-                self.statusbar.showMessage("G2 fitting completed successfully", 2000)
+            notes = [self._g2_fit_outcome(before), self.vk.left_out_note]
+            self.statusbar.showMessage(". ".join(filter(None, notes)), 8000)
         except Exception as e:
             logger.exception("Error in refit_g2")
             self.statusbar.showMessage(f"G2 fitting failed: {e}", 8000)
         finally:
             self.btn_g2_refit.setEnabled(True)
             self.btn_g2_refit.setText("Fit")
+
+    def _g2_fit_outcome(self, before: list[dict | None]) -> str:
+        """How many Q bins the fit just made (not one of ``before``) could fit."""
+        fits = self._fit_record("g2_fitting")[1]
+        new = [f for f in fits if f and not any(f is old for old in before)]
+        success = [bool(ok) for f in new for ok in np.ravel(f["fit_success"])]
+        failed = success.count(False)
+        if not failed:
+            return "G2 fitting completed successfully"
+        if failed == len(success):
+            return f"G2 fitting failed for all {failed} Q bins"
+        return f"G2 fitting failed for {failed} of {len(success)} Q bins"
 
     def plot_g2_fitting(self, dryrun=False):
         """

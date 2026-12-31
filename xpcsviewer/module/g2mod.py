@@ -84,9 +84,10 @@ def q_range_in_file_unit(xf, q_range, shared):
     return convert_q_range(q_range, shared[1], axis[1])
 
 
-def left_out_files(xf_list) -> dict[str, str]:
+def left_out_files(xf_list, q_range=None) -> dict[str, str]:
     """``{label: reason}`` of the files ``get_data`` leaves out of the shared axis.
 
+    With ``q_range`` (``effective_q_range``) also those without a Q bin in it.
     The same predicate as ``q_range_in_file_unit``; GUI-free, so the GUI
     boundary (kernel / viewer) can tell the user which files are missing.
     """
@@ -96,6 +97,10 @@ def left_out_files(xf_list) -> dict[str, str]:
     out = {}
     for xf in xf_list:
         why = axis_mismatch(map_axis(getattr(xf, "qmap", None), 0), shared)
+        if why is None and q_range is not None:
+            own_range = q_range_in_file_unit(xf, q_range, shared)
+            if not len(xf.qmap.get_qbin_in_qrange(own_range)[0]):
+                why = "no Q bins in the selected Q range"
         if why is not None:
             out[str(getattr(xf, "label", xf))] = why
     return out
