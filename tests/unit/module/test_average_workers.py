@@ -71,11 +71,12 @@ def test_more_than_the_cap_changes_nothing(pool_sizes, sixteen_inputs, tmp_path)
     assert pool_sizes == [4]
 
 
-def test_same_result_for_every_worker_count(sixteen_inputs, tmp_path):
+def test_same_result_for_every_worker_count(pool_sizes, sixteen_inputs, tmp_path):
     outs = []
     for n in (None, 1, 2):
         _run(sixteen_inputs, tmp_path / str(n), num_workers=n)
         outs.append(_read_saxs_2d(tmp_path / str(n)))
+    assert pool_sizes == [4, 2]  # and one run without a pool
     for o in outs[1:]:
         np.testing.assert_allclose(
             o, outs[0], rtol=1e-12

@@ -217,3 +217,28 @@ def test_submit_says_that_g2_was_dropped(viewer_all_good, monkeypatch):
     assert v.avg_save_name.text() == "o.hdf"
     message = v.statusbar.currentMessage()
     assert "G2" in message and "a.hdf" in message
+
+
+@pytest.mark.parametrize("name", ["", ".run", ".hdf"])
+def test_name_the_source_list_would_hide_is_refused(viewer_all_good, monkeypatch, name):
+    v = viewer_all_good
+    v.avg_save_path.setText(v.vk.path)
+    v.avg_save_name.setText(name)
+    v.bx_avg_g2g2err.setChecked(True)
+    sent = []
+    monkeypatch.setattr(v.vk, "submit_job", lambda **kw: sent.append(kw))
+    v.submit_job()
+    assert sent == [] and len(v.vk.target) == 2
+    assert "save name" in v.statusbar.currentMessage()
+
+
+def test_g2_of_a_type_h5py_cannot_read_counts_as_lacking(tmp_path):
+    path = _file_with_g2(tmp_path, None)
+    with h5py.File(path, "r+") as f:
+        space = h5py.h5s.create_simple((5, 3, 4, 4))
+        f.pop(K["G2"], None)
+        group = f.require_group(os.path.dirname(K["G2"]))
+        h5py.h5d.create(
+            group.id, os.path.basename(K["G2"]).encode(), h5py.h5t.UNIX_D32LE, space
+        )
+    assert xv._targets_lacking_g2([path]) == [path]

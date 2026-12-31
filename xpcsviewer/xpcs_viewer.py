@@ -481,9 +481,7 @@ def _finished_with_rejections(job) -> str:
 
 def _average_output_name(name: str) -> str:
     """``name``, with ``.hdf`` added unless the source list shows such a file."""
-    if not name or name.lower().endswith(SOURCE_SUFFIXES):
-        return name  # an empty name is refused by the job
-    return name + ".hdf"
+    return name if name.lower().endswith(SOURCE_SUFFIXES) else name + ".hdf"
 
 
 def _targets_lacking_g2(paths: list[str]) -> list[str]:
@@ -494,7 +492,8 @@ def _targets_lacking_g2(paths: list[str]) -> list[str]:
             with h5py.File(path, "r") as f:
                 g2 = f[NEXUS_KEYS["nexus"]["G2"]]
                 ok = g2.ndim == 4 and g2.shape[1] == 3 and g2.dtype.kind in "iuf"
-        except (OSError, KeyError, AttributeError):  # AttributeError: a group
+        # AttributeError: a group; TypeError: a data type numpy does not have
+        except (OSError, KeyError, AttributeError, TypeError):
             ok = False
         if not ok:
             lacking.append(path)
@@ -4447,8 +4446,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         paths = tuple(os.path.join(self.vk.path, name) for name in self.vk.target)
         if paths == self._average_checked and not force:
             return []
-        self._average_checked = paths
         lacking = _targets_lacking_g2(list(paths))
+        self._average_checked = paths
         box = self.bx_avg_G2IPIF
         box.setEnabled(not lacking)
         if lacking:
@@ -4519,6 +4518,11 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         save_path = self.avg_save_path.text()
         save_name = _average_output_name(self.avg_save_name.text())
+        if os.path.basename(save_name).startswith("."):  # also an empty name
+            self.statusbar.showMessage(
+                "enter a save name that does not start with a dot", 8000
+            )
+            return
         self.avg_save_name.setText(save_name)
 
         if not os.path.isdir(save_path):
