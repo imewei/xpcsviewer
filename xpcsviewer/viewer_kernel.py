@@ -1285,6 +1285,11 @@ class ViewerKernel(FileLocator):
                 left_out[report_key(left_out, xf)] = reason
         return left_out
 
+    @staticmethod
+    def _nothing_exported(what: str, left_out: dict[str, str]) -> ValueError:
+        reasons = "; ".join(f"{name} ({why})" for name, why in left_out.items())
+        return ValueError(f"{what} failed, no file was written: {reasons}")
+
     def export_saxs_1d(self, pg_hdl, folder, rows=None):
         """Export what ``plot_saxs_1d`` gets for ``rows``; no input is overwritten."""
         xf_list, left_out = self._saxs1d_eligible(rows)
@@ -1835,7 +1840,8 @@ class ViewerKernel(FileLocator):
             except (OSError, PermissionError) as e:
                 # Handle file system errors
                 logger.error(f"File system error exporting {xf.label}: {e}")
-                raise  # Re-raise file system errors as they affect the entire export
+                left_out[report_key(left_out, xf)] = str(e)
+                continue
             except Exception as e:
                 # Handle unexpected errors with more detail
                 logger.error(
@@ -1857,9 +1863,7 @@ class ViewerKernel(FileLocator):
                 f"G2 export partially completed: {successful_exports}/{total_files} files exported successfully"
             )
         else:
-            raise ValueError(
-                f"G2 export failed: 0/{total_files} files exported successfully"
-            )
+            raise self._nothing_exported("G2 export", left_out)
         self.report_left_out("G2 export", left_out)
         return left_out
 
@@ -1985,7 +1989,8 @@ class ViewerKernel(FileLocator):
                 logger.error(
                     f"File system error exporting diffusion data for {xf.label}: {e}"
                 )
-                raise  # Re-raise file system errors as they affect the entire export
+                left_out[report_key(left_out, xf)] = str(e)
+                continue
             except Exception as e:
                 logger.error(
                     f"Unexpected error exporting diffusion data for {xf.label}: {type(e).__name__}: {e}"
@@ -1997,9 +2002,7 @@ class ViewerKernel(FileLocator):
                 continue
 
         if not written:  # nothing to summarise
-            raise ValueError(
-                f"Diffusion export failed: 0/{total_files} files exported successfully"
-            )
+            raise self._nothing_exported("Diffusion export", left_out)
 
         # Export summary table
         try:

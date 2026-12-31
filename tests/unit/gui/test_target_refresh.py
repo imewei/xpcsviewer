@@ -545,7 +545,9 @@ def test_g2_export_never_writes_through_a_link_to_a_target(mixed, tmp_path, sele
     out = tmp_path / "out"
     out.mkdir()
     (out / "a_g2_data.txt").symlink_to(tmp_path / "b.hdf")
-    with pytest.raises(ValueError, match="0/1 files"):
+    with pytest.raises(
+        ValueError, match=r"no file was written: .*a \(refusing to write"
+    ):
         mixed.vk.export_g2(str(out), selected)
     assert (tmp_path / "b.hdf").read_bytes() == before
 
@@ -561,7 +563,9 @@ def test_diffusion_export_never_writes_through_a_link_to_a_target(
     out = tmp_path / "out"
     out.mkdir()
     (out / "a_diffusion_fitting.txt").symlink_to(tmp_path / "b.hdf")
-    with pytest.raises(ValueError, match="0/1 files"):
+    with pytest.raises(
+        ValueError, match=r"no file was written: .*a \(refusing to write"
+    ):
         mixed.vk.export_diffusion(str(out), [0])
     assert (tmp_path / "b.hdf").read_bytes() == before
 
@@ -737,3 +741,65 @@ def test_a_left_out_file_is_still_named_after_the_plot(workers3, qtbot, monkeypa
     qtbot.waitUntil(lambda: not workers3.active_plot_operations)
     qtbot.wait(20)
     assert "c (other Q axis)" in workers3.statusbar.currentMessage()
+
+
+def test_a_fit_does_not_come_back_with_its_file(fitted, qtbot):
+    viewer, tab, shown = fitted
+    viewer.tabWidget.setCurrentIndex(_tab_index("saxs_1d"))
+    viewer.remove_target()  # a.hdf; its fit results go with it
+    viewer.vk.add_target(["a.hdf"], preload=False)
+    viewer.update_box(viewer.vk.target, mode="target")
+    _select(viewer, [list(viewer.vk.target).index("a.hdf")])
+    qtbot.wait(20)
+    viewer.tabWidget.setCurrentIndex(tab)
+    qtbot.wait(20)
+    assert not shown()
+
+
+def test_a_picked_file_that_cannot_be_drawn_clears_saxs2d(
+    viewer3, qtbot, cleared, monkeypatch
+):
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("bad frame")
+
+    viewer3.tabWidget.setCurrentIndex(_tab_index("saxs_2d"))
+    _select(viewer3, [0])
+    qtbot.wait(20)
+    cleared.clear()
+    monkeypatch.setattr("xpcsviewer.module.saxs2d.render_frame", fail)
+    viewer3.spinBox_saxs2d_selection.setValue(1)
+    qtbot.waitUntil(lambda: "pg_saxs" in cleared)
+    message = viewer3.statusbar.currentMessage()
+    assert "from b.hdf" in message and "bad frame" in message
+
+
+@pytest.mark.parametrize("kind", ["g2", "diffusion"])
+def test_a_file_that_cannot_be_written_does_not_stop_the_export(
+    viewer3, tmp_path, monkeypatch, kind
+):
+    fit = {
+        "tauq_success": True,
+        "tauq_fit_val": np.array([[2.0, -1.0], [0.1, 0.2]]),
+    }
+    monkeypatch.setattr(
+        "xpcsviewer.viewer_kernel._diffusion_fit", lambda _xf: (fit, "nlsq")
+    )
+    output = {"g2": "g2_data", "diffusion": "diffusion_fitting"}[kind]
+    out = tmp_path / "out"
+    (out / f"a_{output}.txt").mkdir(parents=True)
+    left_out = getattr(viewer3.vk, f"export_{kind}")(str(out), [0, 1])
+    assert list(left_out) == ["a"] and "directory" in left_out["a"].lower()
+    assert (out / f"b_{output}.txt").is_file()
+
+
+def test_the_status_bar_says_why_nothing_was_exported(viewer3, tmp_path, monkeypatch):
+    (tmp_path / "out" / "a_g2_data.txt").mkdir(parents=True)
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getExistingDirectory",
+        lambda *_args: str(tmp_path / "out"),
+    )
+    _select(viewer3, [0])
+    viewer3.export_g2()
+    message = viewer3.statusbar.currentMessage()
+    assert "no file was written: a (" in message and "directory" in message.lower()
