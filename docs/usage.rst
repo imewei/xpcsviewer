@@ -152,6 +152,10 @@ when files are added, moved or removed. With nothing selected, a tab that shows
 several files uses the whole list, and a tab that shows one file, such as
 SAXS 2D or Q-Map, uses the first one.
 
+A fit on the **g₂ Fit** or **Diffusion** tab belongs to the files it was made
+from. When the tab is shown with other files selected, the fit is cleared; press
+the fit button again to fit the new selection.
+
 **SAXS 1D** draws the selected files only, and its export writes the same files.
 A selected file that cannot be drawn, for example because its Q axis has another
 unit, is named in the status bar and is still exported. A file that cannot be

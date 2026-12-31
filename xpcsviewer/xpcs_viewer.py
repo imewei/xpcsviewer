@@ -567,6 +567,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         self.tabWidget.setCurrentIndex(0)  # show scattering 2d
         self.plot_kwargs_record = {}
+        #: fit tab -> the file revisions its shown fit was drawn for
+        self._fitted_files: dict[str, frozenset] = {}
         for _, v in tab_mapping.items():
             self.plot_kwargs_record[v] = {}
 
@@ -2486,6 +2488,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if tab_name == "average":
             self._refresh_average_options()
             return
+        self._clear_outdated_fit(tab_name)
 
         # Check if files are selected before attempting to plot
         # Some tabs like diffusion should always update to show proper empty state
@@ -2607,6 +2610,30 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         except Exception as e:
             logger.error(f"update selection in [{tab_name}] failed")
             logger.exception(e)
+
+    def _selected_files(self) -> frozenset:
+        """The path and revision of each selected file."""
+        if self.vk is None:
+            return frozenset()
+        names = self.vk.target
+        return frozenset(
+            (os.path.join(self.vk.path, names[r]), self.vk.file_revision(names[r]))
+            for r in self.get_selected_rows()
+            if r < len(names)  # the view can lag behind an emptied list
+        )
+
+    def _clear_outdated_fit(self, tab_name) -> None:
+        """Only a button fits; a fit of other files than the selected ones goes."""
+        fitted = self._fitted_files.get(tab_name)
+        if fitted is None or fitted == self._selected_files():
+            return
+        del self._fitted_files[tab_name]
+        if tab_name == "diffusion":
+            self.mp_tauq.clear()
+            self.tauq_msg.clear()
+        else:
+            self.mp_g2_fitting.clear()
+        self.statusbar.showMessage("The selection changed: fit again", 5000)
 
     def _clear_plot_for_tab(self, tab_name):
         """Clear plot display for specified tab when no files are selected."""
@@ -4150,6 +4177,10 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         if not self._guard_no_data("twotime"):
             return None
+        if fname is None:  # the bin list stays: it is restored with its file
+            self._clear_plot_for_tab("twotime")
+            self.statusbar.showMessage("No two-time data in the selected files", 5000)
+            return None
 
         if not self.mp_2t_hdls:
             self.init_twotime_plot_handler()
@@ -4351,6 +4382,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
             # Now force fresh tau-q fitting with the fresh G2 results
             kwargs["force_refit"] = True
+            self._fitted_files["diffusion"] = self._selected_files()
             msg = self.vk.plot_tauq(hdl=self.mp_tauq.hdl, **kwargs)
 
             # Update BOTH display areas: right panel AND left panel
@@ -4573,7 +4605,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         error = self.vk.submit_job(**kwargs)
         if not self.vk.target:
             self._close_g2_regroup()
-            self._clear_emptied_views()  # the list was emptied into the job
+            self._clear_saxs2d_view()  # the list was emptied into the job
         self.update_box(self.vk.target, mode="target")
         if error:  # after update_box, which writes to the status bar too
             self.statusbar.showMessage(
@@ -4846,6 +4878,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.btn_g2_refit.setDisabled(True)
         self.btn_g2_refit.setText("fitting...")
         try:
+            self._fitted_files["g2_fitting"] = self._selected_files()
             qd_per_file, tel = self.vk.plot_g2(handler=self.mp_g2_fitting, **kwargs)
             self.init_g2(qd_per_file, tel)
             self.init_diffusion()
@@ -4908,6 +4941,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return kwargs
 
         try:
+            self._fitted_files["g2_fitting"] = self._selected_files()
             qd_per_file, tel = self.vk.plot_g2(handler=self.mp_g2_fitting, **kwargs)
             self.init_g2(qd_per_file, tel)
             self.init_diffusion()
@@ -5239,8 +5273,6 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.plot_kwargs_record = {v: {} for _, v in tab_mapping.items()}
 
         self._reset_bayesian_state()
-        if hasattr(self, "mp_g2_fitting"):  # not yet while the window starts
-            self.mp_g2_fitting.clear()  # a tab switch does not redraw it
 
         # Trigger plot update to show proper empty states since no files are auto-added
         self.update_plot()
@@ -5697,15 +5729,13 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if self.vk.target in [[], None] or len(self.vk.target) == 0:
             logger.debug("remove_target: All files removed, resetting GUI")
             self.reset_gui()
-            self._clear_emptied_views()
+            self._clear_saxs2d_view()
         self.update_box(self.vk.target, mode="target")
 
-    def _clear_emptied_views(self) -> None:
-        """The target list is empty: the SAXS-2D image and its rendered-frame record
-        go, and the fits, which a tab switch does not redraw."""
+    def _clear_saxs2d_view(self) -> None:
+        """Nothing is left to show: the SAXS-2D image and its rendered-frame record go."""
         self._retire_plot_operations("saxs_2d")
         self.pg_saxs.clear()
-        self.mp_g2_fitting.clear()
 
     def _retire_plot_operations(self, plot_type: str | None = None) -> None:
         """Cancel in-flight plot operations (all, or only those of *plot_type*).
