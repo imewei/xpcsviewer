@@ -870,3 +870,81 @@ def test_diffusion_export_names_failed_and_missing_fits(viewer3, tmp_path, monke
         viewer3.vk.export_diffusion(str(tmp_path), [0, 1])
     assert "b (no g2 fit)" in str(caught.value)
     assert "a (tau-q fit failed)" in str(caught.value)
+
+
+@pytest.fixture
+def two_axes(open_folder, tmp_path):
+    """a.hdf on a q axis and b.hdf on an x axis: one plot cannot show both."""
+    for name in ("a.hdf", "b.hdf"):
+        _file_with_g2(tmp_path, GOOD_G2, name)
+    with h5py.File(tmp_path / "b.hdf", "r+") as f:
+        for key, values in (("map_names", [b"x", b"y"]), ("map_units", [b"px", b"px"])):
+            if K[key] in f:
+                del f[K[key]]
+            f[K[key]] = np.array(values)
+    return open_folder(tmp_path, ["a.hdf", "b.hdf"])
+
+
+def test_g2_is_drawn_without_a_file_on_another_axis(two_axes, qtbot):
+    two_axes.g2_qauto.setChecked(True)
+    two_axes.tabWidget.setCurrentIndex(_tab_index("g2"))
+    _select(two_axes, [0, 1])
+    qtbot.wait(20)
+    two_axes.plot_g2()
+    assert two_axes.mp_g2.ci.items
+    assert "Plot error" not in two_axes.statusbar.currentMessage()
+
+
+def test_a_fit_goes_when_its_files_change_order(viewer3, qtbot):
+    tab = _tab_index("g2_fitting")
+    viewer3.tabWidget.setCurrentIndex(tab)
+    _select(viewer3, [0, 1])
+    shown = _g2_fit(viewer3)
+    assert shown()
+    viewer3.tabWidget.setCurrentIndex(_tab_index("saxs_1d"))
+    _select(viewer3, [0])
+    viewer3.reorder_target("down")  # b.hdf now sets the axis
+    _select(viewer3, [0, 1])
+    qtbot.wait(20)
+    viewer3.tabWidget.setCurrentIndex(tab)
+    qtbot.wait(20)
+    assert not shown()
+
+
+def test_a_diffusion_fit_goes_with_the_g2_fit_it_used(viewer3, qtbot, monkeypatch):
+    tab = _tab_index("diffusion")
+    viewer3.tabWidget.setCurrentIndex(tab)
+    _select(viewer3, [0])
+    shown = _diffusion_fit(viewer3, monkeypatch)
+    viewer3.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+    viewer3.tabWidget.setCurrentIndex(tab)
+    assert shown()
+    viewer3.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+    viewer3.refit_g2()
+    viewer3.tabWidget.setCurrentIndex(tab)
+    qtbot.wait(20)
+    assert not shown()
+
+
+def test_a_g2_fit_stays_after_the_diffusion_fit_made_from_it(
+    viewer3, qtbot, monkeypatch
+):
+    tab = _tab_index("g2_fitting")
+    viewer3.tabWidget.setCurrentIndex(tab)
+    _select(viewer3, [0])
+    shown = _g2_fit(viewer3)
+    viewer3.tabWidget.setCurrentIndex(_tab_index("diffusion"))
+    _diffusion_fit(viewer3, monkeypatch)
+    viewer3.tabWidget.setCurrentIndex(tab)
+    qtbot.wait(20)
+    assert shown()
+
+
+def test_g2_export_names_what_it_wrote_of_a_failed_file(viewer3, tmp_path):
+    _select(viewer3, [0])
+    viewer3.refit_g2()
+    out = tmp_path / "out"
+    (out / "a_g2_fitting.txt").mkdir(parents=True)
+    left_out = viewer3.vk.export_g2(str(out), [0])
+    assert (out / "a_g2_data.txt").is_file()
+    assert "only a_g2_data.txt was written" in left_out["a"]

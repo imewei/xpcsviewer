@@ -55,6 +55,11 @@ def _export_stems(xf_list) -> list[str]:
     return stems
 
 
+def _failure(why, written: list[str]) -> str:
+    """Why a file's export failed, and which of its outputs were still written."""
+    return f"{why}; only {', '.join(written)} was written" if written else str(why)
+
+
 def _diffusion_fit(xf) -> tuple[dict | None, str | None]:
     """``(G2 fit summary, method)`` the diffusion plot AND export both use.
 
@@ -1671,7 +1676,9 @@ class ViewerKernel(FileLocator):
         # target file, selected or not, or a file this export already wrote.
         guard = ExportGuard(self._export_input_paths())
 
+        anything_written = False
         for xf, stem in zip(xf_list, _export_stems(xf_list), strict=True):
+            written: list[str] = []  # the complete outputs of this file
             # Export raw G2 data
             logger.info(
                 f"G2 export kernel: Processing file {xf.label} (atype: {getattr(xf, 'atype', 'unknown')})"
@@ -1723,6 +1730,8 @@ class ViewerKernel(FileLocator):
                 np.savetxt(
                     g2_filename, data_matrix, header=warn + header, delimiter="\t"
                 )
+                written.append(os.path.basename(g2_filename))
+                anything_written = True
                 logger.info(f"G2 export kernel: Saved G2 data file: {g2_filename}")
 
                 # Export fitting results if available
@@ -1788,6 +1797,7 @@ class ViewerKernel(FileLocator):
                                 f"G2 export kernel: {n_failed} failed Q fit(s) for "
                                 f"{xf.label} written as nan with fit_status=failed"
                             )
+                    written.append(os.path.basename(fit_filename))
                     logger.info(
                         f"G2 export kernel: Saved fitting results file: {fit_filename}"
                     )
@@ -1833,17 +1843,17 @@ class ViewerKernel(FileLocator):
             except ExportCollisionError as e:
                 # This file is refused whole; the others are still exported
                 logger.error(f"G2 export of {xf.label} refused: {e}")
-                left_out[report_key(left_out, xf)] = str(e)
+                left_out[report_key(left_out, xf)] = _failure(e, written)
                 continue
             except ValueError as e:
                 # Handle specific data validation errors (like invalid Q indices)
                 logger.error(f"Data validation error for {xf.label}: {e}")
-                left_out[report_key(left_out, xf)] = str(e)
+                left_out[report_key(left_out, xf)] = _failure(e, written)
                 continue
             except (OSError, PermissionError) as e:
                 # Handle file system errors
                 logger.error(f"File system error exporting {xf.label}: {e}")
-                left_out[report_key(left_out, xf)] = str(e)
+                left_out[report_key(left_out, xf)] = _failure(e, written)
                 continue
             except Exception as e:
                 # Handle unexpected errors with more detail
@@ -1853,7 +1863,9 @@ class ViewerKernel(FileLocator):
                 import traceback
 
                 logger.debug(f"Full traceback for {xf.label}: {traceback.format_exc()}")
-                left_out[report_key(left_out, xf)] = f"{type(e).__name__}: {e}"
+                left_out[report_key(left_out, xf)] = _failure(
+                    f"{type(e).__name__}: {e}", written
+                )
                 continue
 
         # Export summary
@@ -1861,7 +1873,7 @@ class ViewerKernel(FileLocator):
             logger.info(
                 f"G2 export completed successfully: {successful_exports}/{total_files} files exported"
             )
-        elif successful_exports > 0:
+        elif anything_written:
             logger.warning(
                 f"G2 export partially completed: {successful_exports}/{total_files} files exported successfully"
             )

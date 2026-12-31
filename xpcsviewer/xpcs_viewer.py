@@ -569,7 +569,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.tabWidget.setCurrentIndex(0)  # show scattering 2d
         self.plot_kwargs_record = {}
         #: fit tab -> the file revisions its shown fit was drawn for
-        self._fitted_files: dict[str, frozenset] = {}
+        self._fitted_files: dict[str, list[tuple]] = {}
+        self._diffused_fits: list[dict | None] = []  # g2 fits Diffusion shows
         self._g2map_files: tuple = ()  # revisions of the files g2 Map shows
         for _, v in tab_mapping.items():
             self.plot_kwargs_record[v] = {}
@@ -2630,20 +2631,36 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         targets = self.vk.target if self.vk is not None else []
         return [targets[r] for r in rows if r < len(targets)]
 
-    def _fit_sources(self) -> frozenset:
-        """Path, revision and loaded object of each selected file."""
-        sources = set()
+    def _fit_sources(self) -> list[tuple]:
+        """Path, revision and loaded object of each selected file, in list order."""
+        sources = []  # the first file sets the axis, so the order matters
         for name in self._names_of(self.get_selected_rows()):
             path = os.path.normpath(os.path.join(self.vk.path, name))
             loaded = self.vk.cache.get(path)  # holds the fits; gone when removed
             reference = None if loaded is None else weakref.ref(loaded)
-            sources.add((path, self.vk.file_revision(name), reference))
-        return frozenset(sources)
+            sources.append((path, self.vk.file_revision(name), reference))
+        return sources
+
+    def _g2_fits(self) -> list[dict | None]:
+        """The g2 fit of each selected file that a Diffusion fit is made from."""
+        return [
+            _diffusion_fit(self.vk.cache.get(path))[0]
+            for path, *_ in self._fit_sources()
+        ]
+
+    def _fit_is_outdated(self, tab_name) -> bool:
+        if self._fitted_files[tab_name] != self._fit_sources():
+            return True
+        # Another g2 fit drops the tau-q results. g2 Fit is not checked: each
+        # Diffusion fit repeats the g2 fit, and would empty that tab.
+        return tab_name == "diffusion" and any(
+            used is not now
+            for used, now in zip(self._diffused_fits, self._g2_fits(), strict=True)
+        )
 
     def _clear_outdated_fit(self, tab_name) -> None:
         """Only a button fits; a fit of other files than the selected ones goes."""
-        fitted = self._fitted_files.get(tab_name)
-        if fitted is None or fitted == self._fit_sources():
+        if tab_name not in self._fitted_files or not self._fit_is_outdated(tab_name):
             return
         del self._fitted_files[tab_name]
         if tab_name == "diffusion":
@@ -2651,13 +2668,17 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.tauq_msg.clear()
         else:
             self.mp_g2_fitting.clear()
-        self.statusbar.showMessage("The selection changed: fit again", 5000)
+        self.statusbar.showMessage(
+            "The selection or its g2 fit changed: fit again", 5000
+        )
 
     def _record_fitted_files(self, tab_name) -> None:
         """Call before drawing a fit: even a half-drawn one belongs to these files."""
         self._clear_outdated_fit(tab_name)  # not to be taken for one of these files
         self.vk.get_xf_list(self.get_selected_rows())  # load what is recorded
         self._fitted_files[tab_name] = self._fit_sources()
+        if tab_name == "diffusion":
+            self._diffused_fits = self._g2_fits()
 
     def _clear_plot_for_tab(self, tab_name):
         """Empty the tab's display and forget its request, so it can be drawn again."""
@@ -4829,10 +4850,11 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if q_auto:
             # qd_per_file arrays may be ragged (different Q-bin counts); reduce
             # per file so np.min/np.max don't choke on a ragged object array.
-            q_min = min(np.min(q) for q in qd_per_file)
-            q_max = max(np.max(q) for q in qd_per_file)
-            self.g2_qmin.setValue(q_min / 1.1)
-            self.g2_qmax.setValue(q_max * 1.1)
+            # A file left out of the plot has none.
+            drawn = [q for q in qd_per_file if np.size(q)]
+            if drawn:
+                self.g2_qmin.setValue(min(np.min(q) for q in drawn) / 1.1)
+                self.g2_qmax.setValue(max(np.max(q) for q in drawn) * 1.1)
 
     def plot_g2(self, dryrun=False):
         """Draw the raw g2 curves of the selected files (fits have their own tab).
