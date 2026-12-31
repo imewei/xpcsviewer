@@ -702,7 +702,10 @@ def test_only_multi_tau_files_are_fitted_without_fit_flags(mixed, monkeypatch):
     assert asked[0]["filter_atype"] == "Multitau"
 
 
-def test_a_cancelled_plot_clears_the_tab(workers3, qtbot, cleared):
+@pytest.mark.parametrize(
+    "cancel", ["cancel_async_operation", "on_async_operation_cancelled"]
+)
+def test_a_cancelled_plot_clears_the_tab(workers3, qtbot, cleared, cancel):
     workers3.tabWidget.setCurrentIndex(_tab_index("g2"))
     _select(workers3, [0])
     qtbot.wait(50)
@@ -713,7 +716,7 @@ def test_a_cancelled_plot_clears_the_tab(workers3, qtbot, cleared):
     qtbot.waitUntil(lambda: bool(waiting))
     assert "mp_g2" not in cleared
     (operation,) = workers3.active_plot_operations
-    workers3.cancel_async_operation(operation)
+    getattr(workers3, cancel)(operation)
     assert "mp_g2" in cleared
     assert "Cancelled" in workers3.statusbar.currentMessage()
 
@@ -1078,7 +1081,14 @@ def test_diffusion_reads_the_q_range_as_g2_fit_does(open_folder, tmp_path, monke
     viewer.g2_qmax.setValue(0.15)  # one of the two bins, in 1/nm like the g2 plot
     _select(viewer, [0, 1])
     viewer.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+    returned = []
+    plot = viewer.vk.plot_g2
+    monkeypatch.setattr(
+        viewer.vk, "plot_g2", lambda **kw: returned.append(plot(**kw)) or returned[-1]
+    )
     viewer.refit_g2()
+    ((q, _tel),) = returned
+    np.testing.assert_allclose(q[0], [0.1, 0.2])  # in 1/nm, like the boxes
     (fitted_file,) = viewer.vk.get_xf_list(filter_atype="Multitau")
     before = fitted_file.fit_summary
     assert before["q_val"].size == 1
@@ -1250,6 +1260,50 @@ def test_diffusion_uses_the_shown_fit_of_a_file_with_delay_zero(
     assert np.all(fit["fit_success"])
     _diffusion_fit(viewer, monkeypatch)
     assert xf.fit_summary is fit
+
+
+@pytest.mark.parametrize("change", ["fixed baseline", "delay range"])
+def test_diffusion_fits_again_when_a_setting_changed(
+    open_folder, tmp_path, monkeypatch, change
+):
+    _decaying_file(tmp_path, "a.hdf")
+    viewer = open_folder(tmp_path, ["a.hdf"])
+    _fit_message(viewer, [0])  # the first g2 shown sets the bounds of tau
+    _fit_message(viewer, [0])
+    xf = viewer.vk.get_xf_list([0])[0]
+    fit = xf.fit_summary
+    if change == "fixed baseline":
+        monkeypatch.setattr(viewer.g2_dfit, "isChecked", lambda: False)
+    else:
+        viewer.g2_tauto.setChecked(False)
+        viewer.g2_tmin.setText("1")
+        viewer.g2_tmax.setText("500")
+    _diffusion_fit(viewer, monkeypatch)
+    assert xf.fit_summary is not fit
+    if change == "fixed baseline":
+        assert xf.fit_summary["fit_flag"] != fit["fit_flag"]
+    else:
+        assert xf.fit_summary["t_el"].max() <= 500 < fit["t_el"].max()
+
+
+def test_an_equal_g2_fit_drops_the_diffusion_fit(
+    open_folder, tmp_path, qtbot, monkeypatch
+):
+    """A new g2 fit drops the tau-q results, also when it has the same values."""
+    _decaying_file(tmp_path, "a.hdf")
+    viewer = open_folder(tmp_path, ["a.hdf"])
+    _fit_message(viewer, [0])
+    _fit_message(viewer, [0])
+    xf = viewer.vk.get_xf_list([0])[0]
+    viewer.tabWidget.setCurrentIndex(_tab_index("diffusion"))
+    shown = _diffusion_fit(viewer, monkeypatch)
+    before = xf.fit_summary["fit_val"]
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+    viewer.refit_g2()
+    np.testing.assert_array_equal(xf.fit_summary["fit_val"], before)
+    viewer.tabWidget.setCurrentIndex(_tab_index("diffusion"))
+    qtbot.wait(20)
+    assert not shown()
 
 
 def test_the_fit_message_names_files_it_cannot_use(open_folder, tmp_path):
