@@ -4762,30 +4762,10 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.g2_qmax.setValue(q_max * 1.1)
 
     def plot_g2(self, dryrun=False):
-        """
-        Plot G2 correlation functions with optional fitting.
+        """Draw the raw g2 curves of the selected files (fits have their own tab).
 
-        Generates multi-tau correlation function plots for selected files
-        with configurable parameters including Q-range, time-range,
-        fitting functions, and display options.
-
-        Parameters
-        ----------
-        dryrun : bool, optional
-            If True, returns parameters without plotting (default: False).
-
-        Returns
-        -------
-        dict or tuple
-            If dryrun=True, returns plot parameters dictionary.
-            If dryrun=False, returns (q_values, time_delays) tuple.
-
-        Notes
-        -----
-        - Supports single and double exponential fitting
-        - Automatically initializes fitting parameters based on data range
-        - Updates diffusion analysis tab when fitting is enabled
-        - Validates fitting parameters and bounds before processing
+        With ``dryrun`` only the request is returned. Ranges on "auto" are None
+        in it.
         """
         p = self.check_g2_number()
 
