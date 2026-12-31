@@ -110,7 +110,11 @@ def test_saxs2d_plot_uses_set_image(calls: list[Any], autolevel: bool) -> None:
     view, img, kwargs = calls[0]
     assert view is fake
     assert img.shape == (6, 10)
-    assert kwargs == {"autoLevels": autolevel, "autoRange": True}
+    assert kwargs == {
+        "autoLevels": autolevel,
+        "autoRange": True,
+        "bounded_pan": True,
+    }
     assert fake.direct_set_image == []
     assert fake.range_calls == []  # autoRange covers it; nothing to restore
     assert fake.levels == []
@@ -135,6 +139,7 @@ def test_saxs2d_same_shape_passes_autorange_false_and_restores_range(
     view, _, kwargs = calls[0]
     assert view is fake
     assert kwargs["autoRange"] is False
+    assert kwargs["bounded_pan"] is True
     assert kwargs["autoLevels"] is False
     assert fake.range_calls == [
         {"xRange": [2.5, 7.25], "yRange": [1.5, 4.75], "padding": 0}
@@ -153,7 +158,7 @@ def test_apply_saxs_2d_result_uses_set_image(recorder: None, calls: list[Any]) -
     view, img, kwargs = calls[0]
     assert view is stub.pg_saxs
     assert img.shape == (6, 10)
-    assert kwargs == {"autoLevels": False, "autoRange": True}
+    assert kwargs == {"autoLevels": False, "autoRange": True, "bounded_pan": True}
     assert stub.pg_saxs.levels == [(0.0, 1.0)]
     assert stub.pg_saxs.direct_set_image == []
 
