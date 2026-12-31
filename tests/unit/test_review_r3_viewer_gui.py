@@ -106,6 +106,7 @@ def _viewer(xf, *, q_range=(0.0, 1.0), q_idx=1):
         _guard_no_data=lambda _t: True,
         check_g2_fitting_number=lambda: (None, None, "single"),
         g2_qauto=SimpleNamespace(isChecked=lambda: False),  # a typed Q range
+        g2_tauto=SimpleNamespace(isChecked=lambda: False),
         _g2_bayesian_store={},
         _g2_bayesian_launch=None,
         _g2_bayesian_launch_revision=None,  # "A.h5" does not exist: no revision
@@ -516,6 +517,7 @@ def _batch_viewer(xf, q_range):
         _guard_no_data=lambda _t: True,
         check_g2_fitting_number=lambda: (None, None, "single"),
         g2_qauto=SimpleNamespace(isChecked=lambda: False),  # a typed Q range
+        g2_tauto=SimpleNamespace(isChecked=lambda: False),
         check_g2_number=lambda: (q_range[0], q_range[1], 1e-4, 1.0),
         _g2_bayesian_store={},
         _g2_batch_coordinator=None,
