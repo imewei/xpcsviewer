@@ -403,10 +403,6 @@ def _g2_bayesian_observations(x, y, yerr, model_name):
     )
 
 
-def _reasons(left_out: dict[str, str]) -> str:
-    return "; ".join(f"{name} ({why})" for name, why in left_out.items())
-
-
 def _skipped_text(skipped) -> str:
     return "; ".join(f"{name} ({reason})" for name, reason in skipped)
 
@@ -2001,7 +1997,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             reason = info.get("message") or info.get("error") or ""
             if request is not None and self.vk is not None:
                 _, unreadable = self.vk._readable_files(request.get("rows"))
-                reason = _reasons(unreadable) or reason
+                reason = _skipped_text(unreadable.items()) or reason
             self._show_nothing_to_draw(plot_type, reason)
             self._settle_plot_operation(operation_id, failed=True)
             return
@@ -2158,7 +2154,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         )
         self._initialize_g2_fit_bounds(result.get("fit_delay_extent"))
         self._show_auto_g2_ranges(q, tel)
-        # a file on another Q axis is not drawn: say so where the user looks
+        # name the files that are not drawn where the user looks
         self.vk.report_left_out("G2", result.get("left_out"))
         logger.info("G2 plot applied successfully from async worker result")
 
@@ -2816,7 +2812,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if self.vk.get_xf_list(rows, filter_atype=atype):
             return True
         why = self.vk._unused_files(rows, [], f"no {atype} data")
-        self._show_nothing_to_draw(tab_name, _reasons(why), rows=rows)
+        self._show_nothing_to_draw(tab_name, _skipped_text(why.items()), rows=rows)
         return False
 
     def update_plot_async(self, tab_name):
@@ -4066,10 +4062,15 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 self.spinBox_g2map_qbin.setValue(qbin)
             if self.plot_kwargs_record["g2_map"]:
                 self.plot_kwargs_record["g2_map"]["qbin"] = qbin
-        if self.pg_g2map_profile.listDataItems():
-            self.statusbar.showMessage("G2 map updated successfully")
-        else:
-            self.statusbar.showMessage(f"G2 map: Q bin {qbin} has no valid g2 data")
+        rows = self.get_selected_rows()
+        files = self.vk.get_xf_list(rows, filter_atype="Multitau")
+        message = f"G2 map of {files[0].label}" if files else "G2 map"
+        if not self.pg_g2map_profile.listDataItems():
+            message += f": Q bin {qbin} has no valid g2 data"
+        left_out = self.vk._unused_files(rows, files, "no Multitau data")
+        if left_out:
+            message += f"; left out: {_skipped_text(left_out.items())}"
+        self.statusbar.showMessage(message)
 
     def _update_g2map_profile(self, qbin):
         """Update only the G2 profile when Q-bin changes."""

@@ -110,7 +110,7 @@ def _why_not_shown(i: int, data, plot_type: str, show_fit: bool) -> str | None:
         return "no delays in the selected delay range"
     if _n_q(g2[i]) == 0:
         return "no g2 data for the selected Q range"
-    if show_fit and not _has_positive_delay(tel[i]):
+    if show_fit and get_positive_delay_extent([tel[i]]) is None:
         return "no positive delays to fit in the selected delay range"
     has_points = _columns_with_points(tel[i], g2[i], g2_err[i])
     if not has_points.any():
@@ -121,11 +121,6 @@ def _why_not_shown(i: int, data, plot_type: str, show_fit: bool) -> str | None:
         if not any(np.not_equal(panels, None) & has_points):
             return "no Q bin with data matches a panel of the plot"
     return None
-
-
-def _has_positive_delay(tel) -> bool:
-    tel = np.asarray(tel, dtype=float)
-    return bool(np.any(np.isfinite(tel) & (tel > 0)))
 
 
 def left_out_files(
@@ -153,7 +148,9 @@ def left_out_files(
         why = axis_mismatch(map_axis(getattr(xf, "qmap", None), 0), shared)
         if why is None:
             own_range = q_range_in_file_unit(xf, q_range, shared)
-            if q_range and not len(xf.qmap.get_qbin_in_qrange(own_range)[0]):
+            if q_range is not None and not len(
+                xf.qmap.get_qbin_in_qrange(own_range)[0]
+            ):
                 why = "no Q bins in the selected Q range"
             elif data is not None:
                 why = _why_not_shown(i, data, plot_type, show_fit)
@@ -842,7 +839,8 @@ def pg_plot(
         baseline_offset = np.ones(num_qval)
         fit_summary = None
         fit_ok = np.zeros(num_qval, dtype=bool)
-        if show_fit and _has_positive_delay(tel[m]):  # else drawn, not fitted
+        # without a positive delay it is drawn, not fitted
+        if show_fit and get_positive_delay_extent([tel[m]]) is not None:
             # Extract force_refit parameter from kwargs
             force_refit = kwargs.get("force_refit", False)
             # the range is in the first file's unit: each file fits in its own
