@@ -232,3 +232,9 @@ def test_background_refusal_of_an_earlier_plot_is_not_repeated(tmp_path, qapp, h
     kernel.plot_saxs_1d(hdl.pg, hdl.mp, plot_type=0)
     message = kernel.statusbar.currentMessage()
     assert "p.h5" in message and "Background" not in message
+
+
+def test_export_with_nothing_loadable_fails(kernel3, hdl, tmp_path):
+    break_file(kernel3, 1)
+    with pytest.raises(ValueError, match="0/1"):
+        kernel3.export_saxs_1d(hdl.pg, str(tmp_path), rows=[1])

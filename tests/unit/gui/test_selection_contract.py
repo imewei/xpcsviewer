@@ -53,3 +53,13 @@ def test_invalid_q_range_does_not_keep_the_old_selection(viewer3, qtbot):
     _select(viewer3, [0])  # the request drawn before the bad range
     qtbot.wait(20)
     assert curves()
+
+
+def test_failed_saxs1d_export_is_reported_not_raised(viewer3, tmp_path, monkeypatch):
+    (tmp_path / "a_saxs1d.txt").mkdir()  # a directory: writing a fails
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog, "getExistingDirectory", lambda *args: str(tmp_path)
+    )
+    _select(viewer3, [0])
+    viewer3.saxs1d_export()
+    assert "left out a.hdf" in viewer3.statusbar.currentMessage()

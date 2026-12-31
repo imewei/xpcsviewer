@@ -1263,6 +1263,7 @@ class ViewerKernel(FileLocator):
     def export_saxs_1d(self, pg_hdl, folder, rows=None):
         """Export what ``plot_saxs_1d`` gets for ``rows``; no input is overwritten."""
         xf_list, left_out = self._saxs1d_eligible(rows)
+        total = len(xf_list) + len(left_out)
         roi_list = pg_hdl.get_roi_list()
         guard = ExportGuard(self._export_input_paths())
         exported = 0
@@ -1277,7 +1278,6 @@ class ViewerKernel(FileLocator):
                 continue
             exported += 1
         self.report_left_out("SAXS 1D export", left_out)
-        total = len(xf_list)
         if total and exported == total:
             logger.info(f"SAXS 1D export completed: {exported}/{total} files")
         elif exported:
@@ -1289,8 +1289,6 @@ class ViewerKernel(FileLocator):
             raise ValueError(
                 f"SAXS 1D export failed: 0/{total} files exported successfully"
             )
-        else:
-            logger.warning("SAXS 1D export: none of the files could be loaded")
 
     def switch_saxs1d_line(self, mp_hdl, lb_type):
         """Switch SAXS 1D line builder type (stub for future implementation)."""
