@@ -509,8 +509,9 @@ def _refused_output(path, error) -> str:
 def _same_g2_fit(a: dict | None, b: dict | None) -> bool:
     if a is b or a is None or b is None:
         return a is b
-    return a["fit_func"] == b["fit_func"] and np.array_equal(
-        a["fit_val"], b["fit_val"], equal_nan=True
+    return a["fit_func"] == b["fit_func"] and all(
+        np.array_equal(a[key], b[key], equal_nan=True)
+        for key in ("q_val", "t_el", "fit_val")  # a failed fit is NaN in any bin
     )
 
 
@@ -4049,7 +4050,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             drawn = self.vk.plot_g2map_profile(self.pg_g2map_profile, rows, qbin)
             self._show_g2map_qbin(drawn)
         except Exception as e:
-            logger.warning(f"Failed to update G2 map profile: {e}")
+            logger.exception("Failed to update the G2 map profile")
+            self._show_nothing_to_draw("g2_map", f"Plot error: {e}")
 
     def plot_g2_map(self, dryrun=False):
         """Plot the G2 Map visualization."""
@@ -4411,8 +4413,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
             # CRITICAL FIX: Force fresh G2 fitting first, then tau-q fitting
             # This ensures tau-q gets fresh G2 results as input
+            # the files g2 Fit takes: the first one sets the unit of the Q range
             rows = self.get_selected_rows()
-            xf_list = self.vk.get_xf_list(rows)
+            xf_list = self.vk.get_xf_list(rows, filter_atype="Multitau")
 
             # Force fresh G2 fitting for all files to ensure fresh input data.
             # The G2 Q boxes are in the FIRST file's unit (like every G2 plot):
