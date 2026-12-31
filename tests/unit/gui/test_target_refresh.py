@@ -5,7 +5,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tests.unit.gui.helpers import _select, _select_rows, _tab_index
+from tests.unit.gui.helpers import (
+    GOOD_G2,
+    _file_with_g2,
+    _select,
+    _select_rows,
+    _tab_index,
+)
+from tests.unit.test_review_r4_cli_average import _write_twotime
 from xpcsviewer.gui.qt_compat import QtCore
 from xpcsviewer.helper.listmodel import ListDataModel
 
@@ -254,24 +261,94 @@ def test_drag_reorder_replots_once(viewer3, qtbot, replots):
     assert replots.count == 1
 
 
-def _draw_a_fit(viewer):
-    curves = viewer.mp_g2_fitting.addPlot().plot([1, 2], [1, 2])
-    assert curves in viewer.mp_g2_fitting.scene().items()
-    viewer.tabWidget.setCurrentIndex(_tab_index("saxs_1d"))
-    return lambda: list(viewer.mp_g2_fitting.ci.items)
+def _g2_fit(viewer):
+    viewer.refit_g2()
+    return lambda: bool(viewer.mp_g2_fitting.ci.items)
 
 
-def test_removing_the_last_target_elsewhere_clears_the_fit(viewer1, qtbot):
-    fit_panels = _draw_a_fit(viewer1)
-    _select(viewer1, [0])
-    viewer1.remove_target()
+def _diffusion_fit(viewer, monkeypatch):
+    def draw(hdl, **_kwargs):  # these files have too few q to fit
+        hdl.subplots(1, 1)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(viewer.vk, "plot_tauq", draw)
+    viewer.plot_diffusion()
+    return lambda: bool(viewer.mp_tauq.hdl.fig.axes)
+
+
+@pytest.fixture(params=["g2_fitting", "diffusion"])
+def fitted(request, viewer3, monkeypatch):
+    """The viewer with a fit of a.hdf on screen, its tab, and "is a fit shown?"."""
+    viewer3.tabWidget.setCurrentIndex(_tab_index(request.param))
+    _select(viewer3, [0])
+    if request.param == "g2_fitting":
+        shown = _g2_fit(viewer3)
+    else:
+        shown = _diffusion_fit(viewer3, monkeypatch)
+    assert shown()
+    return viewer3, _tab_index(request.param), shown
+
+
+def test_a_fit_goes_when_other_files_are_selected(fitted, qtbot):
+    viewer, _, shown = fitted
+    _select(viewer, [1])
+    qtbot.waitUntil(lambda: not shown())
+
+
+def test_a_fit_stays_while_its_files_are_selected(fitted, qtbot):
+    viewer, tab, shown = fitted
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
+    _select(viewer, [1])
     qtbot.wait(20)
-    assert fit_panels() == []
+    _select(viewer, [0])
+    qtbot.wait(20)
+    viewer.tabWidget.setCurrentIndex(tab)
+    assert shown()
 
 
-def test_opening_another_folder_clears_the_fit(viewer1, tmp_path):
-    fit_panels = _draw_a_fit(viewer1)
-    other = tmp_path / "other"
-    other.mkdir()
-    viewer1.load_path(str(other))
-    assert fit_panels() == []
+@pytest.mark.parametrize("removed", [[0], [0, 1, 2]])
+def test_a_fit_goes_with_its_file_removed_on_another_tab(fitted, qtbot, removed):
+    viewer, tab, shown = fitted
+    viewer.tabWidget.setCurrentIndex(_tab_index("saxs_1d"))
+    _select(viewer, removed)
+    viewer.remove_target()
+    qtbot.wait(20)
+    viewer.tabWidget.setCurrentIndex(tab)
+    assert not shown()
+
+
+def test_a_fit_goes_when_another_folder_is_opened(fitted, tmp_path):
+    viewer, tab, shown = fitted
+    viewer.tabWidget.setCurrentIndex(_tab_index("saxs_1d"))
+    (tmp_path / "other").mkdir()
+    viewer.load_path(str(tmp_path / "other"))
+    viewer.tabWidget.setCurrentIndex(tab)
+    assert not shown()
+
+
+def test_a_fit_goes_when_its_file_is_sent_to_the_average(fitted, qtbot):
+    viewer, tab, shown = fitted
+    viewer.tabWidget.setCurrentIndex(_tab_index("average"))
+    viewer.vk.remove_target(["a.hdf", "b.hdf", "c.hdf"])  # as submit_job does
+    viewer.update_box(viewer.vk.target, mode="target")
+    qtbot.wait(20)
+    viewer.tabWidget.setCurrentIndex(tab)
+    assert not shown()
+
+
+def test_two_time_is_cleared_for_a_file_without_it(open_folder, tmp_path, qtbot):
+    _write_twotime(tmp_path / "a.hdf", [0.01, 0.02])
+    _file_with_g2(tmp_path, GOOD_G2, "b.hdf")
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    _select(viewer, [0])
+    viewer.tabWidget.setCurrentIndex(_tab_index("twotime"))
+    bins = viewer.comboBox_twotime_selection
+    qtbot.waitUntil(lambda: bins.count() == 2)
+    bins.setCurrentIndex(1)
+    g2_curves = viewer.mp_2t_g2_plot.listDataItems
+    assert g2_curves()
+    _select(viewer, [1])
+    qtbot.waitUntil(lambda: not g2_curves())
+    _select(viewer, [0])
+    qtbot.waitUntil(lambda: bool(g2_curves()))
+    assert bins.currentIndex() == 1  # as the user left it
