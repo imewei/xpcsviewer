@@ -2811,7 +2811,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return False
         if self.vk.get_xf_list(rows, filter_atype=atype):
             return True
-        self._show_nothing_to_draw(tab_name, rows=rows)
+        why = self.vk._unused_files(rows, [], f"no {atype} data")
+        reason = "; ".join(f"{name} ({text})" for name, text in why.items())
+        self._show_nothing_to_draw(tab_name, reason, rows=rows)
         return False
 
     def update_plot_async(self, tab_name):
@@ -5017,6 +5019,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         new = [f for f in fits if f and not any(f is old for old in before)]
         success = [bool(ok) for f in new for ok in np.ravel(f["fit_success"])]
         failed = success.count(False)
+        if not success:
+            return "G2 fitting: no new fit was made"
         if not failed:
             return "G2 fitting completed successfully"
         if failed == len(success):

@@ -85,13 +85,37 @@ def q_range_in_file_unit(xf, q_range, shared):
     return convert_q_range(q_range, shared[1], axis[1])
 
 
+def _why_not_shown(i: int, data, plot_type: str, show_fit: bool) -> str | None:
+    q, tel, g2, _g2_err, labels = data
+    if np.size(tel[i]) == 0:
+        return "no delays in the selected delay range"
+    if show_fit and not _has_positive_delay(tel[i]):
+        return "no positive delays to fit in the selected delay range"
+    if plot_type == "multiple":
+        panels = _q_panel_indices(q, i, _n_q(g2[i]), labels, _reference_index(g2))
+        if all(panel is None for panel in panels):
+            return "its Q bins match no panel of the plot"
+    return None
+
+
+def _has_positive_delay(tel) -> bool:
+    tel = np.asarray(tel, dtype=float)
+    return bool(np.any(np.isfinite(tel) & (tel > 0)))
+
+
 def left_out_files(
-    xf_list, q_range=None, tel=None, already: dict[str, str] | None = None
+    xf_list,
+    q_range=None,
+    data=None,
+    already: dict[str, str] | None = None,
+    plot_type="",
+    show_fit=False,
 ) -> dict[str, str]:
     """``{label: reason}`` of the files ``get_data`` leaves out of the shared axis.
 
     With ``q_range`` (``effective_q_range``) also those without a Q bin in it,
-    with ``tel`` (the delays of ``get_data``) also those without any delay.
+    with ``data`` (the result of ``get_data``) also those with nothing to draw
+    in this ``plot_type``, or to fit with ``show_fit``.
     They are added to a copy of ``already``, the files left out before.
     The same predicate as ``q_range_in_file_unit``; GUI-free, so the GUI
     boundary (kernel / viewer) can tell the user which files are missing.
@@ -106,8 +130,8 @@ def left_out_files(
             own_range = q_range_in_file_unit(xf, q_range, shared)
             if q_range and not len(xf.qmap.get_qbin_in_qrange(own_range)[0]):
                 why = "no Q bins in the selected Q range"
-            elif tel is not None and np.size(tel[i]) == 0:
-                why = "no delays in the selected delay range"
+            elif data is not None:
+                why = _why_not_shown(i, data, plot_type, show_fit)
         if why is not None:
             out[report_key(out, xf)] = why
     return out
@@ -764,7 +788,7 @@ def pg_plot(
         baseline_offset = np.ones(num_qval)
         fit_summary = None
         fit_ok = np.zeros(num_qval, dtype=bool)
-        if show_fit:
+        if show_fit and _has_positive_delay(tel[m]):  # else drawn, not fitted
             # Extract force_refit parameter from kwargs
             force_refit = kwargs.get("force_refit", False)
             # the range is in the first file's unit: each file fits in its own

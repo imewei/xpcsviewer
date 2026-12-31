@@ -824,8 +824,10 @@ class ViewerKernel(FileLocator):
             left_out = g2_module.left_out_files(
                 xf_list,
                 used_q,
-                g2_module.get_data(xf_list, q_range=used_q, t_range=used_t)[1],
+                g2_module.get_data(xf_list, q_range=used_q, t_range=used_t),
                 self._unused_files(rows, xf_list, "no Multitau data"),
+                kwargs.get("plot_type", ""),
+                bool(kwargs.get("show_fit")),
             )
             self.report_left_out("G2", left_out)
             if (

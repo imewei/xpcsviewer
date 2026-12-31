@@ -207,8 +207,9 @@ class G2PlotWorker(BaseAsyncWorker):
             "left_out": g2mod.left_out_files(
                 xf_list,
                 q_range,
-                tel,
+                (q, tel, g2, g2_err, labels),
                 self.viewer_kernel._unused_files(rows, xf_list, "not usable"),
+                plot_type,
             ),
         }
 
