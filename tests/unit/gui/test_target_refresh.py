@@ -252,3 +252,26 @@ def test_drag_reorder_replots_once(viewer3, qtbot, replots):
     qtbot.wait(20)
     assert list(viewer3.vk.target) == ["b.hdf", "c.hdf", "a.hdf"]
     assert replots.count == 1
+
+
+def _draw_a_fit(viewer):
+    curves = viewer.mp_g2_fitting.addPlot().plot([1, 2], [1, 2])
+    assert curves in viewer.mp_g2_fitting.scene().items()
+    viewer.tabWidget.setCurrentIndex(_tab_index("saxs_1d"))
+    return lambda: list(viewer.mp_g2_fitting.ci.items)
+
+
+def test_removing_the_last_target_elsewhere_clears_the_fit(viewer1, qtbot):
+    fit_panels = _draw_a_fit(viewer1)
+    _select(viewer1, [0])
+    viewer1.remove_target()
+    qtbot.wait(20)
+    assert fit_panels() == []
+
+
+def test_opening_another_folder_clears_the_fit(viewer1, tmp_path):
+    fit_panels = _draw_a_fit(viewer1)
+    other = tmp_path / "other"
+    other.mkdir()
+    viewer1.load_path(str(other))
+    assert fit_panels() == []

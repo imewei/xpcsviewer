@@ -4573,7 +4573,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         error = self.vk.submit_job(**kwargs)
         if not self.vk.target:
             self._close_g2_regroup()
-            self._clear_saxs2d_view()  # the list was emptied into the job
+            self._clear_emptied_views()  # the list was emptied into the job
         self.update_box(self.vk.target, mode="target")
         if error:  # after update_box, which writes to the status bar too
             self.statusbar.showMessage(
@@ -5132,6 +5132,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.le_bkg_fname.clear()
         if not self.vk.target:
             return
+        self._average_checked = None  # a replaced file may have gained or lost its G2
+        if tab_mapping[self.tabWidget.currentIndex()] == "average":
+            self._refresh_average_options()
         # Bundles of any other stale revision (file rewritten, then read again
         # before this reload) go too.
         evicted = self._evict_stale_bayesian()
@@ -5236,6 +5239,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.plot_kwargs_record = {v: {} for _, v in tab_mapping.items()}
 
         self._reset_bayesian_state()
+        self.mp_g2_fitting.clear()  # a tab switch does not redraw it
 
         # Trigger plot update to show proper empty states since no files are auto-added
         self.update_plot()
@@ -5692,13 +5696,15 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if self.vk.target in [[], None] or len(self.vk.target) == 0:
             logger.debug("remove_target: All files removed, resetting GUI")
             self.reset_gui()
-            self._clear_saxs2d_view()
+            self._clear_emptied_views()
         self.update_box(self.vk.target, mode="target")
 
-    def _clear_saxs2d_view(self) -> None:
-        """Nothing is left to show: the SAXS-2D image and its rendered-frame record go."""
+    def _clear_emptied_views(self) -> None:
+        """The target list is empty: the SAXS-2D image and its rendered-frame record
+        go, and the fits, which a tab switch does not redraw."""
         self._retire_plot_operations("saxs_2d")
         self.pg_saxs.clear()
+        self.mp_g2_fitting.clear()
 
     def _retire_plot_operations(self, plot_type: str | None = None) -> None:
         """Cancel in-flight plot operations (all, or only those of *plot_type*).

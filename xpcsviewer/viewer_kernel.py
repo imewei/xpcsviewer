@@ -1210,6 +1210,7 @@ class ViewerKernel(FileLocator):
             return self.get_xf_list(), {}
         if rows is None:
             rows = range(len(self.target))
+        rows = [rows] if isinstance(rows, int) else list(rows)
         loaded = dict(self.get_xf_rows(rows))
         unreadable = {
             self.target[row]: "the file could not be loaded"
