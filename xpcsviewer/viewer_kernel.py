@@ -517,6 +517,8 @@ class ViewerKernel(FileLocator):
         # Lock guards all reads/writes: WeakValueDictionary is not thread-safe
         # because its internal finalizer can delete entries during a concurrent
         # .get() on another thread (P1-03).
+        #: the last report_left_out text; the viewer empties it before a plot
+        self.left_out_note = ""
         self._current_dset_cache: weakref.WeakValueDictionary[str, XpcsFile] = (
             weakref.WeakValueDictionary()
         )
@@ -766,6 +768,7 @@ class ViewerKernel(FileLocator):
             f"{label} ({why})" for label, why in left_out.items()
         )
         logger.warning(text)
+        self.left_out_note = text
         if self.statusbar is not None:
             self.statusbar.showMessage(text, 10000)
 
@@ -1274,6 +1277,14 @@ class ViewerKernel(FileLocator):
                 ]
             return list(self.cache)
 
+    def _not_exported(self, rows, usable, reason: str) -> dict[str, str]:
+        """``{name: reason}`` of the files of ``rows`` that are not in ``usable``."""
+        loaded, left_out = self._saxs1d_eligible(rows)
+        for xf in loaded:
+            if not any(xf is other for other in usable):
+                left_out[report_key(left_out, xf)] = reason
+        return left_out
+
     def export_saxs_1d(self, pg_hdl, folder, rows=None):
         """Export what ``plot_saxs_1d`` gets for ``rows``; no input is overwritten."""
         xf_list, left_out = self._saxs1d_eligible(rows)
@@ -1625,6 +1636,11 @@ class ViewerKernel(FileLocator):
             Directory path where files will be saved
         rows : list, optional
             Selected row indices. If None, uses all files.
+
+        Returns
+        -------
+        dict
+            ``{name: reason}`` of the selected files that were not exported.
         """
         import os
 
@@ -1642,9 +1658,10 @@ class ViewerKernel(FileLocator):
 
         successful_exports = 0
         total_files = len(xf_list)
-        # One guard for the whole export: no destination may be (a link to) one of
-        # the selected input files or to a file this export already wrote.
-        guard = ExportGuard(xf.fname for xf in xf_list)
+        left_out = self._not_exported(rows, xf_list, "no Multitau data")
+        # One guard for the whole export: no destination may be (a link to) any
+        # target file, selected or not, or a file this export already wrote.
+        guard = ExportGuard(self._export_input_paths())
 
         for xf, stem in zip(xf_list, _export_stems(xf_list), strict=True):
             # Export raw G2 data
@@ -1808,10 +1825,12 @@ class ViewerKernel(FileLocator):
             except ExportCollisionError as e:
                 # This file is refused whole; the others are still exported
                 logger.error(f"G2 export of {xf.label} refused: {e}")
+                left_out[report_key(left_out, xf)] = str(e)
                 continue
             except ValueError as e:
                 # Handle specific data validation errors (like invalid Q indices)
                 logger.error(f"Data validation error for {xf.label}: {e}")
+                left_out[report_key(left_out, xf)] = str(e)
                 continue
             except (OSError, PermissionError) as e:
                 # Handle file system errors
@@ -1825,6 +1844,7 @@ class ViewerKernel(FileLocator):
                 import traceback
 
                 logger.debug(f"Full traceback for {xf.label}: {traceback.format_exc()}")
+                left_out[report_key(left_out, xf)] = f"{type(e).__name__}: {e}"
                 continue
 
         # Export summary
@@ -1840,6 +1860,8 @@ class ViewerKernel(FileLocator):
             raise ValueError(
                 f"G2 export failed: 0/{total_files} files exported successfully"
             )
+        self.report_left_out("G2 export", left_out)
+        return left_out
 
     @log_timing(threshold_ms=1000)
     def export_diffusion(self, folder, rows=None):
@@ -1865,10 +1887,12 @@ class ViewerKernel(FileLocator):
 
         if not xf_list:
             raise ValueError("No files with tau-q fitting results found")
+        left_out = self._not_exported(rows, xf_list, "no g2 fit")
         # tau-q is in inverse Angstrom; a file on another axis has no valid result
         xf_list, refused = _diffusion_usable(xf_list)
         if not xf_list:
             raise ValueError("; ".join(refused.values()))
+        left_out.update(refused)
 
         # tauq_success is the single truth: a failed fit has no valid parameters
         valid_xf_list = []
@@ -1877,12 +1901,14 @@ class ViewerKernel(FileLocator):
         for xf in xf_list:
             fs, method = _diffusion_fit(xf)
             if not fs or not ("tauq_fit_val" in fs or "tauq_success" in fs):
+                left_out[report_key(left_out, xf)] = "no tau-q fit"
                 continue
             if fs.get("tauq_success", False):
                 valid_xf_list.append(xf)
                 fits[id(xf)] = (fs, method)
             else:
                 n_failed += 1
+                left_out[report_key(left_out, xf)] = "tau-q fit failed"
                 logger.error(
                     f"Tau-q fit failed for {xf.label}; fit parameters not exported"
                 )
@@ -1900,9 +1926,9 @@ class ViewerKernel(FileLocator):
         successful_exports = 0
         total_files = len(valid_xf_list) + n_failed + len(refused)
         written = []  # files whose individual result was written (summary rows)
-        # One guard for the whole export (inputs: every selected file): no
+        # One guard for the whole export (inputs: every target file): no
         # destination may be (a link to) an input or an earlier output of this run.
-        guard = ExportGuard(xf.fname for xf in xf_list)
+        guard = ExportGuard(self._export_input_paths())
 
         # Export individual file results
         for xf, stem in zip(valid_xf_list, _export_stems(valid_xf_list), strict=True):
@@ -1953,6 +1979,7 @@ class ViewerKernel(FileLocator):
 
             except ExportCollisionError as e:
                 logger.error(f"Diffusion export of {xf.label} refused: {e}")
+                left_out[report_key(left_out, xf)] = str(e)
                 continue
             except (OSError, PermissionError) as e:
                 logger.error(
@@ -1966,6 +1993,7 @@ class ViewerKernel(FileLocator):
                 import traceback
 
                 logger.debug(f"Full traceback for {xf.label}: {traceback.format_exc()}")
+                left_out[report_key(left_out, xf)] = f"{type(e).__name__}: {e}"
                 continue
 
         if not written:  # nothing to summarise
@@ -2017,8 +2045,10 @@ class ViewerKernel(FileLocator):
 
         except ExportCollisionError as e:
             logger.error(f"Diffusion summary table refused: {e}")
+            left_out["summary table"] = str(e)
         except Exception as e:
             logger.warning(f"Failed to create summary table: {e}")
+            left_out["summary table"] = str(e)
             # Don't fail the entire export if summary fails
 
         # Export summary
@@ -2034,6 +2064,8 @@ class ViewerKernel(FileLocator):
             raise ValueError(
                 f"Diffusion export failed: 0/{total_files} files exported successfully"
             )
+        self.report_left_out("Diffusion export", left_out)
+        return left_out
 
 
 if __name__ == "__main__":

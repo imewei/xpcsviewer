@@ -31,6 +31,7 @@ import pytest
 from qtpy import QtWidgets
 
 from tests.unit import test_review_r3_maps_roi as r3
+from tests.unit.bare_kernel import bare_kernel
 from xpcsviewer.fileIO.hdf_reader import clear_connection_pool
 from xpcsviewer.module import saxs1d
 from xpcsviewer.plothandler.pyqtgraph_handler import ImageViewDev
@@ -477,9 +478,7 @@ def _tauq_stub(fname: Path, value: float):
 
 
 def _stub_kernel(monkeypatch, xfs):
-    vk = ViewerKernel.__new__(ViewerKernel)
-    monkeypatch.setattr(vk, "get_xf_list", lambda **k: xfs, raising=False)
-    return vk
+    return bare_kernel(monkeypatch, xfs)
 
 
 def test_r5_01_diffusion_export_refuses_input_aliases(tmp_path, monkeypatch, caplog):
@@ -492,11 +491,12 @@ def test_r5_01_diffusion_export_refuses_input_aliases(tmp_path, monkeypatch, cap
     _symlink(out / "diffusion_summary.txt", b)
     vk = _stub_kernel(monkeypatch, [_tauq_stub(a, 2.0), _tauq_stub(b, 3.0)])
     with caplog.at_level(logging.WARNING):
-        vk.export_diffusion(str(out))
+        left_out = vk.export_diffusion(str(out))
     assert a.read_bytes() == b"input A" and b.read_bytes() == b"input B"
     assert (out / "other_diffusion_fitting.txt").exists()
     assert "partially completed" in caplog.text
-    assert caplog.text.count("refusing to write") == 2
+    assert list(left_out) == ["scan", "summary table"]
+    assert all("refusing to write" in why for why in left_out.values())
 
 
 def test_r5_01_diffusion_export_refuses_two_destinations_that_are_one_file(

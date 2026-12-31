@@ -14,6 +14,7 @@ import h5py
 import numpy as np
 import pytest
 
+from tests.unit.bare_kernel import bare_kernel
 from xpcsviewer.fitting import legacy
 from xpcsviewer.fitting.legacy import (
     fit_with_fixed,
@@ -622,8 +623,7 @@ def test_export_g2_marks_failed_q_without_placeholder_numbers(
     # finite placeholders must not leak into the file for the failed Q
     fs["fit_val"][1] = 777.0
     fs["fit_line"][1] = 777.0
-    vk = ViewerKernel.__new__(ViewerKernel)
-    monkeypatch.setattr(vk, "get_xf_list", lambda **k: [xf], raising=False)
+    vk = bare_kernel(monkeypatch, [xf])
     out = tmp_path / "out"
     out.mkdir()
     vk.export_g2(str(out))

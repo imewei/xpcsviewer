@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from tests.unit.bare_kernel import bare_kernel
 from tests.unit.test_review_r4_cli_average import fake_qmap_from_labels
 
 pytestmark = pytest.mark.unit
@@ -200,20 +201,12 @@ def _g2_xf(label, fname, value, fit=False):
     )
 
 
-def _kernel(monkeypatch, xfs):
-    from xpcsviewer.viewer_kernel import ViewerKernel
-
-    vk = ViewerKernel.__new__(ViewerKernel)
-    monkeypatch.setattr(vk, "get_xf_list", lambda **k: xfs, raising=False)
-    return vk
-
-
 def test_r2_34_same_display_label_does_not_overwrite_g2_export(tmp_path, monkeypatch):
     xfs = [
         _g2_xf("scan", "/d/scan.hdf", 1.5, fit=True),
         _g2_xf("scan", "/d/scan_results.hdf", 1.9, fit=True),
     ]
-    _kernel(monkeypatch, xfs).export_g2(str(tmp_path))
+    bare_kernel(monkeypatch, xfs).export_g2(str(tmp_path))
 
     for stem, value in (("scan", 1.5), ("scan_results", 1.9)):
         data = np.loadtxt(tmp_path / f"{stem}_g2_data.txt")
@@ -232,7 +225,7 @@ def test_r2_34_identical_source_names_are_suffixed_deterministically(
         _g2_xf("scan", "/d2/scan.hdf", 2.0),
         _g2_xf("scan", "/d3/scan.hdf", 3.0),
     ]
-    _kernel(monkeypatch, xfs).export_g2(str(tmp_path))
+    bare_kernel(monkeypatch, xfs).export_g2(str(tmp_path))
 
     for stem, value in (("scan", 1.0), ("scan_2", 2.0), ("scan_3", 3.0)):
         np.testing.assert_allclose(
@@ -256,7 +249,7 @@ def test_r2_21_failed_tauq_fit_is_not_exported(tmp_path, monkeypatch):
     good = _tauq_xf("good", "/d/good.hdf", True, np.array([[2.0, -1.0], [0.1, 0.2]]))
     bad_zero = _tauq_xf("badz", "/d/badz.hdf", False, np.zeros((2, 2)))
     bad_nan = _tauq_xf("badn", "/d/badn.hdf", False, np.full((2, 2), np.nan))
-    _kernel(monkeypatch, [bad_zero, good, bad_nan]).export_diffusion(str(tmp_path))
+    bare_kernel(monkeypatch, [bad_zero, good, bad_nan]).export_diffusion(str(tmp_path))
 
     assert (tmp_path / "good_diffusion_fitting.txt").exists()
     assert not (tmp_path / "badz_diffusion_fitting.txt").exists()
@@ -270,14 +263,14 @@ def test_r2_21_failed_tauq_fit_is_not_exported(tmp_path, monkeypatch):
 def test_r2_21_export_fails_when_every_tauq_fit_failed(tmp_path, monkeypatch):
     bad = _tauq_xf("bad", "/d/bad.hdf", False, np.zeros((2, 2)))
     with pytest.raises(ValueError, match="fit failed"):
-        _kernel(monkeypatch, [bad]).export_diffusion(str(tmp_path))
+        bare_kernel(monkeypatch, [bad]).export_diffusion(str(tmp_path))
     assert not list(tmp_path.glob("*.txt"))
 
 
 def test_r2_34_diffusion_export_does_not_overwrite_same_label(tmp_path, monkeypatch):
     a = _tauq_xf("scan", "/d/scan.hdf", True, np.array([[2.0, -1.0], [0.1, 0.2]]))
     b = _tauq_xf("scan", "/d/scan_results.hdf", True, np.array([[3.0, -1.0], [0, 0]]))
-    _kernel(monkeypatch, [a, b]).export_diffusion(str(tmp_path))
+    bare_kernel(monkeypatch, [a, b]).export_diffusion(str(tmp_path))
 
     assert "2.000000e+00" in (tmp_path / "scan_diffusion_fitting.txt").read_text()
     text = (tmp_path / "scan_results_diffusion_fitting.txt").read_text()
@@ -296,7 +289,7 @@ def test_r2_21_plot_tauq_does_not_display_failed_fit(monkeypatch):
         return xf
 
     xf = _failed_xf()
-    vk = _kernel(monkeypatch, [xf])
+    vk = bare_kernel(monkeypatch, [xf])
     monkeypatch.setattr(
         viewer_kernel,
         "_get_module",
