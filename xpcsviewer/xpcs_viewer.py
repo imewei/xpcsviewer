@@ -2626,29 +2626,25 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             logger.exception(e)
             self._show_nothing_to_draw(tab_name, str(e))
 
-    def _selected_files(self, rows: list[int] | None = None) -> frozenset:
-        """Path, revision and loaded object of each selected file (or of ``rows``)."""
-        if self.vk is None:
-            return frozenset()
-        names = self.vk.target
-        files = set()
-        for r in self.get_selected_rows() if rows is None else rows:
-            if r < len(names):  # the view can lag behind an emptied list
-                path = os.path.normpath(os.path.join(self.vk.path, names[r]))
-                loaded = self.vk.cache.get(path)  # holds the fits; gone when removed
-                files.add(
-                    (
-                        path,
-                        self.vk.file_revision(names[r]),
-                        None if loaded is None else weakref.ref(loaded),
-                    )
-                )
-        return frozenset(files)
+    def _names_of(self, rows: list[int]) -> list[str]:
+        """The target names of ``rows``; the view can lag behind an emptied list."""
+        targets = self.vk.target if self.vk is not None else []
+        return [targets[r] for r in rows if r < len(targets)]
+
+    def _fit_sources(self) -> frozenset:
+        """Path, revision and loaded object of each selected file."""
+        sources = set()
+        for name in self._names_of(self.get_selected_rows()):
+            path = os.path.normpath(os.path.join(self.vk.path, name))
+            loaded = self.vk.cache.get(path)  # holds the fits; gone when removed
+            reference = None if loaded is None else weakref.ref(loaded)
+            sources.add((path, self.vk.file_revision(name), reference))
+        return frozenset(sources)
 
     def _clear_outdated_fit(self, tab_name) -> None:
         """Only a button fits; a fit of other files than the selected ones goes."""
         fitted = self._fitted_files.get(tab_name)
-        if fitted is None or fitted == self._selected_files():
+        if fitted is None or fitted == self._fit_sources():
             return
         del self._fitted_files[tab_name]
         if tab_name == "diffusion":
@@ -2662,7 +2658,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         """Call before drawing a fit: even a half-drawn one belongs to these files."""
         self._clear_outdated_fit(tab_name)  # not to be taken for one of these files
         self.vk.get_xf_list(self.get_selected_rows())  # load what is recorded
-        self._fitted_files[tab_name] = self._selected_files()
+        self._fitted_files[tab_name] = self._fit_sources()
 
     def _clear_plot_for_tab(self, tab_name):
         """Empty the tab's display and forget its request, so it can be drawn again."""
@@ -2736,12 +2732,10 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
     ) -> None:
         """Clear a tab that cannot draw the selection, and say why."""
         self._clear_plot_for_tab(tab_name)
-        names = sorted(
-            os.path.basename(path) for path, *_ in self._selected_files(rows)
-        )
+        names = self._names_of(self.get_selected_rows() if rows is None else rows)
         message = f"{tab_name.replace('_', ' ')}: nothing to draw"
         if names:
-            message += f" from {names[0]}"
+            message += f" from {os.path.basename(names[0])}"
         if len(names) > 1:
             message += f" and {len(names) - 1} more"
         self.statusbar.showMessage(f"{message}. {reason}".strip(), 8000)
