@@ -4433,8 +4433,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         )
         self.gridLayout_28.addWidget(QtWidgets.QLabel("reader threads:"), 8, 0, 1, 2)
         self.gridLayout_28.addWidget(self.sb_avg_workers, 8, 2, 1, 2)
-        #: the target paths the G2 box was last set for
+        #: the target paths the G2 box was last set for, and those without a G2
         self._average_checked: tuple[str, ...] | None = None
+        self._average_lacking: list[str] = []
 
     def _refresh_average_options(self, force: bool = False) -> list[str]:
         """Offer G2/IP/IF only if every target has a G2; return those without.
@@ -4445,9 +4446,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return []
         paths = tuple(os.path.join(self.vk.path, name) for name in self.vk.target)
         if paths == self._average_checked and not force:
-            return []
+            return self._average_lacking
         lacking = _targets_lacking_g2(list(paths))
-        self._average_checked = paths
+        self._average_checked, self._average_lacking = paths, lacking
         box = self.bx_avg_G2IPIF
         box.setEnabled(not lacking)
         if lacking:

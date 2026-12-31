@@ -260,7 +260,6 @@ class AverageToolbox(QtCore.QRunnable):
             )
 
         if use_parallel:
-            logger.info(f"Using parallel processing with {n_workers} workers")
             self._process_files_parallel(
                 tot_num,
                 fields,
@@ -474,6 +473,7 @@ class AverageToolbox(QtCore.QRunnable):
         # Cap at 4 workers: h5py holds the GIL during reads so extra threads
         # add context-switch overhead rather than I/O concurrency.
         n_workers = min(len(batches), 4, num_workers or 4)
+        logger.info(f"Using parallel processing with {n_workers} workers")
         window = _WINDOW_PER_WORKER * n_workers * batch_size
         progress = {"files": 0, "percent": 0}
 
