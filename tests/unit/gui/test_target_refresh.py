@@ -545,9 +545,7 @@ def test_g2_export_never_writes_through_a_link_to_a_target(mixed, tmp_path, sele
     out = tmp_path / "out"
     out.mkdir()
     (out / "a_g2_data.txt").symlink_to(tmp_path / "b.hdf")
-    with pytest.raises(
-        ValueError, match=r"no file was written: .*a \(refusing to write"
-    ):
+    with pytest.raises(ValueError, match=r"no file was written.*a \(refusing to write"):
         mixed.vk.export_g2(str(out), selected)
     assert (tmp_path / "b.hdf").read_bytes() == before
 
@@ -563,9 +561,7 @@ def test_diffusion_export_never_writes_through_a_link_to_a_target(
     out = tmp_path / "out"
     out.mkdir()
     (out / "a_diffusion_fitting.txt").symlink_to(tmp_path / "b.hdf")
-    with pytest.raises(
-        ValueError, match=r"no file was written: .*a \(refusing to write"
-    ):
+    with pytest.raises(ValueError, match=r"no file was written.*a \(refusing to write"):
         mixed.vk.export_diffusion(str(out), [0])
     assert (tmp_path / "b.hdf").read_bytes() == before
 
@@ -802,4 +798,75 @@ def test_the_status_bar_says_why_nothing_was_exported(viewer3, tmp_path, monkeyp
     _select(viewer3, [0])
     viewer3.export_g2()
     message = viewer3.statusbar.currentMessage()
-    assert "no file was written: a (" in message and "directory" in message.lower()
+    assert (
+        "no file was written. Left out: a (" in message
+        and "directory" in message.lower()
+    )
+
+
+def test_a_picked_saxs2d_file_beats_the_plot_still_running(
+    workers3, qtbot, monkeypatch
+):
+    workers3.tabWidget.setCurrentIndex(_tab_index("saxs_2d"))
+    _select(workers3, [1])
+    qtbot.wait(20)
+    waiting = []
+    workers3.async_vk.worker_manager.thread_pool.start = waiting.append
+    _select(workers3, [0])
+    qtbot.waitUntil(lambda: bool(waiting))
+    drawn = []
+    monkeypatch.setattr(
+        workers3.vk, "plot_saxs_2d", lambda rows, **_kwargs: drawn.append(rows)
+    )
+    workers3.spinBox_saxs2d_selection.setValue(2)
+    waiting[0].run()  # its result comes before the 120 ms are over
+    assert workers3.spinBox_saxs2d_selection.value() == 2
+    qtbot.waitUntil(lambda: bool(drawn))
+    assert drawn == [[2]]
+
+
+def test_g2_map_of_a_replaced_file_is_drawn_anew(viewer3, qtbot, monkeypatch):
+    viewer3.tabWidget.setCurrentIndex(_tab_index("g2_map"))
+    _select(viewer3, [0])
+    qtbot.wait(20)
+    full = []
+    draw = viewer3.vk.plot_g2map
+    monkeypatch.setattr(
+        viewer3.vk, "plot_g2map", lambda **kwargs: full.append(True) or draw(**kwargs)
+    )
+    viewer3.spinBox_g2map_qbin.setValue(1)
+    assert not full
+    clear_connection_pool()
+    path = Path(viewer3.vk.path)
+    (path / "a.hdf").unlink()
+    _file_with_g2(path, GOOD_G2, "a.hdf")
+    viewer3.spinBox_g2map_qbin.setValue(0)
+    assert full
+
+
+@pytest.mark.parametrize("kind", ["g2", "diffusion"])
+def test_an_export_of_unusable_files_names_each(mixed, tmp_path, monkeypatch, kind):
+    _file_with_g2(tmp_path, GOOD_G2, "c.hdf")
+    mixed.vk.add_target(["c.hdf"], preload=False)
+    mixed.update_box(mixed.vk.target, mode="target")
+    _break_file(mixed, "c.hdf")
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog, "getExistingDirectory", lambda *_args: str(tmp_path)
+    )
+    _select(mixed, [1, 2])  # two-time only, and unreadable
+    getattr(mixed, f"export_{kind}")()
+    message = mixed.statusbar.currentMessage()
+    why = {"g2": "no Multitau data", "diffusion": "no g2 fit"}[kind]
+    assert f"b ({why})" in message
+    assert "c.hdf (the file could not be loaded)" in message
+
+
+def test_diffusion_export_names_failed_and_missing_fits(viewer3, tmp_path, monkeypatch):
+    fits = {"a": {"tauq_success": False}, "b": None}
+    monkeypatch.setattr(
+        "xpcsviewer.viewer_kernel._diffusion_fit", lambda xf: (fits[xf.label], "nlsq")
+    )
+    with pytest.raises(ValueError, match="tau-q") as caught:
+        viewer3.vk.export_diffusion(str(tmp_path), [0, 1])
+    assert "b (no g2 fit)" in str(caught.value)
+    assert "a (tau-q fit failed)" in str(caught.value)

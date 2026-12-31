@@ -1286,9 +1286,9 @@ class ViewerKernel(FileLocator):
         return left_out
 
     @staticmethod
-    def _nothing_exported(what: str, left_out: dict[str, str]) -> ValueError:
-        reasons = "; ".join(f"{name} ({why})" for name, why in left_out.items())
-        return ValueError(f"{what} failed, no file was written: {reasons}")
+    def _nothing_exported(why: str, left_out: dict[str, str]) -> ValueError:
+        reasons = "; ".join(f"{name} ({reason})" for name, reason in left_out.items())
+        return ValueError(f"{why} Left out: {reasons}" if reasons else why)
 
     def export_saxs_1d(self, pg_hdl, folder, rows=None):
         """Export what ``plot_saxs_1d`` gets for ``rows``; no input is overwritten."""
@@ -1659,7 +1659,10 @@ class ViewerKernel(FileLocator):
 
         if not xf_list:
             logger.error("G2 export kernel: No files with G2 data found")
-            raise ValueError("No files with G2 data found")
+            raise self._nothing_exported(
+                "No files with G2 data found.",
+                self._not_exported(rows, [], "no Multitau data"),
+            )
 
         successful_exports = 0
         total_files = len(xf_list)
@@ -1863,7 +1866,7 @@ class ViewerKernel(FileLocator):
                 f"G2 export partially completed: {successful_exports}/{total_files} files exported successfully"
             )
         else:
-            raise self._nothing_exported("G2 export", left_out)
+            raise self._nothing_exported("G2 export: no file was written.", left_out)
         self.report_left_out("G2 export", left_out)
         return left_out
 
@@ -1889,13 +1892,13 @@ class ViewerKernel(FileLocator):
             if _diffusion_fit(xf)[0] is not None
         ]
 
-        if not xf_list:
-            raise ValueError("No files with tau-q fitting results found")
         left_out = self._not_exported(rows, xf_list, "no g2 fit")
+        if not xf_list:
+            raise self._nothing_exported(
+                "No files with tau-q fitting results found.", left_out
+            )
         # tau-q is in inverse Angstrom; a file on another axis has no valid result
         xf_list, refused = _diffusion_usable(xf_list)
-        if not xf_list:
-            raise ValueError("; ".join(refused.values()))
         left_out.update(refused)
 
         # tauq_success is the single truth: a failed fit has no valid parameters
@@ -1918,13 +1921,10 @@ class ViewerKernel(FileLocator):
                 )
 
         if not valid_xf_list:
-            if n_failed:
-                raise ValueError(
-                    f"Tau-q power law fit failed for all {n_failed} selected files; "
-                    "nothing to export."
-                )
-            raise ValueError(
-                "No files with tau-q power law fitting results found. Please perform diffusion analysis first."
+            raise self._nothing_exported(
+                "No files with tau-q power law fitting results found. "
+                "Please perform diffusion analysis first.",
+                left_out,
             )
 
         successful_exports = 0
@@ -2002,7 +2002,9 @@ class ViewerKernel(FileLocator):
                 continue
 
         if not written:  # nothing to summarise
-            raise self._nothing_exported("Diffusion export", left_out)
+            raise self._nothing_exported(
+                "Diffusion export: no file was written.", left_out
+            )
 
         # Export summary table
         try:
