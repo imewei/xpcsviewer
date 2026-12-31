@@ -820,7 +820,10 @@ class ViewerKernel(FileLocator):
         if xf_list:
             g2_module = self.get_module("g2mod")
             used = g2_module.effective_q_range(kwargs.get("q_auto"), q_range)
-            self.report_left_out("G2", g2_module.left_out_files(xf_list, used))
+            unusable = self._unused_files(rows, xf_list, "no Multitau data")
+            self.report_left_out(
+                "G2", g2_module.left_out_files(xf_list, used, unusable)
+            )
             if (
                 g2_module.pg_plot(handler, xf_list, q_range, t_range, y_range, **kwargs)
                 is False
@@ -1293,7 +1296,7 @@ class ViewerKernel(FileLocator):
                 paths = list(self.cache)
         return paths if background is None else [*paths, background]
 
-    def _not_exported(self, rows, usable, reason: str) -> dict[str, str]:
+    def _unused_files(self, rows, usable, reason: str) -> dict[str, str]:
         """``{name: reason}`` of the files of ``rows`` that are not in ``usable``."""
         loaded, left_out = self._saxs1d_eligible(rows)
         for xf in loaded:
@@ -1677,12 +1680,12 @@ class ViewerKernel(FileLocator):
             logger.error("G2 export kernel: No files with G2 data found")
             raise self._nothing_exported(
                 "No files with G2 data found.",
-                self._not_exported(rows, [], "no Multitau data"),
+                self._unused_files(rows, [], "no Multitau data"),
             )
 
         successful_exports = 0
         total_files = len(xf_list)
-        left_out = self._not_exported(rows, xf_list, "no Multitau data")
+        left_out = self._unused_files(rows, xf_list, "no Multitau data")
         # One guard for the whole export: no destination may be (a link to) any
         # target file, selected or not, or a file this export already wrote.
         guard = ExportGuard(self._export_input_paths())
@@ -1915,7 +1918,7 @@ class ViewerKernel(FileLocator):
             if _diffusion_fit(xf)[0] is not None
         ]
 
-        left_out = self._not_exported(rows, xf_list, "no g2 fit")
+        left_out = self._unused_files(rows, xf_list, "no g2 fit")
         if not xf_list:
             raise self._nothing_exported(
                 "No files with tau-q fitting results found.", left_out
