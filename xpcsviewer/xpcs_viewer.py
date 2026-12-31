@@ -5239,7 +5239,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.plot_kwargs_record = {v: {} for _, v in tab_mapping.items()}
 
         self._reset_bayesian_state()
-        self.mp_g2_fitting.clear()  # a tab switch does not redraw it
+        if hasattr(self, "mp_g2_fitting"):  # not yet while the window starts
+            self.mp_g2_fitting.clear()  # a tab switch does not redraw it
 
         # Trigger plot update to show proper empty states since no files are auto-added
         self.update_plot()
