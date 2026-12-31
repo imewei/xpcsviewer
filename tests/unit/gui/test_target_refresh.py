@@ -1682,3 +1682,72 @@ def test_the_first_fit_bounds_come_from_the_files_that_can_be_fitted(
     finally:
         viewer.async_vk = None
     assert set(extents) == {(fitted.t_el.min(), fitted.t_el.max())}
+
+
+def test_a_partly_processed_twotime_file_keeps_its_azimuths(open_folder, tmp_path):
+    """10.01 and 10.04 degree have the same label, not the same bin."""
+    for name, processed in (("a.hdf", None), ("b.hdf", [2])):
+        _write_twotime(tmp_path / name, [0.01], [10.01, 10.04])
+        if processed:
+            with h5py.File(tmp_path / name, "a") as f:
+                for key, value in (
+                    ("c2_processed_bins", np.array(processed)),
+                    ("c2_g2", np.ones((5, 1))),
+                    ("c2_g2_segments", np.ones((5, 1, 2))),
+                ):
+                    del f[K[key]]
+                    f[K[key]] = value
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    files = viewer.vk.get_xf_list()
+    for xf in files:
+        xf.atype = ["Twotime"]
+    q, _tel, g2, _err, labels = g2mod.get_data(files)
+    assert [file_g2.shape[1] for file_g2 in g2] == [2, 1]
+    assert g2mod._q_panel_indices(q, 1, 1, labels, 0) == [1]
+
+
+@pytest.mark.parametrize("layout", ["multiple", "single", "single-combined"])
+def test_the_g2_worker_names_the_curves_as_the_direct_plot(
+    open_folder, tmp_path, layout
+):
+    for name in ("a.hdf", "b.hdf"):
+        _decaying_file(tmp_path, name)
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    viewer.g2_plot_type.setCurrentIndex(viewer.g2_plot_type.findText(layout))
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
+    _select(viewer, [0, 1])
+
+    def shown():
+        panels = [p for p in viewer.mp_g2.ci.items if hasattr(p, "listDataItems")]
+        return [
+            (p.titleLabel.text, [i.name() for i in p.listDataItems() if i.name()])
+            for p in panels
+        ]
+
+    viewer.plot_g2()
+    direct = shown()
+    assert "a" in str(direct)
+    kernel = AsyncViewerKernel(viewer.vk, SimpleNamespace(start=lambda w: w.run()))
+    kernel.plot_ready.connect(viewer.on_async_plot_ready)
+    viewer.async_vk = kernel
+    try:
+        viewer.mp_g2.clear()
+        viewer._invalidate_plots()
+        viewer.update_plot_async("g2")
+        assert shown() == direct
+    finally:
+        viewer.async_vk = None
+
+
+def test_a_cancelled_plot_is_not_started_again(workers3, qtbot):
+    waiting = []
+    _select(workers3, [1])
+    qtbot.wait(20)
+    workers3.async_vk.worker_manager.thread_pool.start = waiting.append
+    workers3.tabWidget.setCurrentIndex(_tab_index("g2"))
+    qtbot.waitUntil(lambda: len(waiting) == 1)
+    qtbot.wait(20)
+    workers3.update_plot()  # the tab is shown again, the selection is the same
+    (operation,) = workers3.active_plot_operations
+    workers3.cancel_async_operation(operation)
+    assert len(waiting) == 1 and not workers3.active_plot_operations

@@ -193,6 +193,7 @@ class G2PlotWorker(BaseAsyncWorker):
             "g2": g2,
             "g2_err": g2_err,
             "labels": labels,
+            "names": [xf.label for xf in xf_list],
             "num_figs": num_figs,
             "num_lines": num_lines,
             "fit_results": fit_results,

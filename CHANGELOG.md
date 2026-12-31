@@ -64,6 +64,8 @@ All notable changes to this project will be documented in this file.
 - g₂ Bayesian fits: with the delay range on "auto" every delay is used; before, the values left in the delay boxes, which can be those of another file, cut the data
 - g₂ Fit: the highlighted panel is the Q bin that the Bayesian fit takes, also after the column count, the Q range or the file order changed
 - g₂ Fit and Diffusion: the Q range is read in the unit of the first selected file, like the g₂ plot, also when that file cannot be fitted
+- g₂: a plot drawn in the background names the files in its legend and titles, like one drawn with the Plot button
+- g₂: curves of a two-time file with only some Q bins processed are drawn in the panel of their own azimuth
 - SAXS 1D: one file that cannot be written no longer stops the export of the others
 - g2: drawing a plot no longer makes the next update draw it again
 - **G2 error bars were drawn at the wrong delays** in 0.1.9 and 0.1.10, on the logarithmic delay axis of the g₂ tab and the g₂ Fit tab: the bar of a point at τ seconds stood at 10^τ seconds (the bars of sub-second delays bunched between 1 and 10 s). Values, errors and fits were right, only the drawing was wrong; images of these plots made with those versions show the bars in the wrong places
