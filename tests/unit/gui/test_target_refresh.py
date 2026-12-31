@@ -1447,3 +1447,94 @@ def test_only_a_panel_of_the_first_file_is_highlighted(
     _fit_message(viewer, [0, 1])
     assert viewer.mp_g2_fitting.ci.rows
     assert viewer._highlight_g2_subplot(1) is not first_is_empty
+
+
+def _twotime_only(path, dqlist, processed=None):
+    _write_twotime(path, dqlist)
+    with h5py.File(path, "a") as f:
+        if "/xpcs/multitau" in f:
+            del f["/xpcs/multitau"]
+        if processed is not None:
+            for key in ("c2_processed_bins", "c2_g2", "c2_g2_segments"):
+                del f[K[key]]
+            n = len(processed)
+            f[K["c2_processed_bins"]] = np.array(processed)
+            f[K["c2_g2"]] = np.ones((5, n))
+            f[K["c2_g2_segments"]] = np.ones((5, n, 2))
+
+
+def _marked_panels(viewer):
+    """Titles of the panels of the fit tab that carry the highlight."""
+    boxes = [i for i in viewer.mp_g2_fitting.ci.items if hasattr(i, "getViewBox")]
+    return [i.titleLabel.text for i in boxes if i.getViewBox().border.widthF() == 4]
+
+
+@pytest.mark.parametrize("worker", [False, True])
+def test_an_unprocessed_twotime_bin_does_not_stop_the_g2_plot(
+    open_folder, tmp_path, qtbot, worker
+):
+    _decaying_file(tmp_path, "a.hdf")
+    _twotime_only(tmp_path / "b.hdf", [0.01, 0.02], processed=[1])
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    viewer.g2_qauto.setChecked(False)
+    viewer.g2_qmin.setValue(0.015)
+    viewer.g2_qmax.setValue(0.025)
+    if worker:
+        kernel = AsyncViewerKernel(viewer.vk, SimpleNamespace(start=lambda w: w.run()))
+        kernel.plot_ready.connect(viewer.on_async_plot_ready)
+        viewer.async_vk = kernel
+    try:
+        viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
+        _select(viewer, [0, 1])
+        why = "b (no g2 data for the selected Q range)"
+        qtbot.waitUntil(lambda: why in viewer.statusbar.currentMessage())
+        panels = [p for p in viewer.mp_g2.ci.items if hasattr(p, "listDataItems")]
+        assert any(p.listDataItems() for p in panels)
+    finally:
+        viewer.async_vk = None
+
+
+def test_a_twotime_file_first_does_not_mark_another_files_bin(open_folder, tmp_path):
+    """The Bayesian fit uses the bins of a.hdf; the grid shows those of b.hdf."""
+    _twotime_only(tmp_path / "a.hdf", [0.5, 0.6])
+    _decaying_file(tmp_path, "b.hdf")
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    viewer.g2_plot_type.setCurrentIndex(viewer.g2_plot_type.findText("multiple"))
+    _fit_message(viewer, [0, 1])
+    assert viewer.mp_g2_fitting.ci.rows
+    assert not viewer._highlight_g2_subplot(1)
+    assert _marked_panels(viewer) == []
+
+
+def test_the_highlight_follows_the_bin_not_the_layout(open_folder, tmp_path):
+    _decaying_file(tmp_path, "a.hdf")
+    with h5py.File(tmp_path / "a.hdf", "r+") as f:
+        for key, value in (
+            ("g2", np.repeat(f[K["g2"]][()][:, :1], 6, axis=1)),
+            ("g2_err", np.repeat(f[K["g2_err"]][()][:, :1], 6, axis=1)),
+            ("dqlist", np.arange(1, 7) * 0.01),
+            ("dynamic_index_mapping", np.arange(6)),
+            ("dynamic_num_pts", np.array([6, 1])),
+        ):
+            del f[K[key]]
+            f[K[key]] = value
+    viewer = open_folder(tmp_path, ["a.hdf"])
+    viewer.g2_plot_type.setCurrentIndex(viewer.g2_plot_type.findText("multiple"))
+    columns = viewer.sb_g2_column.value()
+    try:
+        viewer.sb_g2_column.setValue(4)
+        _fit_message(viewer, [0])
+        assert viewer._highlight_g2_subplot(2)
+        assert ["q=0.03000" in title for title in _marked_panels(viewer)] == [True]
+        viewer.sb_g2_column.setValue(2)
+        viewer.plot_g2()
+        assert viewer._highlight_g2_subplot(2)
+        assert ["q=0.03000" in title for title in _marked_panels(viewer)] == [True]
+        # position 1 of the narrower range is the bin at 0.04
+        viewer.g2_qauto.setChecked(False)
+        viewer.g2_qmin.setValue(0.025)
+        viewer.g2_qmax.setValue(0.065)
+        assert viewer._highlight_g2_subplot(1)
+        assert ["q=0.04000" in title for title in _marked_panels(viewer)] == [True]
+    finally:
+        viewer.sb_g2_column.setValue(columns)

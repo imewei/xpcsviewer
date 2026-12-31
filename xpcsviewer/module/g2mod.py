@@ -89,6 +89,8 @@ def _why_not_shown(i: int, data, plot_type: str, show_fit: bool) -> str | None:
     q, tel, g2, g2_err, labels = data
     if np.size(tel[i]) == 0:
         return "no delays in the selected delay range"
+    if _n_q(g2[i]) == 0:
+        return "no g2 data for the selected Q range"
     if show_fit and not _has_positive_delay(tel[i]):
         return "no positive delays to fit in the selected delay range"
     has_points = _columns_with_points(tel[i], g2[i], g2_err[i])
@@ -754,7 +756,7 @@ def pg_plot(
 
     num_data = len(g2)
     ref = _reference_index(g2, tel, g2_err)
-    hdl.panels_of_first_file = ref == 0  # else no panel is a bin of that file
+    hdl.panel_of_bin = {}
     # col and rows for the 2d layout
     col = min(num_figs, num_col)
     row = (num_figs + col - 1) // col
@@ -802,6 +804,18 @@ def pg_plot(
             if plot_type == "multiple"
             else None
         )
+        has_map = getattr(xf_list[m], "qmap", None) is not None
+        if show_fit and panels is not None and has_map:
+            from xpcsviewer.fitting.bayesian_assembly import resolve_g2_bins
+
+            own_range = q_range_in_file_unit(
+                xf_list[m], q_range, _shared_q_axis(xf_list)
+            )
+            for (bin_id, *_), panel in zip(
+                resolve_g2_bins(xf_list[m], own_range), panels, strict=True
+            ):
+                if panel is not None:
+                    hdl.panel_of_bin[xf_list[m].fname, bin_id] = axes[panel]
         # default base line to be 1.0; used for non-fitting or fit error cases
         baseline_offset = np.ones(num_qval)
         fit_summary = None

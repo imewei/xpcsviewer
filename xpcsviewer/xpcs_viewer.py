@@ -782,10 +782,6 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         # the batch was launched (None when idle or after a workspace reset).
         self._g2_batch_launch: dict | None = None
 
-        # Grid metadata for Q-bin subplot highlighting
-        self._g2_fitting_num_col: int = 4
-        self._g2_fitting_plot_type: str = "multiple"
-
         # Bayesian fitting state — Diffusion (same bundle rule, keyed by file)
         # keyed (file name, revision at launch)
         self._diff_bayesian_store: dict[tuple, BayesianBundle] = {}
@@ -4892,10 +4888,6 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             num_qbins = len(qd_per_file[0])
             self.sb_g2_bayesian_qidx.setMaximum(max(num_qbins - 1, 0))
 
-        # Store grid metadata for Q-bin subplot highlighting
-        self._g2_fitting_num_col = self.sb_g2_column.value()
-        self._g2_fitting_plot_type = self.g2_plot_type.currentText()
-
         q_auto = self.g2_qauto.isChecked()
         t_auto = self.g2_tauto.isChecked()
 
@@ -6198,32 +6190,20 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return False
         hdl = self.mp_g2_fitting
 
-        # Only meaningful for "multiple" plot type (one panel per Q-bin)
-        plot_type = getattr(self, "_g2_fitting_plot_type", "multiple")
-        if plot_type != "multiple":
-            return False
-
-        # No subplots yet (plot not generated)
-        if not hdl.ci.rows:
-            return False
-
-        # The Q-bin is one of the first file, which can have nothing to draw
-        if not getattr(hdl, "panels_of_first_file", True):
-            return False
-
-        num_col = getattr(self, "_g2_fitting_num_col", 4)
-
         # Clear all subplot borders, then highlight selected one
         for row_dict in hdl.ci.rows.values():
             for item in row_dict.values():
                 if hasattr(item, "getViewBox"):
                     item.getViewBox().setBorder(None)
 
-        # Compute grid position for selected Q-bin
-        target_row = q_idx // num_col
-        target_col = q_idx % num_col
-        item = hdl.getItem(target_row, target_col)
-        if item is None or not hasattr(item, "getViewBox"):
+        # By file and physical bin: the first selected file may not be the one
+        # that set the panels, and the layout and Q range controls can change
+        table = self._g2_bin_table()
+        if not hdl.ci.rows or table is None or not 0 <= q_idx < len(table[1]):
+            return False
+        fname, bins = table
+        item = getattr(hdl, "panel_of_bin", {}).get((fname, bins[q_idx][0]))
+        if item is None:
             return False
 
         item.getViewBox().setBorder(pg.mkPen("#FF5722", width=4))
