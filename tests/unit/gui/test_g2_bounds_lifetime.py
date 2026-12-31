@@ -40,6 +40,9 @@ class StubKernel(file_locator.FileLocator):
     def plot_saxs_2d(self, **kwargs):
         pass
 
+    def report_left_out(self, what, left_out):
+        pass
+
     def background_revision(self):  # part of every plot request (no SAXS background)
         return None
 
