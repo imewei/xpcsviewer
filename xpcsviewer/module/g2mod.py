@@ -676,6 +676,9 @@ def pg_plot(
         **kwargs: Additional keyword arguments passed to fitting routines.
             Includes ``force_refit`` (bool) to force re-fitting.
 
+    Returns:
+        False if the Q range holds no Q bin, so nothing was drawn or fitted.
+
     Example:
         >>> pg_plot(hdl, xf_list, q_range=(0.01, 0.1),
         ...         t_range=(1e-4, 10), y_range=(0.9, 1.5),
@@ -693,7 +696,7 @@ def pg_plot(
     if num_figs < 1 or _num_lines < 1:
         logger.warning("G2 plot skipped: the Q selection contains no Q bins")
         hdl.clear()  # never leave the previous selection's curves on screen
-        return
+        return False
 
     num_data = len(g2)
     ref = _reference_index(g2)
@@ -854,6 +857,7 @@ def pg_plot(
                         _add_fit_param_annotation(
                             ax, fit_summary["fit_val"][n], fit_func, color
                         )
+    return True
 
 
 _TAU_NAMES = ("τ", "τ1", "τ2")

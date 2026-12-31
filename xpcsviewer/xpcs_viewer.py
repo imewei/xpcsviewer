@@ -506,6 +506,18 @@ def _refused_output(path, error) -> str:
     return f"Cannot use the average output {path}: {error}"
 
 
+def _is_g2_fit_of(fit: dict, data: tuple, bounds, fit_flag, fit_func) -> bool:
+    """Whether ``fit`` was made from ``data`` (of ``get_g2_data``) as set."""
+    q_val, t_el, *_ = data
+    return (
+        fit.get("fit_func") == fit_func
+        and fit.get("fit_flag") == str(fit_flag)
+        and np.array_equal(fit.get("bounds"), bounds)
+        and np.array_equal(fit.get("q_val"), q_val)
+        and np.array_equal(fit.get("t_el"), t_el)
+    )
+
+
 def _same_g2_fit(a: dict | None, b: dict | None) -> bool:
     if a is b or a is None or b is None:
         return a is b
@@ -2117,6 +2129,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if q is None or g2 is None:
             logger.warning("G2 worker result missing required data fields")
             return
+        if not any(np.size(file_q) for file_q in q):
+            raise ValueError("no Q bins in the selected Q range")
 
         # Render the pre-computed data into the plot handler without
         # re-calling get_data() or get_xf_list() on the main thread.
@@ -4035,6 +4049,10 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if qbin is not None:
             with QtCore.QSignalBlocker(self.spinBox_g2map_qbin):
                 self.spinBox_g2map_qbin.setValue(qbin)
+        if self.pg_g2map_profile.listDataItems():
+            self.statusbar.showMessage("G2 map updated successfully")
+        else:
+            self.statusbar.showMessage(f"G2 map: Q bin {qbin} has no valid g2 data")
 
     def _update_g2map_profile(self, qbin):
         """Update only the G2 profile when Q-bin changes."""
@@ -4119,7 +4137,6 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             )
             self._show_g2map_qbin(drawn)
             self._g2map_files = files
-            self.statusbar.showMessage("G2 map updated successfully")
         except Exception as e:
             logger.error(f"Error plotting G2 map: {e}")
             self._show_nothing_to_draw("g2_map", f"Plot error: {e}")
@@ -4446,19 +4463,15 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                     continue
                 refits.append((xf, own_range))
             for xf, own_range in refits:
-                # Force fresh G2 fitting to provide fresh input for tau-q
-                logger.info(
-                    f"Forcing fresh G2 fitting for {xf.label} before tau-q analysis"
-                )
+                settings = (g2_bounds, g2_fit_flag, g2_fit_func)
                 try:
-                    xf.fit_g2(
-                        own_range,
-                        g2_t_range,
-                        g2_bounds,
-                        g2_fit_flag,
-                        g2_fit_func,
-                        force_refit=True,
-                    )
+                    data = xf.get_g2_data(own_range, g2_t_range)
+                    if _is_g2_fit_of(xf.fit_summary, data, *settings):
+                        continue  # tau-q is made from the fit g2 Fit shows
+                    logger.info(f"Refitting G2 of {xf.label} before tau-q analysis")
+                    # the solver of g2 Fit: the plain one can end in another
+                    # minimum of a double exponential
+                    xf.fit_g2_robust(own_range, g2_t_range, *settings, force_refit=True)
                 except MemoryError:
                     raise  # says nothing about the file
                 except Exception as exc:
@@ -4977,9 +4990,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.init_diffusion()
             if not self.vk.left_out_note:  # keep the files left out on screen
                 self.statusbar.showMessage("G2 fitting completed successfully", 2000)
-        except Exception:
+        except Exception as e:
             logger.exception("Error in refit_g2")
-            self.statusbar.showMessage("G2 fitting failed", 2000)
+            self.statusbar.showMessage(f"G2 fitting failed: {e}", 8000)
         finally:
             self.btn_g2_refit.setEnabled(True)
             self.btn_g2_refit.setText("Fit")
