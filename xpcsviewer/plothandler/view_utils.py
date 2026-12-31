@@ -54,19 +54,24 @@ def clip_pan(bounds: Bounds, view: Bounds, dx: float, dy: float) -> tuple[float,
 
 def _image_geometry(item: Any) -> tuple[Bounds, float] | None:
     """The image's bounds in view units and the size of its smaller pixel side."""
-    if item.image is None:
+    if item is None or item.image is None:
         return None
     rect = item.mapRectToParent(item.boundingRect())
-    if not _finite_positive(rect.width(), rect.height()):
+    bounds = ((rect.left(), rect.right()), (rect.top(), rect.bottom()))
+    # mapped edges of one pixel: the image may be turned by 90 degrees
+    origin = item.mapToParent(0, 0)
+    sides = (item.mapToParent(1, 0) - origin, item.mapToParent(0, 1) - origin)
+    pixel = min(math.hypot(side.x(), side.y()) for side in sides)
+    if not _finite_positive(rect.width(), rect.height(), pixel):
         return None
-    pixel = min(rect.width() / item.width(), rect.height() / item.height())
-    return ((rect.left(), rect.right()), (rect.top(), rect.bottom())), pixel
+    if not all(math.isfinite(edge) for axis in bounds for edge in axis):
+        return None
+    return bounds, pixel
 
 
 def _zoom_in_factor(vb: Any, factor: float) -> float | None:
     """``factor`` raised to the zoom-in limit, None at or beyond it."""
-    item = getattr(vb, "_xpcs_bounded_image", None)
-    geometry = _image_geometry(item) if item is not None else None
+    geometry = _image_geometry(vb._xpcs_bounded_image)
     if geometry is None:
         return factor
     (x0, x1), (y0, y1) = vb.viewRange()
@@ -161,8 +166,8 @@ def set_image(
     vb = view.getView()
     vb = getattr(vb, "vb", vb)
     _install_zoom_floor(vb)
+    vb._xpcs_bounded_image = view.getImageItem() if bounded_pan else None
     if bounded_pan:
-        vb._xpcs_bounded_image = view.getImageItem()
         _install_pan_bound(vb)
     view.setImage(img, **setimage_kwargs)
 
