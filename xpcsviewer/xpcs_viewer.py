@@ -4764,8 +4764,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
     def plot_g2(self, dryrun=False):
         """Draw the raw g2 curves of the selected files (fits have their own tab).
 
-        With ``dryrun`` only the request is returned. Ranges on "auto" are None
-        in it.
+        With ``dryrun`` only the request is returned; its Q and delay ranges are
+        None when they are on "auto".
         """
         p = self.check_g2_number()
 
