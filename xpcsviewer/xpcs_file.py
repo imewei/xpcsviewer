@@ -1284,12 +1284,6 @@ class XpcsFile:
                     f"Filtering out invalid Q indices {invalid_qindex} (max valid: {max_q_index}) for file {self.label}"
                 )
 
-            # An empty selection (Q range matching no bin) is a valid empty result.
-            if not valid_qindex and len(qindex_selected) > 0:
-                raise ValueError(
-                    f"No valid Q indices found in qindex_selected {qindex_selected} for file {self.label}"
-                )
-
             # Use validated indices for array access
             g2 = self.g2[:, valid_qindex]
             g2_err = self.g2_err[:, valid_qindex]
@@ -1337,11 +1331,6 @@ class XpcsFile:
             if invalid_qindex:
                 logger.warning(
                     f"Filtering out unprocessed Q indices {invalid_qindex} for twotime file {self.label}"
-                )
-
-            if not valid_qindex and len(qindex_selected) > 0:
-                raise ValueError(
-                    f"No valid Q indices found in qindex_selected {qindex_selected} for twotime file {self.label}"
                 )
 
             cols = [col_of[int(idx)] for idx in valid_qindex]
