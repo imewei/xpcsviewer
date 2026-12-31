@@ -403,6 +403,10 @@ def _g2_bayesian_observations(x, y, yerr, model_name):
     )
 
 
+def _reasons(left_out: dict[str, str]) -> str:
+    return "; ".join(f"{name} ({why})" for name, why in left_out.items())
+
+
 def _skipped_text(skipped) -> str:
     return "; ".join(f"{name} ({reason})" for name, reason in skipped)
 
@@ -2002,6 +2006,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 operation_id, info.get("success") is not False
             )
             reason = info.get("message") or info.get("error") or ""
+            if request is not None and self.vk is not None:
+                _, unreadable = self.vk._readable_files(request.get("rows"))
+                reason = _reasons(unreadable) or reason
             self._show_nothing_to_draw(plot_type, reason)
             self._settle_plot_operation(operation_id, failed=True)
             return
@@ -2812,8 +2819,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if self.vk.get_xf_list(rows, filter_atype=atype):
             return True
         why = self.vk._unused_files(rows, [], f"no {atype} data")
-        reason = "; ".join(f"{name} ({text})" for name, text in why.items())
-        self._show_nothing_to_draw(tab_name, reason, rows=rows)
+        self._show_nothing_to_draw(tab_name, _reasons(why), rows=rows)
         return False
 
     def update_plot_async(self, tab_name):
