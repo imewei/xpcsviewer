@@ -1880,6 +1880,12 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
             logger.info("Async kernel initialized")
 
+    def _clear_cancelled_plot(self, operation_id: str) -> None:
+        """The plot on screen is not the cancelled one: it can be of other files."""
+        plot_type = self.active_plot_operations.get(operation_id)
+        if plot_type is not None and not self._retiring_plots:
+            self._show_nothing_to_draw(plot_type, "Cancelled")
+
     def cancel_async_operation(self, operation_id: str):
         """Cancel an async operation."""
         if self.async_vk:
@@ -1887,6 +1893,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         # An explicit retirement (selection changed, workspace reset) is
         # followed by the caller's own redraw; a user cancel is not.
+        self._clear_cancelled_plot(operation_id)
         self._settle_plot_operation(
             operation_id, failed=True, reschedule=not self._retiring_plots
         )
@@ -1961,7 +1968,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.progress_manager.complete_operation(operation_id, True)
             reason = info.get("message") or info.get("error") or ""
             self._show_nothing_to_draw(plot_type, reason)
-            self._settle_plot_operation(operation_id, failed=False)
+            self._settle_plot_operation(operation_id, failed=True)
             return
 
         try:
@@ -2025,6 +2032,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if operation_id not in self.active_plot_operations:
             return
         self.progress_manager.complete_operation(operation_id, False, "Cancelled")
+        self._clear_cancelled_plot(operation_id)
         self._settle_plot_operation(
             operation_id, failed=True, reschedule=not self._retiring_plots
         )
@@ -2640,11 +2648,17 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self._fitted_files[tab_name] = self._selected_files()
 
     def _clear_plot_for_tab(self, tab_name):
-        """Clear plot display for specified tab when no files are selected."""
+        """Empty the tab's display and forget its request, so it can be drawn again."""
+        self.plot_kwargs_record[tab_name] = {}
         try:
             if tab_name == "twotime":  # its handles are a dict: rebuild, not empty, it
                 self.init_twotime_plot_handler()
                 self.mp_2t_g2_plot.clear()
+            elif tab_name == "metadata":
+                empty_params = Parameter.create(
+                    name="Settings", type="group", children=[]
+                )
+                self.hdf_info.setParameters(empty_params, showTop=True)
             elif tab_name == "g2_map":
                 self.pg_g2map_qmap.clear()
                 self.pg_g2map_profile.clear()
@@ -2838,9 +2852,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         xf_list = self.vk.get_xf_list(**kwargs)
         if not xf_list:
             logger.warning("No files available for metadata display")
-            # Clear the metadata display
-            empty_params = Parameter.create(name="Settings", type="group", children=[])
-            self.hdf_info.setParameters(empty_params, showTop=True)
+            self._clear_plot_for_tab("metadata")
             return None
 
         msg = xf_list[0].get_hdf_info()
@@ -3049,7 +3061,6 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if kwargs["qmin"] >= kwargs["qmax"]:
             # the old curves are of another request, maybe of another selection
             self._clear_plot_for_tab("saxs_1d")
-            self.plot_kwargs_record["saxs_1d"] = {}
             self.statusbar.showMessage("check qmin and qmax")
             return None
 

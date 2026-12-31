@@ -262,6 +262,7 @@ def test_r1_15_workspace_reset_retires_all_plot_operations():
     )
     stub.progress_manager.is_operation_active.return_value = False
     stub.cancel_async_operation = lambda op: XpcsViewer.cancel_async_operation(stub, op)
+    stub._clear_cancelled_plot = lambda op: XpcsViewer._clear_cancelled_plot(stub, op)
     stub._settle_plot_operation = lambda *a, **k: XpcsViewer._settle_plot_operation(
         stub, *a, **k
     )
