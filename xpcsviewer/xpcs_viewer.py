@@ -506,6 +506,14 @@ def _refused_output(path, error) -> str:
     return f"Cannot use the average output {path}: {error}"
 
 
+def _same_g2_fit(a: dict | None, b: dict | None) -> bool:
+    if a is b or a is None or b is None:
+        return a is b
+    return a["fit_func"] == b["fit_func"] and np.array_equal(
+        a["fit_val"], b["fit_val"], equal_nan=True
+    )
+
+
 class XpcsViewer(QtWidgets.QMainWindow, Ui):
     """
     Main XPCS Viewer application window.
@@ -569,8 +577,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.tabWidget.setCurrentIndex(0)  # show scattering 2d
         self.plot_kwargs_record = {}
         #: fit tab -> the file revisions its shown fit was drawn for
-        self._fitted_files: dict[str, list[tuple]] = {}
-        self._diffused_fits: list[dict | None] = []  # g2 fits Diffusion shows
+        self._fitted_files: dict[str, tuple[list, list]] = {}  # see _fit_record
         self._g2map_files: tuple = ()  # revisions of the files g2 Map shows
         for _, v in tab_mapping.items():
             self.plot_kwargs_record[v] = {}
@@ -660,10 +667,14 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         # Zero-argument adapters: clicked(bool) must not reach the plot
         # functions' first parameter (an index / the dryrun flag).
-        self.pushButton_plot_saxs2d.clicked.connect(lambda: self.plot_saxs_2d())
-        self.pushButton_plot_saxs1d.clicked.connect(lambda: self.plot_saxs_1d())
-        self.pushButton_plot_stability.clicked.connect(lambda: self.plot_stability())
-        self.pushButton_plot_intt.clicked.connect(lambda: self.plot_intensity_t())
+        self.pushButton_plot_saxs2d.clicked.connect(lambda: self._draw_again("saxs_2d"))
+        self.pushButton_plot_saxs1d.clicked.connect(lambda: self._draw_again("saxs_1d"))
+        self.pushButton_plot_stability.clicked.connect(
+            lambda: self._draw_again("stability")
+        )
+        self.pushButton_plot_intt.clicked.connect(
+            lambda: self._draw_again("intensity_t")
+        )
         self.pushButton_8.clicked.connect(
             lambda: self.plot_diffusion()
         )  # Diffusion "fit plot" button
@@ -673,8 +684,14 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self._rewire_without_args(
             self.cb_twotime_cmap.currentIndexChanged, "plot_twotime"
         )
-        self._rewire_without_args(self.pushButton_12.clicked["bool"], "plot_twotime")
-        self._rewire_without_args(self.pushButton_4.clicked, "plot_g2")
+        self._rewire_without_args(
+            self.pushButton_12.clicked["bool"],
+            "plot_twotime",
+            lambda: self._draw_again("twotime"),
+        )
+        self._rewire_without_args(
+            self.pushButton_4.clicked, "plot_g2", lambda: self._draw_again("g2")
+        )
         self._rewire_without_args(self.pushButton.clicked, "load_path")
         # self.saxs1d_lb_type.currentIndexChanged.connect(self.switch_saxs1d_line)
 
@@ -2580,6 +2597,12 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self._retire_plot_operations()
         self.plot_kwargs_record = {v: {} for _, v in tab_mapping.items()}
 
+    def _draw_again(self, tab_name: str) -> None:
+        """A Plot button: draw what the controls say now, and record it."""
+        self._retire_plot_operations(tab_name)
+        self.plot_kwargs_record[tab_name] = {}
+        self.update_plot_sync(tab_name)
+
     def update_plot_sync(self, tab_name):
         """Synchronous plot update (original behavior)."""
         # Special handling for diffusion tab - update the pre-plot only
@@ -2641,22 +2664,24 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             sources.append((path, self.vk.file_revision(name), reference))
         return sources
 
-    def _g2_fits(self) -> list[dict | None]:
-        """The g2 fit of each selected file that a Diffusion fit is made from."""
-        return [
-            _diffusion_fit(self.vk.cache.get(path))[0]
-            for path, *_ in self._fit_sources()
-        ]
+    def _fit_record(self, tab_name) -> tuple[list[tuple], list[dict | None]]:
+        """What a fit drawn now is made from: the files and their g2 fits."""
+        sources = self._fit_sources()
+        loaded = [self.vk.cache.get(path) for path, *_ in sources]
+        if tab_name == "diffusion":
+            return sources, [_diffusion_fit(xf)[0] for xf in loaded]
+        return sources, [getattr(xf, "fit_summary", None) for xf in loaded]
 
     def _fit_is_outdated(self, tab_name) -> bool:
-        if self._fitted_files[tab_name] != self._fit_sources():
+        sources, fits = self._fitted_files[tab_name]
+        sources_now, fits_now = self._fit_record(tab_name)
+        if sources != sources_now:
             return True
-        # Another g2 fit drops the tau-q results. g2 Fit is not checked: each
-        # Diffusion fit repeats the g2 fit, and would empty that tab.
-        return tab_name == "diffusion" and any(
-            used is not now
-            for used, now in zip(self._diffused_fits, self._g2_fits(), strict=True)
-        )
+        # A new g2 fit drops the tau-q results, even if it is an equal one. For
+        # g2 Fit an equal one is no change: each Diffusion fit repeats the g2 fit.
+        if tab_name == "diffusion":
+            return any(a is not b for a, b in zip(fits, fits_now, strict=True))
+        return not all(map(_same_g2_fit, fits, fits_now))
 
     def _clear_outdated_fit(self, tab_name) -> None:
         """Only a button fits; a fit of other files than the selected ones goes."""
@@ -2676,9 +2701,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         """Call before drawing a fit: even a half-drawn one belongs to these files."""
         self._clear_outdated_fit(tab_name)  # not to be taken for one of these files
         self.vk.get_xf_list(self.get_selected_rows())  # load what is recorded
-        self._fitted_files[tab_name] = self._fit_sources()
-        if tab_name == "diffusion":
-            self._diffused_fits = self._g2_fits()
+        self._fitted_files[tab_name] = self._fit_record(tab_name)
 
     def _clear_plot_for_tab(self, tab_name):
         """Empty the tab's display and forget its request, so it can be drawn again."""
@@ -3380,7 +3403,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         # Plot button
         self.btn_plot_g2map = QtWidgets.QPushButton("Update G2 Map")
-        self.btn_plot_g2map.clicked.connect(lambda: self.plot_g2_map())
+        self.btn_plot_g2map.clicked.connect(lambda: self._draw_again("g2_map"))
         controls_layout.addWidget(self.btn_plot_g2map)
 
         main_layout.addWidget(controls_widget)
@@ -4944,10 +4967,13 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self._record_fitted_files("g2_fitting")
             if not self._guard_undrawable("g2_fitting", kwargs["rows"], "Multitau"):
                 return
+            self.vk.left_out_note = ""
             qd_per_file, tel = self.vk.plot_g2(handler=self.mp_g2_fitting, **kwargs)
+            self._fitted_files["g2_fitting"] = self._fit_record("g2_fitting")
             self.init_g2(qd_per_file, tel)
             self.init_diffusion()
-            self.statusbar.showMessage("G2 fitting completed successfully", 2000)
+            if not self.vk.left_out_note:  # keep the files left out on screen
+                self.statusbar.showMessage("G2 fitting completed successfully", 2000)
         except Exception:
             logger.exception("Error in refit_g2")
             self.statusbar.showMessage("G2 fitting failed", 2000)
@@ -5009,7 +5035,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self._record_fitted_files("g2_fitting")
             if not self._guard_undrawable("g2_fitting", kwargs["rows"], "Multitau"):
                 return None
+            self.vk.left_out_note = ""
             qd_per_file, tel = self.vk.plot_g2(handler=self.mp_g2_fitting, **kwargs)
+            self._fitted_files["g2_fitting"] = self._fit_record("g2_fitting")
             self.init_g2(qd_per_file, tel)
             self.init_diffusion()
         except Exception:
@@ -5299,14 +5327,15 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
     # Bayesian state follows the revision / membership of its files
     # ------------------------------------------------------------------
 
-    def _rewire_without_args(self, signal, slot_name: str) -> None:
-        """Replace ``signal -> self.<slot_name>`` by a zero-argument adapter."""
+    def _rewire_without_args(self, signal, slot_name: str, call=None) -> None:
+        """Replace ``signal -> self.<slot_name>`` by a zero-argument adapter
+        (or by ``call``)."""
         try:
             signal.disconnect(getattr(self, slot_name))
         except (RuntimeError, TypeError):
             logger.warning("could not re-wire %s", slot_name, exc_info=True)
             return
-        signal.connect(lambda: getattr(self, slot_name)())
+        signal.connect(call or (lambda: getattr(self, slot_name)()))
 
     def _forget_window(self, attr: str, window) -> None:
         """Drop ``self.<attr>`` if it is still *window* (a destroyed old window
