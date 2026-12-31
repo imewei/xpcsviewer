@@ -87,15 +87,18 @@ def test_both_labellings_are_inside_the_gui_bounds(order, f):
 @pytest.mark.parametrize("order", TRUTH)
 @pytest.mark.parametrize("f_lower", [0.501, 0.0])
 def test_f_bound_reference(
-    f_true, order, f_lower, record_property, tmp_path, monkeypatch, caplog
+    f_true, order, f_lower, record_property, tmp_path, monkeypatch
 ):
     sequential = {"calls": 0, "raised": False}
+    methods = []  # the method, or the reason of the failure, of each Q
     real_sequential = fitting.fit_with_fixed_sequential
 
     def spy(*args, **kwargs):
         sequential["calls"] += 1
         try:
-            return real_sequential(*args, **kwargs)
+            result = real_sequential(*args, **kwargs)
+            methods.extend(result[2])
+            return result
         except Exception:
             sequential["raised"] = True
             raise
@@ -129,7 +132,7 @@ def test_f_bound_reference(
         "order": order,
         "f_lower": f_lower,
         "converged": ok,
-        "reason": None,
+        "method": methods[0],
         "chi2_red": None,  # undefined for a failed fit
         "truth_reachable": f_true >= f_lower or 1 - f_true >= f_lower,
     }  # f = 0.5 is not, at 0.501
@@ -160,6 +163,4 @@ def test_f_bound_reference(
         assert rec["chi2_red"] is None or np.isfinite(rec["chi2_red"])
     else:
         assert np.isnan(s["fit_val"][0]).all()  # a failed Q is NaN, never a placeholder
-        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-        rec["reason"] = "; ".join(warnings) or "non-finite parameters or errors"
     record_property("result", json.dumps(rec, default=float))
