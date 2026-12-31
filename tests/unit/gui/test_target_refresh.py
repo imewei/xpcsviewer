@@ -1307,3 +1307,52 @@ def test_g2_map_is_not_drawn_twice(viewer3, qtbot, monkeypatch, change):
     assert drawn == (change != "bin")
     viewer3.update_plot()
     assert len(full) == drawn
+
+
+def test_a_file_with_delay_zero_only_does_not_stop_the_fit(open_folder, tmp_path):
+    _decaying_file(tmp_path, "a.hdf")
+    _decaying_file(tmp_path, "b.hdf")
+    for name, scale in (("a.hdf", 1.0), ("b.hdf", 1e-4)):
+        with h5py.File(tmp_path / name, "r+") as f:
+            f[K["tau"]][...] = np.r_[0.0, np.logspace(1, 4, 39)] * scale
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    _delays(viewer, 0, 0.5)
+    why = "a (no positive delays to fit in the selected delay range)"
+    message = _fit_message(viewer, [0, 1])
+    fits = [xf.fit_summary for xf in viewer.vk.get_xf_list()]
+    assert fits[0] is None and fits[1] is not None
+    assert why in message
+    message = _fit_message(viewer, [0])
+    assert "no new fit was made" in message and why in message
+
+
+@pytest.mark.parametrize("worker", [False, True])
+def test_a_file_that_matches_no_g2_panel_is_named(open_folder, tmp_path, qtbot, worker):
+    _decaying_file(tmp_path, "a.hdf")
+    _decaying_file(tmp_path, "b.hdf", q=(0.5, 0.6))
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    index = viewer.g2_plot_type.findText("multiple")
+    viewer.g2_plot_type.setCurrentIndex(index)
+    if worker:
+        kernel = AsyncViewerKernel(viewer.vk, SimpleNamespace(start=lambda w: w.run()))
+        kernel.plot_ready.connect(viewer.on_async_plot_ready)
+        viewer.async_vk = kernel
+    try:
+        viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
+        _select(viewer, [0, 1])
+        why = "b (its Q bins match no panel of the plot)"
+        qtbot.waitUntil(lambda: why in viewer.statusbar.currentMessage())
+    finally:
+        viewer.async_vk = None
+
+
+def test_a_fit_of_unusable_files_only_names_each(open_folder, tmp_path):
+    _decaying_file(tmp_path, "a.hdf")
+    _write_twotime(tmp_path / "b.hdf", [0.01, 0.02])
+    with h5py.File(tmp_path / "b.hdf", "a") as f:
+        del f["/xpcs/multitau"]
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    _break_file(viewer, "a.hdf")
+    message = _fit_message(viewer, [0, 1])
+    assert "a.hdf (the file could not be loaded)" in message
+    assert "b (no Multitau data)" in message
