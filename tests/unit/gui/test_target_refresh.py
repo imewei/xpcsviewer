@@ -17,8 +17,9 @@ from tests.unit.gui.helpers import (
 from tests.unit.test_review_r3_average import K
 from tests.unit.test_review_r4_cli_average import _write_twotime
 from xpcsviewer.fileIO.hdf_reader import clear_connection_pool
-from xpcsviewer.gui.qt_compat import QtCore
+from xpcsviewer.gui.qt_compat import QtCore, QtWidgets
 from xpcsviewer.helper.listmodel import ListDataModel
+from xpcsviewer.threading.async_kernel import AsyncViewerKernel
 
 
 class _Count:
@@ -385,8 +386,7 @@ def cleared(viewer3, monkeypatch):
 
 @pytest.mark.parametrize("tab", CANVASES)
 def test_an_unreadable_selection_clears_the_tab(viewer3, qtbot, cleared, tab):
-    clear_connection_pool()
-    (Path(viewer3.vk.path) / "b.hdf").write_bytes(b"not an HDF5 file")
+    _break_file(viewer3, "b.hdf")
     _select(viewer3, [0])
     viewer3.tabWidget.setCurrentIndex(_tab_index(tab))
     qtbot.wait(20)
@@ -412,20 +412,15 @@ def test_a_worker_without_data_clears_the_tab(
         assert "why" in viewer3.statusbar.currentMessage()
 
 
-def test_a_fit_without_data_does_not_adopt_the_old_curves(open_folder, tmp_path, qtbot):
-    _file_with_g2(tmp_path, GOOD_G2, "a.hdf")
-    _write_twotime(tmp_path / "b.hdf", [0.01, 0.02])
-    with h5py.File(tmp_path / "b.hdf", "a") as f:
-        del f[K["g2"]]  # two-time data only
-    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
-    viewer.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
-    _select(viewer, [0])
-    shown = _g2_fit(viewer)
+def test_a_fit_without_data_does_not_adopt_the_old_curves(mixed):
+    mixed.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+    _select(mixed, [0])
+    shown = _g2_fit(mixed)
     assert shown()
-    _select(viewer, [1])
-    viewer.refit_g2()  # before the queued replot
+    _select(mixed, [1])
+    mixed.refit_g2()  # before the queued replot
     assert not shown()
-    assert "nothing to draw from b.hdf" in viewer.statusbar.currentMessage()
+    assert "nothing to draw from b.hdf" in mixed.statusbar.currentMessage()
 
 
 def test_a_diffusion_fit_that_draws_nothing_drops_the_old_one(viewer3, monkeypatch):
@@ -437,3 +432,108 @@ def test_a_diffusion_fit_that_draws_nothing_drops_the_old_one(viewer3, monkeypat
     monkeypatch.setattr(viewer3.vk, "plot_tauq", lambda hdl, **_kwargs: {})
     viewer3.plot_diffusion()  # before the queued replot
     assert not shown()
+
+
+def _break_file(viewer, name):
+    clear_connection_pool()
+    (Path(viewer.vk.path) / name).write_bytes(b"not an HDF5 file")
+
+
+@pytest.fixture
+def workers3(viewer3):
+    """viewer3 with the real background plot workers, run at once."""
+    kernel = AsyncViewerKernel(viewer3.vk, SimpleNamespace(start=lambda w: w.run()))
+    kernel.plot_ready.connect(viewer3.on_async_plot_ready)
+    kernel.operation_error.connect(viewer3.on_async_operation_error)
+    viewer3.async_vk = kernel
+    yield viewer3
+    viewer3.async_vk = None
+
+
+@pytest.mark.parametrize("tab", ["saxs_2d", "g2", "stability", "intensity_t", "qmap"])
+def test_the_real_workers_clear_an_unreadable_selection(workers3, qtbot, cleared, tab):
+    _break_file(workers3, "b.hdf")
+    _select(workers3, [0])
+    workers3.tabWidget.setCurrentIndex(_tab_index(tab))
+    qtbot.wait(50)
+    cleared.clear()
+    _select(workers3, [1])
+    qtbot.waitUntil(lambda: set(CANVASES[tab]) <= set(cleared))
+    message = workers3.statusbar.currentMessage()
+    assert "nothing to draw from b.hdf" in message  # not "completed"
+
+
+def test_a_worker_that_fails_clears_the_tab(workers3, qtbot, cleared, monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("bad data")
+
+    monkeypatch.setattr("xpcsviewer.module.g2mod.get_data", fail)
+    workers3.tabWidget.setCurrentIndex(_tab_index("g2"))
+    qtbot.waitUntil(lambda: "mp_g2" in cleared)
+    assert "bad data" in workers3.statusbar.currentMessage()
+
+
+@pytest.mark.parametrize("tab", ["g2", "g2_map", "stability"])
+def test_a_plot_that_fails_clears_the_tab(viewer3, qtbot, cleared, monkeypatch, tab):
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("bad data")
+
+    kernel_method = {"g2_map": "plot_g2map"}.get(tab, f"plot_{tab}")
+    monkeypatch.setattr(viewer3.vk, kernel_method, fail)
+    viewer3.tabWidget.setCurrentIndex(_tab_index(tab))
+    qtbot.waitUntil(lambda: set(CANVASES[tab]) <= set(cleared))
+    assert "bad data" in viewer3.statusbar.currentMessage()
+
+
+def test_the_saxs2d_selector_checks_its_own_file(viewer3, qtbot, monkeypatch):
+    _break_file(viewer3, "b.hdf")
+    viewer3.tabWidget.setCurrentIndex(_tab_index("saxs_2d"))
+    drawn = []
+    monkeypatch.setattr(
+        viewer3.vk, "plot_saxs_2d", lambda rows, **_kwargs: drawn.append(rows)
+    )
+    _select(viewer3, [0])
+    qtbot.wait(20)
+    drawn.clear()
+    viewer3.plot_saxs_2d(selection=1)
+    assert not drawn
+    assert "nothing to draw from b.hdf" in viewer3.statusbar.currentMessage()
+    _select(viewer3, [1])
+    qtbot.wait(20)
+    viewer3.plot_saxs_2d(selection=2)
+    assert drawn == [[2]]
+
+
+@pytest.fixture
+def mixed(open_folder, tmp_path):
+    """a.hdf with multi-tau data, b.hdf with two-time data only."""
+    _file_with_g2(tmp_path, GOOD_G2, "a.hdf")
+    _write_twotime(tmp_path / "b.hdf", [0.01, 0.02])
+    with h5py.File(tmp_path / "b.hdf", "a") as f:
+        del f["/xpcs/multitau"]
+    return open_folder(tmp_path, ["a.hdf", "b.hdf"])
+
+
+def test_g2_map_is_cleared_for_a_two_time_file(mixed, qtbot):
+    _select(mixed, [0])
+    mixed.tabWidget.setCurrentIndex(_tab_index("g2_map"))
+    qtbot.waitUntil(lambda: bool(mixed.pg_g2map_profile.listDataItems()))
+    _select(mixed, [1])
+    qtbot.waitUntil(lambda: not mixed.pg_g2map_profile.listDataItems())
+    assert "nothing to draw from b.hdf" in mixed.statusbar.currentMessage()
+
+
+def test_the_g2_of_a_two_time_file_is_drawn_but_not_exported(
+    mixed, qtbot, monkeypatch, tmp_path
+):
+    _select(mixed, [1])
+    mixed.tabWidget.setCurrentIndex(_tab_index("g2"))
+    qtbot.wait(20)
+    assert mixed.mp_g2.ci.items  # as the background worker draws it
+    mixed.clear_target_selection()
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog, "getExistingDirectory", lambda *_args: str(tmp_path)
+    )
+    mixed.export_g2()
+    assert list(tmp_path.glob("*a*_g2_data.txt"))
+    assert "left out (no Multitau data): b" in mixed.statusbar.currentMessage()

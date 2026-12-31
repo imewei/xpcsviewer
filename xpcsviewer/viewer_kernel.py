@@ -765,7 +765,9 @@ class ViewerKernel(FileLocator):
         """
         # g2mod.get_data puts every file on the first file's Q axis (it converts a
         # compatible unit and leaves out an incompatible file with a warning)
-        xf_list = self.get_xf_list(rows=rows, filter_atype="Multitau")
+        # the g2 of a two-time file can be drawn (as the background plot does), not fitted
+        atype = "Multitau" if kwargs.get("fit_flag") is not None else None
+        xf_list = self.get_xf_list(rows=rows, filter_atype=atype)
         if xf_list:
             g2_module = self.get_module("g2mod")
             self.report_left_out("G2", g2_module.left_out_files(xf_list))
@@ -819,7 +821,7 @@ class ViewerKernel(FileLocator):
         This visualization shows the full G2 correlation map with the ability
         to select individual Q-bins for detailed profile analysis.
         """
-        xf_list = self.get_xf_list(rows=rows)
+        xf_list = self.get_xf_list(rows=rows, filter_atype="Multitau")
         if not xf_list:
             return
 

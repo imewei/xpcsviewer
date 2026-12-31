@@ -1955,12 +1955,12 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self._settle_plot_operation(operation_id, failed=True)
             return
 
-        no_data = result is None or (
-            isinstance(result, dict) and result.get("type") == "info"
-        )
-        if no_data:  # the old plot is of another selection
-            self._show_nothing_to_draw(plot_type, (result or {}).get("message", ""))
+        info = result if isinstance(result, dict) else {}
+        if result is None or info.get("type") == "info" or info.get("success") is False:
+            # the old plot is of another selection
             self.progress_manager.complete_operation(operation_id, True)
+            reason = info.get("message") or info.get("error") or ""
+            self._show_nothing_to_draw(plot_type, reason)
             self._settle_plot_operation(operation_id, failed=False)
             return
 
@@ -1989,6 +1989,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.progress_manager.complete_operation(
                 operation_id, False, f"Plot error: {e!s}"
             )
+            self._show_nothing_to_draw(plot_type, f"Plot error: {e!s}")
             self.toast_manager.show_error(f"Plot error: {e!s}")
 
         # Clean up; a request suppressed while this operation ran is drawn now.
@@ -2008,6 +2009,10 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         logger.debug(f"Traceback: {traceback_str}")
 
         self.progress_manager.complete_operation(operation_id, False, error_msg)
+        if operation_id in self.active_plot_operations:
+            self._show_nothing_to_draw(
+                self.active_plot_operations[operation_id], error_msg
+            )
         self.toast_manager.show_error(f"Operation failed: {error_msg}")
 
         # The newest request for the tab must still be drawn.
@@ -2619,15 +2624,16 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         except Exception as e:
             logger.error(f"update selection in [{tab_name}] failed")
             logger.exception(e)
+            self._show_nothing_to_draw(tab_name, str(e))
 
-    def _selected_files(self) -> frozenset:
-        """The path and revision of each selected file."""
+    def _selected_files(self, rows: list[int] | None = None) -> frozenset:
+        """The path and revision of each selected file (or of those in ``rows``)."""
         if self.vk is None:
             return frozenset()
         names = self.vk.target
         return frozenset(
             (os.path.join(self.vk.path, names[r]), self.vk.file_revision(names[r]))
-            for r in self.get_selected_rows()
+            for r in (self.get_selected_rows() if rows is None else rows)
             if r < len(names)  # the view can lag behind an emptied list
         )
 
@@ -2710,10 +2716,12 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             )
         return False
 
-    def _show_nothing_to_draw(self, tab_name: str, reason: str = "") -> None:
+    def _show_nothing_to_draw(
+        self, tab_name: str, reason: str = "", rows: list[int] | None = None
+    ) -> None:
         """Clear a tab that cannot draw the selection, and say why."""
         self._clear_plot_for_tab(tab_name)
-        names = sorted(os.path.basename(path) for path, _ in self._selected_files())
+        names = sorted(os.path.basename(path) for path, _ in self._selected_files(rows))
         message = f"{tab_name.replace('_', ' ')}: nothing to draw"
         if names:
             message += f" from {names[0]}"
@@ -2721,13 +2729,15 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             message += f" and {len(names) - 1} more"
         self.statusbar.showMessage(f"{message}. {reason}".strip(), 8000)
 
-    def _guard_undrawable(self, tab_name: str, atype: str | None = None) -> bool:
-        """Return False, with the tab cleared, unless a selected file can be drawn."""
+    def _guard_undrawable(
+        self, tab_name: str, rows: list[int], atype: str | None = None
+    ) -> bool:
+        """Return False, with the tab cleared, unless a file of ``rows`` can be drawn."""
         if not self._guard_no_data(tab_name):
             return False
-        if self.vk.get_xf_list(self.get_selected_rows(), filter_atype=atype):
+        if self.vk.get_xf_list(rows, filter_atype=atype):
             return True
-        self._show_nothing_to_draw(tab_name)
+        self._show_nothing_to_draw(tab_name, rows=rows)
         return False
 
     def update_plot_async(self, tab_name):
@@ -2984,7 +2994,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         else:
             kwargs["rows"] = self.get_selected_rows()
 
-        if not dryrun and not self._guard_undrawable("saxs_2d"):
+        if not dryrun and not self._guard_undrawable("saxs_2d", kwargs["rows"]):
             return None
 
         if dryrun:
@@ -4053,7 +4063,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if not rows:
             self.statusbar.showMessage("Please select files to plot G2 map")
             return None
-        if not self._guard_undrawable("g2_map"):
+        if not self._guard_undrawable("g2_map", rows, "Multitau"):
             return None
 
         try:
@@ -4071,7 +4081,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.statusbar.showMessage("G2 map updated successfully")
         except Exception as e:
             logger.error(f"Error plotting G2 map: {e}")
-            self.statusbar.showMessage(f"Error plotting G2 map: {e}")
+            self._show_nothing_to_draw("g2_map", f"Plot error: {e}")
         return None
 
     def plot_g2_stability(self, dryrun=False):
@@ -4120,7 +4130,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "target": self.comboBox_qmap_target.currentText(),
             "cmap": self.cb_qmap_cmap.currentText(),
         }
-        if not dryrun and not self._guard_undrawable("qmap"):
+        if not dryrun and not self._guard_undrawable("qmap", kwargs["rows"]):
             return None
         if dryrun:
             return kwargs
@@ -4212,7 +4222,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return kwargs
 
         # when cleared, the bin list stays: it is restored with its file
-        if not self._guard_undrawable("twotime", "Twotime"):
+        if not self._guard_undrawable("twotime", kwargs["rows"], "Twotime"):
             return None
 
         if not self.mp_2t_hdls:
@@ -4291,7 +4301,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "rows": self.get_selected_rows(),
             "loc": self.stab_legend_loc.currentText(),
         }
-        if not dryrun and not self._guard_undrawable("stability"):
+        if not dryrun and not self._guard_undrawable("stability", kwargs["rows"]):
             return None
         if dryrun:
             return kwargs
@@ -4306,7 +4316,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "rows": self.get_selected_rows(),
             "xlabel": self.intt_xlabel.currentText(),
         }
-        if not dryrun and not self._guard_undrawable("intensity_t"):
+        if not dryrun and not self._guard_undrawable("intensity_t", kwargs["rows"]):
             return None
         if dryrun:
             return kwargs
@@ -4860,13 +4870,14 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.pushButton_4.setDisabled(True)
         self.pushButton_4.setText("plotting")
         try:
-            if not self._guard_undrawable("g2", "Multitau"):
+            if not self._guard_undrawable("g2", kwargs["rows"]):
                 return None
             qd_per_file, tel = self.vk.plot_g2(handler=self.mp_g2, **kwargs)
             self.init_g2(qd_per_file, tel)
             # Note: Fitting/diffusion is handled in the g2 fitting tab now
-        except Exception:
+        except Exception as e:
             logger.exception("Error in plot_g2")
+            self._show_nothing_to_draw("g2", f"Plot error: {e}")
         finally:
             self.pushButton_4.setEnabled(True)
             self.pushButton_4.setText("plot")
@@ -4914,7 +4925,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.btn_g2_refit.setText("fitting...")
         try:
             self._record_fitted_files("g2_fitting")
-            if not self._guard_undrawable("g2_fitting", "Multitau"):
+            if not self._guard_undrawable("g2_fitting", kwargs["rows"], "Multitau"):
                 return
             qd_per_file, tel = self.vk.plot_g2(handler=self.mp_g2_fitting, **kwargs)
             self.init_g2(qd_per_file, tel)
@@ -4979,7 +4990,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         try:
             self._record_fitted_files("g2_fitting")
-            if not self._guard_undrawable("g2_fitting", "Multitau"):
+            if not self._guard_undrawable("g2_fitting", kwargs["rows"], "Multitau"):
                 return None
             qd_per_file, tel = self.vk.plot_g2(handler=self.mp_g2_fitting, **kwargs)
             self.init_g2(qd_per_file, tel)
@@ -5071,7 +5082,11 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 return
 
             self.vk.export_g2(folder, rows)
-            self.statusbar.showMessage(f"G2 data exported to {folder}", 5000)
+            message = f"G2 data exported to {folder}"
+            skipped = [xf.label for xf in all_files if xf not in multitau_files]
+            if skipped:
+                message += f"; left out (no Multitau data): {', '.join(skipped)}"
+            self.statusbar.showMessage(message, 8000 if skipped else 5000)
         except ValueError as e:
             # Handle data validation errors with specific guidance
             if "No files with G2 data found" in str(e):
