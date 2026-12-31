@@ -570,6 +570,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.plot_kwargs_record = {}
         #: fit tab -> the file revisions its shown fit was drawn for
         self._fitted_files: dict[str, frozenset] = {}
+        self._g2map_files: tuple = ()  # revisions of the files g2 Map shows
         for _, v in tab_mapping.items():
             self.plot_kwargs_record[v] = {}
 
@@ -774,9 +775,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.list_view_source.doubleClicked.connect(lambda _index: self.add_target())
         self.list_view_target.doubleClicked.connect(self.show_dataset)
         self.btn_select_bkgfile.clicked.connect(self.select_bkgfile)
-        self.spinBox_saxs2d_selection.valueChanged.connect(
-            lambda: self._saxs2d_selection_timer.start()
-        )
+        self.spinBox_saxs2d_selection.valueChanged.connect(self._pick_saxs2d_file)
         self.comboBox_twotime_selection.currentIndexChanged.connect(
             self.on_twotime_q_selection_changed
         )
@@ -2673,6 +2672,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 )
                 self.hdf_info.setParameters(empty_params, showTop=True)
             elif tab_name == "g2_map":
+                self._g2map_files = ()
                 self.pg_g2map_qmap.clear()
                 self.pg_g2map_profile.clear()
             plot_handlers = {
@@ -2894,6 +2894,12 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             if payload:
                 self.saxs2d_display.setText(payload)
                 self._rate_limited_logger.debug(f"SAXS 2D mouse at ({x}, {y})")
+
+    def _pick_saxs2d_file(self, _row: int) -> None:
+        """Draw the picked file soon; a plot still running must not undo the pick."""
+        self._retire_plot_operations("saxs_2d")
+        self.plot_kwargs_record["saxs_2d"] = {}  # the retired plot was not drawn
+        self._saxs2d_selection_timer.start()
 
     def plot_saxs_2d_selection(self):
         selection = self.spinBox_saxs2d_selection.value()
@@ -3992,6 +3998,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         rows = self.get_selected_rows()
         if not rows:
             return
+        if self._plot_request({"rows": rows})["source_revisions"] != self._g2map_files:
+            self.plot_g2_map()  # the maps are of a file replaced or deselected since
+            return
         try:
             drawn = self.vk.plot_g2map_profile(self.pg_g2map_profile, rows, qbin)
             self._show_g2map_qbin(drawn)
@@ -4050,6 +4059,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return None
 
         try:
+            files = self._plot_request({"rows": rows})["source_revisions"]
             drawn = self.vk.plot_g2map(
                 g2map_hdl=self.pg_g2map,
                 qmap_hdl=self.pg_g2map_qmap,
@@ -4062,6 +4072,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 qmap_cmap=qmap_cmap,
             )
             self._show_g2map_qbin(drawn)
+            self._g2map_files = files
             self.statusbar.showMessage("G2 map updated successfully")
         except Exception as e:
             logger.error(f"Error plotting G2 map: {e}")
@@ -4994,89 +5005,15 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         try:
             rows = self.get_selected_rows()
-            logger.info(f"G2 export: Selected rows: {rows}")
-
-            # Check if there are any files in the target list at all
-            all_available_files = self.vk.get_xf_list()
-            logger.info(
-                f"G2 export: Total files available in target list: {len(all_available_files)}"
-            )
-
             if not rows:
-                if not all_available_files:
-                    self.statusbar.showMessage(
-                        "No files loaded. Please add XPCS files to the target list first.",
-                        5000,
-                    )
-                    logger.warning(
-                        "G2 export: No files in target list. User needs to load XPCS files first."
-                    )
-                else:
-                    # Show helpful message about file selection
-                    multitau_available = self.vk.get_xf_list(filter_atype="Multitau")
-                    if multitau_available:
-                        self.statusbar.showMessage(
-                            f"Please select files for export. {len(multitau_available)} Multitau files available in target list.",
-                            5000,
-                        )
-                        logger.warning(
-                            f"G2 export: No files selected. {len(multitau_available)} Multitau files available for export."
-                        )
-                    else:
-                        self.statusbar.showMessage(
-                            "No Multitau files found. G2 export requires Multitau analysis files.",
-                            5000,
-                        )
-                        logger.warning(
-                            f"G2 export: No Multitau files available. Found {len(all_available_files)} files but none are Multitau type."
-                        )
-                return
-
-            # Additional diagnostics
-            all_files = self.vk.get_xf_list(rows=rows)
-            multitau_files = self.vk.get_xf_list(rows=rows, filter_atype="Multitau")
-            logger.info(f"G2 export: Total files from selection: {len(all_files)}")
-            logger.info(
-                f"G2 export: Multitau files from selection: {len(multitau_files)}"
-            )
-            for i, xf in enumerate(all_files):
-                logger.info(
-                    f"G2 export: File {i}: {xf.label} - atype: {getattr(xf, 'atype', 'unknown')}"
-                )
-
-            # Check if selected files include any Multitau files
-            if not multitau_files:
-                # Check if there are any Multitau files available but not selected
-                all_multitau_available = self.vk.get_xf_list(filter_atype="Multitau")
-                if all_multitau_available:
-                    self.statusbar.showMessage(
-                        f"Selected files are not Multitau type. Please select from {len(all_multitau_available)} available Multitau files.",  # nosec B608
-                        5000,
-                    )
-                    logger.warning(
-                        f"G2 export: Selected {len(all_files)} files but none are Multitau. {len(all_multitau_available)} Multitau files available."
-                    )
-                else:
-                    self.statusbar.showMessage(
-                        "No Multitau files available for G2 export.", 5000
-                    )
-                    logger.warning(
-                        "G2 export: No Multitau files available in entire target list."
-                    )
+                self.statusbar.showMessage("No files selected for export", 3000)
                 return
 
             left_out = self.vk.export_g2(folder, rows)  # named by the kernel
             if not left_out:
                 self.statusbar.showMessage(f"G2 data exported to {folder}", 5000)
         except ValueError as e:
-            # Handle data validation errors with specific guidance
-            if "No files with G2 data found" in str(e):
-                self.statusbar.showMessage(
-                    "No files with G2 correlation data found. Please select multitau analysis files.",
-                    5000,
-                )
-            else:
-                self.statusbar.showMessage(str(e), 10000)
+            self.statusbar.showMessage(str(e), 10000)
             logger.error(f"G2 export validation error: {e}")
         except (OSError, PermissionError) as e:
             # Handle file system errors
@@ -5114,19 +5051,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                     f"Diffusion fitting results exported to {folder}", 5000
                 )
         except ValueError as e:
-            # Handle data validation errors with specific guidance
-            if "No files with tau-q fitting results found" in str(e):
-                self.statusbar.showMessage(
-                    "No files with tau-q fitting results found. Please select multitau analysis files.",
-                    5000,
-                )
-            elif "No files with tau-q power law fitting results found" in str(e):
-                self.statusbar.showMessage(
-                    "No diffusion analysis results found. Please perform diffusion analysis first in the Diffusion tab.",
-                    5000,
-                )
-            else:
-                self.statusbar.showMessage(str(e), 10000)
+            self.statusbar.showMessage(str(e), 10000)
             logger.error(f"Diffusion export validation error: {e}")
         except (OSError, PermissionError) as e:
             # Handle file system errors
