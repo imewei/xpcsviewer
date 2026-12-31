@@ -91,13 +91,14 @@ def _why_not_shown(i: int, data, plot_type: str, show_fit: bool) -> str | None:
         return "no delays in the selected delay range"
     if show_fit and not _has_positive_delay(tel[i]):
         return "no positive delays to fit in the selected delay range"
-    if not _has_points(tel[i], g2[i], g2_err[i]):
+    has_points = _columns_with_points(tel[i], g2[i], g2_err[i])
+    if not has_points.any():
         return "no g2 value at a positive delay"
     if plot_type == "multiple":
         ref = _reference_index(g2, tel, g2_err)
         panels = _q_panel_indices(q, i, _n_q(g2[i]), labels, ref)
-        if all(panel is None for panel in panels):
-            return "its Q bins match no panel of the plot"
+        if not any(np.not_equal(panels, None) & has_points):
+            return "no Q bin with data matches a panel of the plot"
     return None
 
 
@@ -575,13 +576,14 @@ def _reference_index(g2, tel=None, g2_err=None) -> int | None:
     with_bins = [m for m, arr in enumerate(g2) if _n_q(arr) > 0]
     if tel is not None and g2_err is not None:
         for m in with_bins:
-            if _has_points(tel[m], g2[m], g2_err[m]):
+            if _columns_with_points(tel[m], g2[m], g2_err[m]).any():
                 return m
     return with_bins[0] if with_bins else None
 
 
-def _has_points(tel, g2, g2_err) -> bool:
-    return bool(np.any(drawable_mask(np.asarray(tel)[:, None], g2, g2_err)))
+def _columns_with_points(tel, g2, g2_err) -> np.ndarray:
+    """For each Q bin of one file: does it have a point to draw?"""
+    return np.any(drawable_mask(np.asarray(tel)[:, None], g2, g2_err), axis=0)
 
 
 # Q identity tolerance: float32-storage noise (~6e-8) passes, while bins that
@@ -752,6 +754,7 @@ def pg_plot(
 
     num_data = len(g2)
     ref = _reference_index(g2, tel, g2_err)
+    hdl.panels_of_first_file = ref == 0  # else no panel is a bin of that file
     # col and rows for the 2d layout
     col = min(num_figs, num_col)
     row = (num_figs + col - 1) // col

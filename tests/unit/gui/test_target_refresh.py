@@ -1086,6 +1086,9 @@ def test_a_g2_fit_without_q_bins_says_so(viewer3):
     assert not shown()
     message = viewer3.statusbar.currentMessage()
     assert "no Q bins" in message and "no new fit was made" in message
+    viewer3.statusbar.clearMessage()
+    viewer3.plot_g2_fitting()  # the redraw after a Bayesian fit
+    assert "no Q bins" in viewer3.statusbar.currentMessage()
 
 
 def test_g2_without_q_bins_says_so(workers3, qtbot):
@@ -1326,10 +1329,13 @@ def test_a_file_with_delay_zero_only_does_not_stop_the_fit(open_folder, tmp_path
     assert "no new fit was made" in message and why in message
 
 
+@pytest.mark.parametrize("grid", [{"q": (0.5, 0.6)}, {"q": (0.01, 0.5), "flat_bin": 0}])
 @pytest.mark.parametrize("worker", [False, True])
-def test_a_file_that_matches_no_g2_panel_is_named(open_folder, tmp_path, qtbot, worker):
+def test_a_file_that_matches_no_g2_panel_is_named(
+    open_folder, tmp_path, qtbot, worker, grid
+):
     _decaying_file(tmp_path, "a.hdf")
-    _decaying_file(tmp_path, "b.hdf", q=(0.5, 0.6))
+    _decaying_file(tmp_path, "b.hdf", **grid)
     viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
     index = viewer.g2_plot_type.findText("multiple")
     viewer.g2_plot_type.setCurrentIndex(index)
@@ -1340,7 +1346,7 @@ def test_a_file_that_matches_no_g2_panel_is_named(open_folder, tmp_path, qtbot, 
     try:
         viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
         _select(viewer, [0, 1])
-        why = "b (its Q bins match no panel of the plot)"
+        why = "b (no Q bin with data matches a panel of the plot)"
         qtbot.waitUntil(lambda: why in viewer.statusbar.currentMessage())
     finally:
         viewer.async_vk = None
@@ -1424,3 +1430,20 @@ def test_diffusion_export_keeps_both_reasons_of_one_label(
         "sample": "no g2 fit",
         f"sample ({files[2].fname})": "not a q axis",
     }
+
+
+@pytest.mark.parametrize("first_is_empty", [False, True])
+def test_only_a_panel_of_the_first_file_is_highlighted(
+    open_folder, tmp_path, first_is_empty
+):
+    """The Q bin control counts the bins of the first file."""
+    _decaying_file(tmp_path, "a.hdf")
+    _decaying_file(tmp_path, "b.hdf", q=(0.5, 0.6))
+    if first_is_empty:
+        with h5py.File(tmp_path / "a.hdf", "r+") as f:
+            f[K["g2"]][...] = np.nan
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    viewer.g2_plot_type.setCurrentIndex(viewer.g2_plot_type.findText("multiple"))
+    _fit_message(viewer, [0, 1])
+    assert viewer.mp_g2_fitting.ci.rows
+    assert viewer._highlight_g2_subplot(1) is not first_is_empty
