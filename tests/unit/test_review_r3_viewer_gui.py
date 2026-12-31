@@ -798,6 +798,7 @@ def _async_viewer(*, request, current, pending=False):
         "on_async_operation_error",
         "on_async_operation_cancelled",
         "cancel_async_operation",
+        "_clear_cancelled_plot",
     ), cls
 
 

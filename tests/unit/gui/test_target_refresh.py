@@ -613,3 +613,54 @@ def test_only_multi_tau_files_are_fitted_without_fit_flags(mixed, monkeypatch):
     )
     mixed.vk.plot_g2(None, None, None, None, show_fit=True)
     assert asked[0]["filter_atype"] == "Multitau"
+
+
+def test_a_cancelled_plot_clears_the_tab(workers3, qtbot, cleared):
+    workers3.tabWidget.setCurrentIndex(_tab_index("g2"))
+    _select(workers3, [0])
+    qtbot.wait(50)
+    waiting = []
+    workers3.async_vk.worker_manager.thread_pool.start = waiting.append
+    cleared.clear()
+    _select(workers3, [1])
+    qtbot.waitUntil(lambda: bool(waiting))
+    assert "mp_g2" not in cleared
+    (operation,) = workers3.active_plot_operations
+    workers3.cancel_async_operation(operation)
+    assert "mp_g2" in cleared
+    assert "Cancelled" in workers3.statusbar.currentMessage()
+
+
+@pytest.mark.parametrize("tab", ["g2", "g2_map", "stability", "metadata"])
+def test_a_failed_plot_is_tried_again(viewer3, qtbot, monkeypatch, tab):
+    calls = []
+
+    def fail(*_args, **_kwargs):
+        calls.append(True)
+        raise RuntimeError("bad data")
+
+    if tab == "metadata":
+        monkeypatch.setattr("xpcsviewer.xpcs_viewer.create_param_tree", fail)
+    else:
+        method = "plot_g2map" if tab == "g2_map" else f"plot_{tab}"
+        monkeypatch.setattr(viewer3.vk, method, fail)
+    viewer3.tabWidget.setCurrentIndex(_tab_index(tab))
+    qtbot.waitUntil(lambda: len(calls) == 1)
+    viewer3.update_plot()
+    assert len(calls) == 2
+
+
+def test_metadata_that_cannot_be_read_is_not_the_old_one(viewer3, qtbot, monkeypatch):
+    def rows():
+        return viewer3.hdf_info.invisibleRootItem().child(0).childCount()
+
+    def fail(*_args):
+        raise RuntimeError("bad data")
+
+    viewer3.tabWidget.setCurrentIndex(_tab_index("metadata"))
+    _select(viewer3, [0])
+    qtbot.waitUntil(lambda: rows() > 0)
+    monkeypatch.setattr("xpcsviewer.xpcs_viewer.create_param_tree", fail)
+    _select(viewer3, [1])
+    qtbot.waitUntil(lambda: rows() == 0)
+    assert "bad data" in viewer3.statusbar.currentMessage()

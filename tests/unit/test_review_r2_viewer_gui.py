@@ -307,6 +307,7 @@ def test_r2_23_spinbox_draw_drops_older_async_saxs_result():
         stub, *a, **k
     )
     stub.cancel_async_operation = lambda op: cls.cancel_async_operation(stub, op)
+    stub._clear_cancelled_plot = lambda op: cls._clear_cancelled_plot(stub, op)
     stub._retire_plot_operations = lambda *a: cls._retire_plot_operations(stub, *a)
 
     cls.plot_saxs_2d_selection(stub)  # draws B synchronously
