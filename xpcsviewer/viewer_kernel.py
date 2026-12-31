@@ -820,7 +820,14 @@ class ViewerKernel(FileLocator):
         if xf_list:
             g2_module = self.get_module("g2mod")
             self.report_left_out("G2", g2_module.left_out_files(xf_list))
-            g2_module.pg_plot(handler, xf_list, q_range, t_range, y_range, **kwargs)
+            if (
+                g2_module.pg_plot(handler, xf_list, q_range, t_range, y_range, **kwargs)
+                is False
+            ):
+                raise ValueError(
+                    "no Q bins in the selected Q range"
+                    + ("; no new fit was made" if atype else "")
+                )
             q, tel, *_unused = g2_module.get_data(xf_list)
             return q, tel
         return None, None

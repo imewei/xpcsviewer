@@ -30,6 +30,21 @@ class _Count:
         self.count = 0
 
 
+@pytest.fixture(autouse=True)
+def controls(shared_viewer):
+    """Puts back the controls the tests change: every test shares one viewer."""
+    w = shared_viewer
+    boxes = [w.g2_qmin, w.g2_qmax, w.g2_marker_size, w.spinBox_g2map_qbin]
+    values = [box.value() for box in boxes]
+    q_auto, func = w.g2_qauto.isChecked(), w.g2_fitting_function.currentIndex()
+    yield
+    for box, value in zip(boxes, values, strict=True):
+        with QtCore.QSignalBlocker(box):
+            box.setValue(value)
+    w.g2_qauto.setChecked(q_auto)
+    w.g2_fitting_function.setCurrentIndex(func)
+
+
 @pytest.fixture
 def replots(viewer3, monkeypatch):
     """Counts the calls of ``viewer3.update_plot``; the real one does not run. ``_request_replot`` must call it as an attribute."""
@@ -1035,8 +1050,7 @@ def test_diffusion_reads_the_q_range_as_g2_fit_does(open_folder, tmp_path, monke
     assert before["q_val"].size == 1
     viewer.tabWidget.setCurrentIndex(_tab_index("diffusion"))
     _diffusion_fit(viewer, monkeypatch)
-    assert fitted_file.fit_summary is not before  # fitted again
-    assert np.array_equal(fitted_file.fit_summary["q_val"], before["q_val"])
+    assert fitted_file.fit_summary is before  # the same bin: no other fit
 
 
 def test_a_g2_map_bin_that_cannot_be_drawn_clears_the_tab(viewer3, qtbot, monkeypatch):
@@ -1051,3 +1065,60 @@ def test_a_g2_map_bin_that_cannot_be_drawn_clears_the_tab(viewer3, qtbot, monkey
     viewer3.spinBox_g2map_qbin.setValue(1)
     assert not viewer3.pg_g2map_profile.listDataItems()
     assert "bad profile" in viewer3.statusbar.currentMessage()
+
+
+def test_a_g2_fit_without_q_bins_says_so(viewer3):
+    viewer3.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+    _select(viewer3, [0])
+    shown = _g2_fit(viewer3)
+    viewer3.g2_qauto.setChecked(False)
+    viewer3.g2_qmin.setValue(0.5)
+    viewer3.g2_qmax.setValue(0.6)
+    viewer3.refit_g2()
+    assert not shown()
+    message = viewer3.statusbar.currentMessage()
+    assert "no Q bins" in message and "no new fit was made" in message
+
+
+def test_g2_without_q_bins_says_so(workers3, qtbot):
+    workers3.g2_qauto.setChecked(False)
+    workers3.g2_qmin.setValue(0.5)
+    workers3.g2_qmax.setValue(0.6)
+    workers3.tabWidget.setCurrentIndex(_tab_index("g2"))
+    _select(workers3, [0])
+    qtbot.waitUntil(lambda: "no Q bins" in workers3.statusbar.currentMessage())
+    assert not workers3.mp_g2.ci.items
+
+
+def test_diffusion_fits_g2_with_the_solver_of_g2_fit(viewer3, monkeypatch):
+    viewer3.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+    _select(viewer3, [0])
+    _g2_fit(viewer3)
+    xf = viewer3.vk.get_xf_list([0])[0]
+    fit, robust = xf.fit_summary, []
+    solve = xf.fit_g2_robust
+    monkeypatch.setattr(
+        xf, "fit_g2_robust", lambda *a, **k: robust.append(a[-1]) or solve(*a, **k)
+    )
+    _diffusion_fit(viewer3, monkeypatch)
+    assert xf.fit_summary is fit and not robust  # the fit on screen is used
+    func = viewer3.g2_fitting_function
+    func.setCurrentIndex(1 - func.currentIndex())
+    viewer3.plot_diffusion()
+    assert robust == ["double"]
+    assert xf.fit_summary["fit_func"] == "double"
+
+
+def test_a_g2_map_bin_without_data_is_named(viewer3, qtbot):
+    viewer3.tabWidget.setCurrentIndex(_tab_index("g2_map"))
+    _select(viewer3, [0])
+    qtbot.wait(20)
+    xf = viewer3.vk.get_xf_list([0])[0]
+    g2 = np.array(xf.g2, dtype=np.float64)
+    g2[:, 1] = np.nan
+    xf.g2 = g2
+    viewer3.spinBox_g2map_qbin.setValue(1)
+    assert not viewer3.pg_g2map_profile.listDataItems()
+    assert "Q bin 1 has no valid g2" in viewer3.statusbar.currentMessage()
+    viewer3.spinBox_g2map_qbin.setValue(0)
+    assert viewer3.pg_g2map_profile.listDataItems()
