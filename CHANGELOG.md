@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Average: a **reader threads** box caps the threads that read the files of one job (auto by default, at most 4)
 - **g₂ Stability** tab (the last tab): the g2 of each segment (partial g2) of one multi-tau file, with its own q, delay and g2 ranges, layout and marker controls; the status bar names the file and says when errors, labels or the partial g2 are missing
 - Regroup G2: **Debug…** shows what the outlier settings flag, as a bad-pixel map and per-bin histograms over delays and over static bins
 - Regroup G2: **Pixel image…** shows one delay of `G2`, `IP`, `IF` or the per-pixel `G2/(IP*IF)` as a detector image
@@ -24,6 +25,11 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Target list: the open tab is redrawn, once, whenever the selection or the list changes, also from the keyboard
+- SAXS 1D: only the selected files are drawn and exported; before, all files were, with the unselected ones dimmed. Selected files that cannot be drawn, opened or written are named in the status bar
+- SAXS 2D: zooming in stops at 4 image pixels, and dragging keeps the image in view
+- Average: `.hdf` is added to an output name that does not end in `.hdf` or `.h5`, so the file shows in the Source list
+- Average: G2/IP/IF can be chosen only if every target file has a usable `G2`
 - Averaging: the g2 error of an average is the quadrature sum of the input errors divided by the number of files, `sqrt(sum(sigma_i^2))/N`, instead of the mean error divided by `sqrt(N)`; the two differ when the input errors differ
 - Averaging: choosing IP or IF averages the `G2` dataset that holds them
 - Averaging: when a selected file has fewer Q bins than the baseline Q index, the index is lowered to the smallest file's last bin and the status bar says so; the job information lists every file left out and why
@@ -48,6 +54,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Removing the last target file clears the two-time and g2 map plots
+- SAXS 1D: one file that cannot be written no longer stops the export of the others
+- g2: drawing a plot no longer makes the next update draw it again
 - **G2 error bars were drawn at the wrong delays** in 0.1.9 and 0.1.10, on the logarithmic delay axis of the g₂ tab and the g₂ Fit tab: the bar of a point at τ seconds stood at 10^τ seconds (the bars of sub-second delays bunched between 1 and 10 s). Values, errors and fits were right, only the drawing was wrong; images of these plots made with those versions show the bars in the wrong places
 - Partitions: static bins could fail to nest in dynamic bins although the static count was a multiple of the dynamic count, so the partition could not be computed
 - Partitions: linear bins of float32 maps could get different labels on the NumPy and JAX backends, and the NumPy backend could leave the largest value unlabeled

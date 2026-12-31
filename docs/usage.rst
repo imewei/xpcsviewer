@@ -116,7 +116,7 @@ Analysis Tabs
    * - SAXS 2D
      - Integrated 2D scattering patterns with ROI support
    * - SAXS 1D
-     - Radial averaging of 2D patterns
+     - Radial averages of the selected files (see `Selecting files`_)
    * - Stability
      - Sample stability monitoring over time
    * - I(t)
@@ -134,7 +134,7 @@ Analysis Tabs
    * - Q-Map
      - Q-space mapping visualization
    * - Average
-     - File averaging tools for batch processing (see `Averaging partial g2`_)
+     - File averaging tools for batch processing (see `Average tab options`_)
    * - Metadata
      - Dataset information and parameters
    * - g₂ Stability
@@ -143,6 +143,26 @@ Analysis Tabs
 The Mask Editor (mask creation, Q-map generation and Q-binning) is not a tab.
 Open it with the toolbar button whose tooltip is **Open Mask Editor window**;
 see :doc:`how-to/mask_editor_guide`.
+
+Selecting files
+~~~~~~~~~~~~~~~
+
+The open tab is drawn again when the selection in the Target list changes, and
+when files are added, moved or removed. With nothing selected, a tab uses every
+file in the list, unless its own section says otherwise.
+
+**SAXS 1D** draws the selected files only, and its export writes the same files.
+A selected file that cannot be drawn, for example because its Q axis has another
+unit, is named in the status bar and is still exported. A file that cannot be
+opened or written is named too; the others are still exported.
+
+SAXS 2D zoom and pan
+~~~~~~~~~~~~~~~~~~~~
+
+Zooming in stops when the shorter side of the view shows 4 image pixels, and
+dragging keeps the image in view: a view wider than the image keeps all of it
+inside, and a narrower one stays inside the image. **View All** and ranges typed
+into the axis menu are not limited.
 
 g₂ Stability tab
 ~~~~~~~~~~~~~~~~
@@ -228,6 +248,19 @@ left empty.
        when it has no labels.
    * - ``Error plotting g2 stability: <reason>``
      - Drawing failed for another reason; see the log.
+
+Average tab options
+~~~~~~~~~~~~~~~~~~~
+
+- **save name**: ``.hdf`` is added unless the name ends in ``.hdf`` or ``.h5``,
+  because the Source list shows only such files. The field shows the final name.
+- **G2/IP/IF** can be ticked only if every file in the Target list has a usable
+  ``G2`` dataset. The tooltip names the first file without one. The files are
+  checked again when the job is sent; if one has lost its ``G2``, the job runs
+  without G2/IP/IF and the status bar says so.
+- **reader threads**: how many threads read the files of one job, at most 4.
+  **auto** decides from the number of files and processor cores; 1 reads the
+  files one by one.
 
 Averaging partial g2
 ~~~~~~~~~~~~~~~~~~~~
