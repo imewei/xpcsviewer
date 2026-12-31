@@ -56,6 +56,7 @@ class StabilityKernel:
     """What update_plot_sync and plot_g2_stability read from the kernel."""
 
     def __init__(self):
+        self.path = ""
         self.target = ["a.hdf", "b.hdf"]
         self.timestamp = 0
         self.calls = []

@@ -4432,10 +4432,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         self.sb_avg_workers.setToolTip(
             "Threads that read the files of one job; 1 reads them one by one"
         )
-        self.sb_avg_workers.setFont(self.max_thread_count.font())
-        label = QtWidgets.QLabel("reader threads:")
-        label.setFont(self.label_40.font())
-        self.gridLayout_28.addWidget(label, 8, 0, 1, 2)
+        self.gridLayout_28.addWidget(QtWidgets.QLabel("reader threads:"), 8, 0, 1, 2)
         self.gridLayout_28.addWidget(self.sb_avg_workers, 8, 2, 1, 2)
         #: the target paths the G2 box was last set for
         self._average_checked: tuple[str, ...] | None = None
