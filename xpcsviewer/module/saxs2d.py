@@ -179,6 +179,7 @@ def draw(
         ensure_numpy(frame.image),
         autoLevels=autolevel,
         autoRange=do_autorange,
+        bounded_pan=True,
         **turned,
     )
 

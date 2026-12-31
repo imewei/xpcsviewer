@@ -16,7 +16,7 @@ import pyqtgraph as pg
 import pytest
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
-from xpcsviewer.plothandler.view_utils import MIN_ZOOM, set_image
+from xpcsviewer.plothandler.view_utils import MIN_ZOOM, clip_pan, set_image
 
 Qt = QtCore.Qt
 SHAPES = [(100, 100), (10, 100), (100, 10), (30, 600), (600, 30)]
@@ -613,3 +613,118 @@ def test_works_with_clear_on_image_view_dev(qtbot: Any) -> None:
     set_image(view, np.zeros((300, 500)), autoRange=True)
     pe()
     assert covers(view, 300, 500), spans(view)
+
+
+# ---------------------------------------- SAXS-2D: zoom-in limit and pan bound
+
+
+@pytest.fixture
+def image_view_100x50(qtbot):
+    """A 100-wide, 50-tall image (row-major: shape is (rows, columns)) in a shown ImageView, bounded pan on."""
+    view = make_view(qtbot)
+    set_image(view, np.zeros((50, 100)), autoRange=True, bounded_pan=True)
+    pe()
+    return view
+
+
+def _wheel(view, notches):
+    """Send ``abs(notches)`` wheel steps at the view centre: positive zooms in, negative zooms out (as ``zoom_out`` does)."""
+    vp = view.ui.graphicsView.viewport()
+    p = QtCore.QPointF(vp.width() / 2, vp.height() / 2)
+    gp = QtCore.QPointF(vp.mapToGlobal(p.toPoint()))
+    step = QtCore.QPoint(0, 120 if notches > 0 else -120)
+    for _ in range(abs(notches)):
+        ev = QtGui.QWheelEvent(
+            p,
+            gp,
+            QtCore.QPoint(0, 0),
+            step,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        QtWidgets.QApplication.sendEvent(vp, ev)
+        pe()
+
+
+def _view_shows_whole_image(view):
+    (x0, x1), (y0, y1) = vbof(view).viewRange()
+    return x0 <= 1e-6 and y0 <= 1e-6 and x1 >= 100 - 1e-6 and y1 >= 50 - 1e-6
+
+
+def test_narrow_view_stays_inside_image():
+    assert clip_pan(((0, 100), (0, 100)), ((90, 100), (0, 10)), 50, 0) == (0, 0)
+
+
+def test_wide_view_keeps_image_inside():
+    assert clip_pan(((0, 10), (0, 10)), ((-5, 15), (-5, 15)), -20, 0) == (-5, 0)
+
+
+def test_mixed_axes_pan_rule():
+    dx, dy = clip_pan(((0, 10), (0, 100)), ((-5, 15), (0, 20)), 30, -30)
+    assert (dx, dy) == (5, 0)
+
+
+def test_pan_from_outside_never_moves_further_out():
+    img = ((0, 100), (0, 100))
+    assert clip_pan(img, ((-20, -10), (0, 10)), -5, 0) == (0, 0)  # away: refused
+    assert clip_pan(img, ((-20, -10), (0, 10)), 5, 0) == (5, 0)  # toward: allowed
+
+
+def test_zoom_in_stops_at_four_pixels(image_view_100x50, qtbot):
+    _wheel(image_view_100x50, notches=+60)
+    (x0, x1), (y0, y1) = image_view_100x50.getView().viewRange()
+    assert min(x1 - x0, y1 - y0) == pytest.approx(4, rel=1e-6)
+
+
+def test_zoom_in_floor_counts_image_pixels_under_a_transform(image_view_100x50, qtbot):
+    image_view_100x50.getImageItem().setTransform(QtGui.QTransform.fromScale(0.5, 0.5))
+    _wheel(image_view_100x50, notches=+60)  # one image pixel is now 0.5 view units
+    (x0, x1), (y0, y1) = image_view_100x50.getView().viewRange()
+    assert min(x1 - x0, y1 - y0) == pytest.approx(4 * 0.5, rel=1e-6)
+
+
+def test_displaced_overlay_does_not_widen_the_pan_bound(image_view_100x50, qtbot):
+    iv = image_view_100x50
+    iv.getView().addItem(
+        pg.ROI((5000, 5000), (10, 10))
+    )  # inflates childrenBounds, not the image
+    vb = vbof(iv)
+    vb.setRange(xRange=(40, 60), yRange=(10, 20), padding=0)
+    vb.translateBy(x=1e6, y=0)
+    (x0, x1), _ = vb.viewRange()
+    assert x1 <= 100 + 1e-6 or (x1 - x0) > 100  # inside the image unless wider than it
+
+
+def test_auto_range_is_not_clamped(image_view_100x50):
+    image_view_100x50.getView().autoRange()
+    assert _view_shows_whole_image(image_view_100x50)
+
+
+def test_typed_range_is_not_clamped(image_view_100x50):
+    vb = vbof(image_view_100x50)
+    vb.setRange(xRange=(-500, -400), yRange=(0, 10), padding=0)
+    assert vb.viewRange()[0][0] == pytest.approx(-500, abs=1.0)
+
+
+@pytest.mark.usefixtures("no_rate_limit")
+def test_drag_keeps_the_image_in_view(image_view_100x50):
+    vb = vbof(image_view_100x50)
+    for button in (Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton):
+        vb.autoRange()
+        pe()
+        drag(image_view_100x50, button, (200, 200), (5, 200), steps=20)
+        (x0, x1), (y0, y1) = vb.viewRange()
+        assert x0 <= 1e-6 and x1 >= 100 - 1e-6 and y0 <= 1e-6 and y1 >= 50 - 1e-6
+
+
+def test_other_views_keep_free_zoom_in_and_pan(qtbot):
+    view = make_view(qtbot)
+    set_image(view, np.zeros((50, 100)), autoRange=True)
+    pe()
+    vbof(view).translateBy(x=1e6, y=0)
+    assert vbof(view).viewRange()[0][0] > 1e5
+    view.autoRange()
+    _wheel(view, notches=+60)
+    assert min(spans(view)) < 1
