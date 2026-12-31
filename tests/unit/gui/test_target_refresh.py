@@ -36,6 +36,8 @@ def controls(shared_viewer):
     """Puts back the controls the tests change: every test shares one viewer."""
     w = shared_viewer
     boxes = [w.g2_qmin, w.g2_qmax, w.g2_marker_size, w.spinBox_g2map_qbin]
+    boxes += [w.g2_bmin, w.g2_bmax]
+    bounds_set = w._g2_fit_bounds_initialized
     values = [box.value() for box in boxes]
     q_auto, func = w.g2_qauto.isChecked(), w.g2_fitting_function.currentIndex()
     t_auto, t_range = w.g2_tauto.isChecked(), (w.g2_tmin.text(), w.g2_tmax.text())
@@ -44,6 +46,7 @@ def controls(shared_viewer):
     for box, value in zip(boxes, values, strict=True):
         with QtCore.QSignalBlocker(box):
             box.setValue(value)
+    w._g2_fit_bounds_initialized = bounds_set
     w.g2_qauto.setChecked(q_auto)
     w.g2_fitting_function.setCurrentIndex(func)
     w.g2_tauto.setChecked(t_auto)
@@ -464,14 +467,28 @@ def _break_file(viewer, name):
 
 
 @pytest.fixture
-def workers3(viewer3):
-    """viewer3 with the real background plot workers, run at once."""
-    kernel = AsyncViewerKernel(viewer3.vk, SimpleNamespace(start=lambda w: w.run()))
-    kernel.plot_ready.connect(viewer3.on_async_plot_ready)
-    kernel.operation_error.connect(viewer3.on_async_operation_error)
-    viewer3.async_vk = kernel
-    yield viewer3
-    viewer3.async_vk = None
+def use_workers(monkeypatch):
+    """``use_workers(viewer)``: the real background plot workers, run at once."""
+    used = []
+
+    def use(viewer):
+        kernel = AsyncViewerKernel(viewer.vk, SimpleNamespace(start=lambda w: w.run()))
+        kernel.plot_ready.connect(viewer.on_async_plot_ready)
+        kernel.operation_error.connect(viewer.on_async_operation_error)
+        viewer.async_vk = kernel
+        used.append(viewer)
+        # the timer of a toast keeps the closed window alive for later tests
+        monkeypatch.setattr(viewer.toast_manager, "show_success", lambda *_, **__: None)
+
+    yield use
+    for viewer in used:
+        viewer.async_vk = None
+
+
+@pytest.fixture
+def workers3(viewer3, use_workers):
+    use_workers(viewer3)
+    return viewer3
 
 
 @pytest.mark.parametrize("tab", ["saxs_2d", "g2", "stability", "intensity_t", "qmap"])
@@ -1332,7 +1349,7 @@ def test_a_file_with_delay_zero_only_does_not_stop_the_fit(open_folder, tmp_path
 @pytest.mark.parametrize("grid", [{"q": (0.5, 0.6)}, {"q": (0.01, 0.5), "flat_bin": 0}])
 @pytest.mark.parametrize("worker", [False, True])
 def test_a_file_that_matches_no_g2_panel_is_named(
-    open_folder, tmp_path, qtbot, worker, grid
+    use_workers, open_folder, tmp_path, qtbot, worker, grid
 ):
     _decaying_file(tmp_path, "a.hdf")
     _decaying_file(tmp_path, "b.hdf", **grid)
@@ -1340,16 +1357,11 @@ def test_a_file_that_matches_no_g2_panel_is_named(
     index = viewer.g2_plot_type.findText("multiple")
     viewer.g2_plot_type.setCurrentIndex(index)
     if worker:
-        kernel = AsyncViewerKernel(viewer.vk, SimpleNamespace(start=lambda w: w.run()))
-        kernel.plot_ready.connect(viewer.on_async_plot_ready)
-        viewer.async_vk = kernel
-    try:
-        viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
-        _select(viewer, [0, 1])
-        why = "b (no Q bin with data matches a panel of the plot)"
-        qtbot.waitUntil(lambda: why in viewer.statusbar.currentMessage())
-    finally:
-        viewer.async_vk = None
+        use_workers(viewer)
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
+    _select(viewer, [0, 1])
+    why = "b (no Q bin with data matches a panel of the plot)"
+    qtbot.waitUntil(lambda: why in viewer.statusbar.currentMessage())
 
 
 def test_a_fit_of_unusable_files_only_names_each(open_folder, tmp_path):
@@ -1367,7 +1379,7 @@ def test_a_fit_of_unusable_files_only_names_each(open_folder, tmp_path):
 @pytest.mark.parametrize("bad", ["delay zero", "not finite"])
 @pytest.mark.parametrize("worker", [False, True])
 def test_a_g2_file_without_points_does_not_set_the_panels(
-    open_folder, tmp_path, qtbot, bad, worker
+    use_workers, open_folder, tmp_path, qtbot, bad, worker
 ):
     """a.hdf has nothing a log axis can show; b.hdf has another Q grid."""
     _decaying_file(tmp_path, "a.hdf")
@@ -1380,19 +1392,14 @@ def test_a_g2_file_without_points_does_not_set_the_panels(
     viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
     viewer.g2_plot_type.setCurrentIndex(viewer.g2_plot_type.findText("multiple"))
     if worker:
-        kernel = AsyncViewerKernel(viewer.vk, SimpleNamespace(start=lambda w: w.run()))
-        kernel.plot_ready.connect(viewer.on_async_plot_ready)
-        viewer.async_vk = kernel
-    try:
-        viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
-        _select(viewer, [0, 1])
-        why = "a (no g2 value at a positive delay)"
-        qtbot.waitUntil(lambda: why in viewer.statusbar.currentMessage())
-        assert "b (" not in viewer.statusbar.currentMessage()
-        panels = [p for p in viewer.mp_g2.ci.items if hasattr(p, "listDataItems")]
-        assert any(p.listDataItems() for p in panels)
-    finally:
-        viewer.async_vk = None
+        use_workers(viewer)
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
+    _select(viewer, [0, 1])
+    why = "a (no g2 value at a positive delay)"
+    qtbot.waitUntil(lambda: why in viewer.statusbar.currentMessage())
+    assert "b (" not in viewer.statusbar.currentMessage()
+    panels = [p for p in viewer.mp_g2.ci.items if hasattr(p, "listDataItems")]
+    assert any(p.listDataItems() for p in panels)
 
 
 @pytest.mark.parametrize("tab", ["saxs_2d", "g2", "stability", "intensity_t", "qmap"])
@@ -1471,7 +1478,7 @@ def _marked_panels(viewer):
 
 @pytest.mark.parametrize("worker", [False, True])
 def test_an_unprocessed_twotime_bin_does_not_stop_the_g2_plot(
-    open_folder, tmp_path, qtbot, worker
+    use_workers, open_folder, tmp_path, qtbot, worker
 ):
     _decaying_file(tmp_path, "a.hdf")
     _twotime_only(tmp_path / "b.hdf", [0.01, 0.02], processed=[1])
@@ -1480,18 +1487,13 @@ def test_an_unprocessed_twotime_bin_does_not_stop_the_g2_plot(
     viewer.g2_qmin.setValue(0.015)
     viewer.g2_qmax.setValue(0.025)
     if worker:
-        kernel = AsyncViewerKernel(viewer.vk, SimpleNamespace(start=lambda w: w.run()))
-        kernel.plot_ready.connect(viewer.on_async_plot_ready)
-        viewer.async_vk = kernel
-    try:
-        viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
-        _select(viewer, [0, 1])
-        why = "b (no g2 data for the selected Q range)"
-        qtbot.waitUntil(lambda: why in viewer.statusbar.currentMessage())
-        panels = [p for p in viewer.mp_g2.ci.items if hasattr(p, "listDataItems")]
-        assert any(p.listDataItems() for p in panels)
-    finally:
-        viewer.async_vk = None
+        use_workers(viewer)
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
+    _select(viewer, [0, 1])
+    why = "b (no g2 data for the selected Q range)"
+    qtbot.waitUntil(lambda: why in viewer.statusbar.currentMessage())
+    panels = [p for p in viewer.mp_g2.ci.items if hasattr(p, "listDataItems")]
+    assert any(p.listDataItems() for p in panels)
 
 
 def test_a_twotime_file_first_does_not_mark_another_files_bin(open_folder, tmp_path):
@@ -1662,7 +1664,7 @@ def test_g2_export_leaves_out_a_file_without_g2_columns(viewer3, tmp_path):
 
 @pytest.mark.parametrize("worker", [False, True])
 def test_the_first_fit_bounds_come_from_the_files_that_can_be_fitted(
-    open_folder, tmp_path, qtbot, monkeypatch, worker
+    use_workers, open_folder, tmp_path, qtbot, monkeypatch, worker
 ):
     _twotime_only(tmp_path / "a.hdf", [0.01, 0.02])
     _decaying_file(tmp_path, "b.hdf")
@@ -1672,15 +1674,10 @@ def test_the_first_fit_bounds_come_from_the_files_that_can_be_fitted(
     extents = []
     monkeypatch.setattr(viewer, "_initialize_g2_fit_bounds", extents.append)
     if worker:
-        kernel = AsyncViewerKernel(viewer.vk, SimpleNamespace(start=lambda w: w.run()))
-        kernel.plot_ready.connect(viewer.on_async_plot_ready)
-        viewer.async_vk = kernel
-    try:
-        viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
-        _select(viewer, [0, 1])
-        qtbot.waitUntil(lambda: bool(extents))
-    finally:
-        viewer.async_vk = None
+        use_workers(viewer)
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
+    _select(viewer, [0, 1])
+    qtbot.waitUntil(lambda: bool(extents))
     assert set(extents) == {(fitted.t_el.min(), fitted.t_el.max())}
 
 
@@ -1708,7 +1705,7 @@ def test_a_partly_processed_twotime_file_keeps_its_azimuths(open_folder, tmp_pat
 
 @pytest.mark.parametrize("layout", ["multiple", "single", "single-combined"])
 def test_the_g2_worker_names_the_curves_as_the_direct_plot(
-    open_folder, tmp_path, layout
+    use_workers, open_folder, tmp_path, layout
 ):
     for name in ("a.hdf", "b.hdf"):
         _decaying_file(tmp_path, name)
@@ -1727,16 +1724,11 @@ def test_the_g2_worker_names_the_curves_as_the_direct_plot(
     viewer.plot_g2()
     direct = shown()
     assert "a" in str(direct)
-    kernel = AsyncViewerKernel(viewer.vk, SimpleNamespace(start=lambda w: w.run()))
-    kernel.plot_ready.connect(viewer.on_async_plot_ready)
-    viewer.async_vk = kernel
-    try:
-        viewer.mp_g2.clear()
-        viewer._invalidate_plots()
-        viewer.update_plot_async("g2")
-        assert shown() == direct
-    finally:
-        viewer.async_vk = None
+    use_workers(viewer)
+    viewer.mp_g2.clear()
+    viewer._invalidate_plots()
+    viewer.update_plot_async("g2")
+    assert shown() == direct
 
 
 def test_a_cancelled_plot_is_not_started_again(workers3, qtbot):
@@ -1751,3 +1743,103 @@ def test_a_cancelled_plot_is_not_started_again(workers3, qtbot):
     (operation,) = workers3.active_plot_operations
     workers3.cancel_async_operation(operation)
     assert len(waiting) == 1 and not workers3.active_plot_operations
+
+
+@pytest.fixture
+def new_session(open_folder):
+    """Opens files like a new session: no g2 plot has set the tau bounds yet."""
+
+    def open_new(folder, names):
+        viewer = open_folder(folder, names)
+        viewer.g2_bmin.setValue(1e-5)
+        viewer.g2_bmax.setValue(100.0)
+        viewer._reset_g2_fit_bounds()
+        return viewer
+
+    return open_new
+
+
+def _tau_bounds(viewer):
+    return viewer.g2_bmin.value(), viewer.g2_bmax.value()
+
+
+def test_the_first_fit_uses_the_bounds_it_shows(new_session, tmp_path):
+    """No g2 plot before; one fit, then Diffusion takes it as it is."""
+    _decaying_file(tmp_path, "a.hdf")
+    viewer = new_session(tmp_path, ["a.hdf"])
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+    _select(viewer, [0])
+    used = []
+    plot = viewer.vk.plot_g2
+    viewer.vk.plot_g2 = lambda **kw: used.append(kw["bounds"]) or plot(**kw)
+    viewer.refit_g2()
+    assert _tau_bounds(viewer) != (1e-5, 100.0)  # set from the delays
+    assert (used[0][0][1], used[0][1][1]) == _tau_bounds(viewer)
+    (file,) = viewer.vk.get_xf_list()
+    shown = file.fit_summary["fit_val"]
+    viewer.tabWidget.setCurrentIndex(_tab_index("diffusion"))
+    viewer.plot_diffusion()
+    assert file.fit_summary["fit_val"] is shown
+
+
+def test_the_first_fit_keeps_typed_bounds(new_session, tmp_path):
+    _decaying_file(tmp_path, "a.hdf")
+    viewer = new_session(tmp_path, ["a.hdf"])
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+    _select(viewer, [0])
+    viewer.g2_bmin.setValue(0.5)
+    viewer.g2_bmax.setValue(80.0)
+    viewer.refit_g2()
+    assert _tau_bounds(viewer) == (0.5, 80.0)
+
+
+@pytest.mark.parametrize("worker", [False, True])
+def test_a_file_on_another_axis_does_not_set_the_fit_bounds(
+    use_workers, new_session, tmp_path, qtbot, monkeypatch, worker
+):
+    _decaying_file(tmp_path, "a.hdf")
+    _decaying_file(tmp_path, "b.hdf")
+    with h5py.File(tmp_path / "b.hdf", "r+") as f:
+        f[K["tau"]][...] = f[K["tau"]][()] * 1000
+        for key, value in (("map_names", [b"x", b"y"]), ("map_units", [b"px", b"px"])):
+            if K[key] in f:
+                del f[K[key]]
+            f[K[key]] = value
+    viewer = new_session(tmp_path, ["a.hdf", "b.hdf"])
+    extents = []
+    monkeypatch.setattr(viewer, "_initialize_g2_fit_bounds", extents.append)
+    _select(viewer, [0, 1])
+    qtbot.wait(20)
+    if worker:
+        use_workers(viewer)
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
+    qtbot.waitUntil(lambda: bool(extents))
+    delays = viewer.vk.get_xf_list()[0].t_el
+    assert set(extents) == {(delays.min(), delays.max())}
+
+
+def test_a_background_g2_plot_fills_the_auto_ranges(
+    use_workers, open_folder, tmp_path, qtbot
+):
+    _decaying_file(tmp_path, "a.hdf")
+    _decaying_file(tmp_path, "b.hdf", q=(0.5, 0.6))
+    with h5py.File(tmp_path / "b.hdf", "r+") as f:
+        f[K["tau"]][...] = f[K["tau"]][()] * 1000
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+
+    def ranges():
+        boxes = (viewer.g2_qmin.value(), viewer.g2_qmax.value())
+        return boxes, viewer.g2_tmin.text(), viewer.g2_tmax.text()
+
+    viewer.g2_tauto.setChecked(True)
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2"))
+    _select(viewer, [1])
+    viewer.plot_g2()
+    direct = ranges()
+    _select(viewer, [0])
+    viewer.plot_g2()
+    qtbot.wait(20)
+    assert ranges() != direct
+    use_workers(viewer)
+    _select(viewer, [1])
+    qtbot.waitUntil(lambda: ranges() == direct)
