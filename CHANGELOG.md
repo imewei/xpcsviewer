@@ -26,7 +26,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - g₂ Fit and Diffusion: a shown fit is cleared when other files are selected, instead of staying next to files it does not belong to
-- Two Time: the panels are cleared when no selected file has two-time data
+- A tab that cannot draw the selected files (unreadable, or without the data the tab shows) is cleared and the status bar says why; it used to keep the previous plot
 - g₂ Fit: the lower limit of `f` in the double-exponential fit can be set below 0.501, down to 0; the default is unchanged
 - Target list: the open tab is redrawn, once, whenever the selection or the list changes, also from the keyboard
 - SAXS 1D: only the selected files are drawn and exported; before, all files were, with the unselected ones dimmed. Selected files that cannot be drawn, opened or written are named in the status bar

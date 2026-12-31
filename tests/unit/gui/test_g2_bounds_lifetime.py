@@ -52,6 +52,8 @@ def viewer(qtbot, monkeypatch, tmp_path):
     qtbot.addWidget(window)
     window.vk = StubKernel(str(tmp_path))
     monkeypatch.setattr(window, "init_async_kernel", lambda: None)
+    # the stub kernel draws targets that are no real files
+    monkeypatch.setattr(window, "_guard_undrawable", lambda *_args: True)
     monkeypatch.setattr(window, "update_tab_availability", lambda: None)
     monkeypatch.setattr(window.recent_paths_manager, "add_path", lambda path: None)
     window.g2_tauto.setChecked(True)

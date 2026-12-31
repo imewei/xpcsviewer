@@ -1,7 +1,9 @@
 """One replot per change of the target selection or list."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
+import h5py
 import numpy as np
 import pytest
 
@@ -12,7 +14,9 @@ from tests.unit.gui.helpers import (
     _select_rows,
     _tab_index,
 )
+from tests.unit.test_review_r3_average import K
 from tests.unit.test_review_r4_cli_average import _write_twotime
+from xpcsviewer.fileIO.hdf_reader import clear_connection_pool
 from xpcsviewer.gui.qt_compat import QtCore
 from xpcsviewer.helper.listmodel import ListDataModel
 
@@ -352,3 +356,84 @@ def test_two_time_is_cleared_for_a_file_without_it(open_folder, tmp_path, qtbot)
     _select(viewer, [0])
     qtbot.waitUntil(lambda: bool(g2_curves()))
     assert bins.currentIndex() == 1  # as the user left it
+
+
+#: tab -> its canvases; pyqtgraph and Matplotlib ones, see _is_blank
+CANVASES = {
+    "saxs_2d": ["pg_saxs"],
+    "g2": ["mp_g2"],
+    "stability": ["mp_stab"],
+    "intensity_t": ["pg_intt"],
+    "qmap": ["pg_qmap"],
+    "g2_map": ["pg_g2map", "pg_g2map_qmap", "pg_g2map_profile"],
+}
+
+
+@pytest.fixture
+def cleared(viewer3, monkeypatch):
+    """Records which of the viewer's canvases were cleared."""
+    seen = []
+    for name in {n for names in CANVASES.values() for n in names}:
+        canvas = getattr(viewer3, name)
+        monkeypatch.setattr(
+            canvas,
+            "clear",
+            lambda name=name, clear=canvas.clear: (seen.append(name), clear()),
+        )
+    return seen
+
+
+@pytest.mark.parametrize("tab", CANVASES)
+def test_an_unreadable_selection_clears_the_tab(viewer3, qtbot, cleared, tab):
+    clear_connection_pool()
+    (Path(viewer3.vk.path) / "b.hdf").write_bytes(b"not an HDF5 file")
+    _select(viewer3, [0])
+    viewer3.tabWidget.setCurrentIndex(_tab_index(tab))
+    qtbot.wait(20)
+    cleared.clear()
+    _select(viewer3, [1])
+    qtbot.wait(20)
+    assert set(CANVASES[tab]) <= set(cleared)
+    assert "b.hdf" in viewer3.statusbar.currentMessage()
+
+
+@pytest.mark.parametrize("tab", ["saxs_2d", "g2", "stability", "intensity_t", "qmap"])
+@pytest.mark.parametrize("result", [None, {"type": "info", "message": "why"}])
+def test_a_worker_without_data_clears_the_tab(
+    viewer3, monkeypatch, cleared, tab, result
+):
+    toasts = []
+    monkeypatch.setattr(viewer3.toast_manager, "show_success", toasts.append)
+    monkeypatch.setitem(viewer3.active_plot_operations, "op", tab)
+    viewer3.on_async_plot_ready("op", result)
+    assert set(CANVASES[tab]) <= set(cleared)
+    assert not toasts
+    if result:
+        assert "why" in viewer3.statusbar.currentMessage()
+
+
+def test_a_fit_without_data_does_not_adopt_the_old_curves(open_folder, tmp_path, qtbot):
+    _file_with_g2(tmp_path, GOOD_G2, "a.hdf")
+    _write_twotime(tmp_path / "b.hdf", [0.01, 0.02])
+    with h5py.File(tmp_path / "b.hdf", "a") as f:
+        del f[K["g2"]]  # two-time data only
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+    _select(viewer, [0])
+    shown = _g2_fit(viewer)
+    assert shown()
+    _select(viewer, [1])
+    viewer.refit_g2()  # before the queued replot
+    assert not shown()
+    assert "nothing to draw from b.hdf" in viewer.statusbar.currentMessage()
+
+
+def test_a_diffusion_fit_that_draws_nothing_drops_the_old_one(viewer3, monkeypatch):
+    viewer3.tabWidget.setCurrentIndex(_tab_index("diffusion"))
+    _select(viewer3, [0])
+    shown = _diffusion_fit(viewer3, monkeypatch)
+    assert shown()
+    _select(viewer3, [1])
+    monkeypatch.setattr(viewer3.vk, "plot_tauq", lambda hdl, **_kwargs: {})
+    viewer3.plot_diffusion()  # before the queued replot
+    assert not shown()
