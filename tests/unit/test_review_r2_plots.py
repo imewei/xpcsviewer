@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -148,6 +149,7 @@ def test_r2_36_more_partial_segments_than_palette_colours():
 
 # ---------------------------------------------------------------- R2-06 (worker)
 class _FakeXf:
+    qmap = SimpleNamespace(get_qbin_in_qrange=lambda _range: ([1], [0.01]))
     atype = ["Multitau"]
     label = "f"
     fname = "f.h5"

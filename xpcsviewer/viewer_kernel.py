@@ -819,7 +819,8 @@ class ViewerKernel(FileLocator):
         xf_list = self.get_xf_list(rows=rows, filter_atype=atype)
         if xf_list:
             g2_module = self.get_module("g2mod")
-            self.report_left_out("G2", g2_module.left_out_files(xf_list))
+            used = g2_module.effective_q_range(kwargs.get("q_auto"), q_range)
+            self.report_left_out("G2", g2_module.left_out_files(xf_list, used))
             if (
                 g2_module.pg_plot(handler, xf_list, q_range, t_range, y_range, **kwargs)
                 is False
@@ -1281,13 +1282,16 @@ class ViewerKernel(FileLocator):
     def _export_input_paths(self) -> list[str]:
         """Paths of every target, also of one that is unselected or unreadable;
         without any target, of the cached files."""
+        background = self.meta.get("saxs1d_bkg_path")
         with self._cache_lock:
             if self.target:
-                return [
+                paths = [
                     os.path.normpath(os.path.join(self.path, name))
                     for name in self.target
                 ]
-            return list(self.cache)
+            else:
+                paths = list(self.cache)
+        return paths if background is None else [*paths, background]
 
     def _not_exported(self, rows, usable, reason: str) -> dict[str, str]:
         """``{name: reason}`` of the files of ``rows`` that are not in ``usable``."""

@@ -747,7 +747,7 @@ def test_a_worker_failure_is_not_a_completed_operation(workers3, qtbot):
 
 def test_a_left_out_file_is_still_named_after_the_plot(workers3, qtbot, monkeypatch):
     monkeypatch.setattr(
-        "xpcsviewer.module.g2mod.left_out_files", lambda _files: {"c": "other Q axis"}
+        "xpcsviewer.module.g2mod.left_out_files", lambda *_args: {"c": "other Q axis"}
     )
     workers3.tabWidget.setCurrentIndex(_tab_index("g2"))
     qtbot.waitUntil(lambda: not workers3.active_plot_operations)
@@ -1122,3 +1122,94 @@ def test_a_g2_map_bin_without_data_is_named(viewer3, qtbot):
     assert "Q bin 1 has no valid g2" in viewer3.statusbar.currentMessage()
     viewer3.spinBox_g2map_qbin.setValue(0)
     assert viewer3.pg_g2map_profile.listDataItems()
+
+
+@pytest.mark.parametrize(
+    ("kind", "output"),
+    [
+        ("saxs_1d", "saxs1d"),
+        ("g2", "g2_data"),
+        ("diffusion", "diffusion_fitting"),
+    ],
+)
+def test_no_export_writes_the_saxs_background(
+    viewer3, tmp_path, monkeypatch, kind, output
+):
+    """The background is an input although it is not on the target list."""
+    fit = {"tauq_success": True, "tauq_fit_val": np.array([[2.0, -1.0], [0.1, 0.2]])}
+    monkeypatch.setattr(
+        "xpcsviewer.viewer_kernel._diffusion_fit", lambda _xf: (fit, "nlsq")
+    )
+    background = Path(_file_with_g2(tmp_path, GOOD_G2, "background.hdf"))
+    viewer3.vk.select_bkgfile(str(background))
+    content = background.read_bytes()
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / f"a_{output}.txt").symlink_to(background)
+    args = (viewer3.pg_saxs,) if kind == "saxs_1d" else ()
+    with pytest.raises(ValueError, match=r"refusing to write|0/1"):
+        getattr(viewer3.vk, f"export_{kind}")(*args, str(out), [0])
+    assert background.read_bytes() == content
+
+
+def _decaying_file(folder, name, *, first_delay=1.0, q=(0.01, 0.02), flat_bin=None):
+    """A file whose g2 can be fitted (``flat_bin``: all its values are NaN)."""
+    _file_with_g2(folder, GOOD_G2, name)
+    delays = np.logspace(0, 4, 40)
+    g2 = np.stack([1 + 0.2 * np.exp(-0.2 * delays / tau) for tau in (3, 40)], axis=1)
+    delays[0] = first_delay
+    if flat_bin is not None:
+        g2[:, flat_bin] = np.nan
+    with h5py.File(folder / name, "r+") as f:
+        for key, values in (
+            ("tau", delays),
+            ("g2", g2),
+            ("g2_err", np.full_like(g2, 1e-3)),
+            ("dqlist", np.array(q)),
+        ):
+            del f[K[key]]
+            f[K[key]] = values
+
+
+def _fit_message(viewer, rows):
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+    _select(viewer, rows)
+    viewer.refit_g2()
+    return viewer.statusbar.currentMessage()
+
+
+def test_the_fit_message_counts_the_failed_bins(open_folder, tmp_path):
+    _decaying_file(tmp_path, "a.hdf")
+    _decaying_file(tmp_path, "b.hdf", flat_bin=1)
+    _file_with_g2(tmp_path, GOOD_G2, "c.hdf")  # too few delays to fit
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf", "c.hdf"])
+    assert _fit_message(viewer, [0]) == "G2 fitting completed successfully"
+    assert _fit_message(viewer, [1]) == "G2 fitting failed for 1 of 2 Q bins"
+    assert _fit_message(viewer, [2]) == "G2 fitting failed for all 2 Q bins"
+
+
+def test_the_fit_message_names_a_file_without_q_bins(open_folder, tmp_path):
+    _decaying_file(tmp_path, "a.hdf")
+    _decaying_file(tmp_path, "b.hdf", q=(0.5, 0.6))
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    viewer.g2_qauto.setChecked(False)
+    viewer.g2_qmin.setValue(0.005)
+    viewer.g2_qmax.setValue(0.03)
+    message = _fit_message(viewer, [0, 1])
+    assert "completed successfully" in message
+    assert "b (no Q bins in the selected Q range)" in message
+
+
+def test_diffusion_uses_the_shown_fit_of_a_file_with_delay_zero(
+    open_folder, tmp_path, monkeypatch
+):
+    _decaying_file(tmp_path, "a.hdf", first_delay=0.0)
+    viewer = open_folder(tmp_path, ["a.hdf"])
+    _fit_message(viewer, [0])  # the first g2 shown sets the bounds of tau
+    _fit_message(viewer, [0])
+    xf = viewer.vk.get_xf_list([0])[0]
+    assert np.min(xf.t_el) == 0
+    fit = xf.fit_summary
+    assert np.all(fit["fit_success"])
+    _diffusion_fit(viewer, monkeypatch)
+    assert xf.fit_summary is fit

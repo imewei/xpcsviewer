@@ -26,7 +26,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - g₂ Fit and Diffusion: a shown fit is cleared when other files are selected, their order changes, or a new g₂ fit replaces the one it shows or was made from
-- Diffusion: τ(q) comes from the fit shown on the g₂ Fit tab when the settings are unchanged; otherwise the g₂ is fitted again with the solver of that tab. Before, it was always fitted again with another solver, which could end in another minimum of a double exponential and give another τ
+- Diffusion: without a Bayesian fit, which still comes first, τ(q) comes from the fit shown on the g₂ Fit tab when the settings are unchanged; otherwise the g₂ is fitted again with the solver of that tab. Before, it was always fitted again with another solver, which could end in another minimum of a double exponential and give another τ
 - g₂ and Diffusion export: the status bar names each selected file that was not exported, and why
 - A tab that cannot draw the selected files (unreadable, without the data the tab shows, or a plot that fails) is cleared and the status bar says why; it used to keep the previous plot
 - g₂ Fit: the lower limit of `f` in the double-exponential fit can be set below 0.501, down to 0; the default is unchanged
@@ -59,7 +59,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- g₂ and Diffusion export: a link with the name of an output file could make the export overwrite a Target list file that was not part of it
+- SAXS 1D, g₂ and Diffusion export: a link with the name of an output file could make the export overwrite the SAXS background file, and for g₂ and Diffusion also a Target list file that was not part of it
 - Removing the last target file clears the two-time and g2 map plots
 - SAXS 1D: one file that cannot be written no longer stops the export of the others
 - g2: drawing a plot no longer makes the next update draw it again
