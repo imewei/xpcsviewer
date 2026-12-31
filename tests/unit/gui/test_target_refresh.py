@@ -1624,3 +1624,37 @@ def test_a_bayesian_fit_takes_every_delay_under_auto(
     else:
         assert viewer._extract_g2_for_bayesian() is not None
     assert ranges == [None]
+
+
+@pytest.mark.parametrize("q_auto", [False, True])
+def test_a_file_on_another_axis_does_not_stop_the_fit(open_folder, tmp_path, q_auto):
+    """a.hdf sets the axis but has no fit; b.hdf is on another one."""
+    _twotime_only(tmp_path / "a.hdf", [0.01, 0.02])
+    _decaying_file(tmp_path, "b.hdf")
+    with h5py.File(tmp_path / "b.hdf", "r+") as f:
+        for key, value in (("map_names", [b"x", b"y"]), ("map_units", [b"px", b"px"])):
+            if K[key] in f:
+                del f[K[key]]
+            f[K[key]] = value
+    _decaying_file(tmp_path, "c.hdf")
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf", "c.hdf"])
+    viewer.g2_qauto.setChecked(q_auto)
+    viewer.g2_qmin.setValue(0.005)
+    viewer.g2_qmax.setValue(0.025)
+    message = _fit_message(viewer, [0, 1, 2])
+    fits = [xf.fit_summary for xf in viewer.vk.get_xf_list(filter_atype="Multitau")]
+    assert fits[0] is None and fits[1]["q_val"].size == 2
+    assert "a (no Multitau data)" in message and "b (" in message
+    message = _fit_message(viewer, [0, 1])
+    assert "no new fit was made" in message and "b (" in message
+
+
+def test_g2_export_leaves_out_a_file_without_g2_columns(viewer3, tmp_path):
+    files = viewer3.vk.get_xf_list()
+    files[1].g2 = files[1].g2[:, :0]
+    out = tmp_path / "out"
+    out.mkdir()
+    left_out = viewer3.vk.export_g2(str(out), [0, 1, 2])
+    assert left_out == {files[1].label: "no g2 data for any Q bin"}
+    names = sorted(p.name for p in out.glob("*_g2_data.txt"))
+    assert len(names) == 2 and not any(n.startswith("b") for n in names)
