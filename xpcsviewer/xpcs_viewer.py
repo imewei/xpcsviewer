@@ -1954,15 +1954,11 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 self.plot_kwargs_record[plot_type] = {}
         # After a success the staleness was already checked before drawing, and
         # drawing itself may change the kwargs (e.g. auto bounds): only a
-        # request suppressed meanwhile (`pending`) is replayed then.
-        if reschedule and (
-            pending
-            or (
-                failed
-                and request is not None
-                and self._plot_request_is_stale(plot_type, request)
-            )
-        ):
+        # request suppressed meanwhile (`pending`) is replayed then. After a
+        # failure or a cancel the very same request is not made again.
+        if reschedule and failed and request is not None:
+            pending = self._plot_request_is_stale(plot_type, request)
+        if reschedule and pending:
             self.update_plot_async(plot_type)
         return plot_type
 
@@ -2148,6 +2144,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             g2=g2,
             g2_err=g2_err,
             labels=labels,
+            names=result.get("names"),
             num_figs=num_figs,
             fit_results=fit_results,
             # t_range/y_range are forwarded so the renderer applies the manual

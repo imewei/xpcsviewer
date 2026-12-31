@@ -254,6 +254,7 @@ def test_g2_fit_bounds_reset_only_when_reload_changes_directory(viewer, tmp_path
 def _scan(path, tau):
     xf = SimpleNamespace(
         fname=str(path),
+        label=str(path),
         atype=["Multitau"],
         fit_summary=None,
         tau=np.array(tau),

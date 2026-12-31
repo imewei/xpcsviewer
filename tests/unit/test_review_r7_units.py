@@ -626,7 +626,7 @@ _RANGE_ALLOWED = {
     (
         "module/g2mod.py",
         "_labelled",
-        "get_qbin_in_qrange",
+        "resolve_g2_bins",
     ): "own_q_range is get_data's converted file_q_range",
     (
         "module/g2mod.py",

@@ -182,7 +182,10 @@ def _labelled(labels, fc, own_q_range, n_cols):
         out = _BinLabels(labels)
         if int(qmap.dynamic_num_pts[1]) == 1:
             return out
-        sel, _ = qmap.get_qbin_in_qrange(own_q_range, zero_based=True)
+        # the bins that have a column: a two-time file can lack some of the map's
+        from xpcsviewer.fitting.bayesian_assembly import resolve_g2_bins
+
+        sel = [bin_id for bin_id, *_ in resolve_g2_bins(fc, own_q_range)]
         dplist = np.asarray(qmap.dplist, dtype=float)
         values = dplist[np.asarray(qmap.dynamic_index_mapping)[sel] % len(dplist)]
         if len(values) != n_cols:
@@ -1071,6 +1074,7 @@ def pg_plot_from_data(
     subtract_baseline=True,
     marker_size=5,
     fit_func="single",
+    names=None,
     **_ignored_kwargs,
 ):
     """Render pre-fetched G2 data without re-fetching from XpcsFile objects.
@@ -1155,6 +1159,7 @@ def pg_plot_from_data(
                 if panels[n] is None:
                     continue
                 ax = axes[panels[n]]
+                label = names[m] if names else None
                 if m == ref:
                     ax.setTitle(labels[m][n] if labels and m < len(labels) else "")
             elif plot_type == "single":
@@ -1162,10 +1167,12 @@ def pg_plot_from_data(
                 color = colors[n % color_len]
                 label = labels[m][n] if labels and m < len(labels) else None
                 if n == 0:
-                    ax.setTitle(labels[m][0] if labels and m < len(labels) else "")
+                    title = labels[m][0] if labels and m < len(labels) else ""
+                    ax.setTitle(names[m] if names else title)
             elif plot_type == "single-combined":
                 ax = axes[0]
                 label = labels[m][n] if labels and m < len(labels) else ""
+                label = names[m] + label if names else label
             else:
                 ax = axes[n % len(axes)]
 
