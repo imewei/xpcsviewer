@@ -4853,13 +4853,13 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
     def _prepare_g2_fit_bounds(self) -> None:
         """Before a fit that no g2 plot came before: tau bounds from the data,
-        unless the user typed some."""
+        unless the user typed some or holds tau at the middle of the boxes."""
         from .module import g2mod
 
         if self._g2_fit_bounds_initialized or not self.vk:
             return
         bounds = (self.g2_bmin.value(), self.g2_bmax.value())
-        if bounds != self._g2_untouched_bounds:
+        if bounds != self._g2_untouched_bounds or not self.g2_bfit.isChecked():
             self._g2_fit_bounds_initialized = True
             return
         self._initialize_g2_fit_bounds(
