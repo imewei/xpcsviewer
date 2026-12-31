@@ -826,6 +826,21 @@ class ViewerKernel(FileLocator):
             # the Q boxes are in the unit of the first file, fitted or not
             boxes = xf_list if atype is None else self.get_xf_list(rows=rows)
             shown = g2_module._shared_q_axis(boxes)
+            left_out = self._unused_files(rows, xf_list, "no Multitau data")
+            if atype:  # left_out_files knows only the axis of the first fitted file
+                on_axis = []
+                for xf in xf_list:
+                    own = map_axis(getattr(xf, "qmap", None), 0)
+                    if why := axis_mismatch(own, shown):
+                        left_out[report_key(left_out, xf)] = why
+                    else:
+                        on_axis.append(xf)
+                if not on_axis:
+                    raise self._all_left_out(
+                        "no file on the Q axis of the g2 plot; no new fit was made.",
+                        left_out,
+                    )
+                xf_list = on_axis
             if used_q is not None:
                 q_range = used_q = g2_module.q_range_in_file_unit(
                     xf_list[0], used_q, shown
@@ -835,7 +850,7 @@ class ViewerKernel(FileLocator):
                 xf_list,
                 used_q,
                 g2_module.get_data(xf_list, q_range=used_q, t_range=used_t),
-                self._unused_files(rows, xf_list, "no Multitau data"),
+                left_out,
                 kwargs.get("plot_type", ""),
                 bool(kwargs.get("show_fit")),
             )
@@ -849,7 +864,7 @@ class ViewerKernel(FileLocator):
                 raise self._all_left_out(why, left_out)
             q, tel, *_unused = g2_module.get_data(xf_list)
             own = map_axis(getattr(xf_list[0], "qmap", None), 0)
-            if own != shown and axis_mismatch(own, shown) is None:
+            if own != shown:
                 q = [convert_q(q_file, own[1], shown[1]) for q_file in q]
             return q, tel
         return None, None
@@ -1717,6 +1732,8 @@ class ViewerKernel(FileLocator):
             )
             try:
                 q_val, t_el, g2, g2_err, _labels = xf.get_g2_data()
+                if not np.shape(g2)[-1]:
+                    raise ValueError("no g2 data for any Q bin")
 
                 g2_filename = os.path.join(folder, f"{stem}_g2_data.txt")
                 fit_filename = os.path.join(folder, f"{stem}_g2_fitting.txt")
