@@ -200,7 +200,9 @@ class AverageToolbox(QtCore.QRunnable):
         avg_blmin=0.95,
         avg_blmax=1.05,
         fields=None,
+        num_workers: int | None = None,
     ):
+        """``num_workers`` caps the reader threads (1: no pool; None: automatic)."""
         if fields is None:
             fields = ["saxs_2d"]
         fields = _canonical_fields(fields)
@@ -246,6 +248,8 @@ class AverageToolbox(QtCore.QRunnable):
 
         # Try parallel processing if we have enough files and cores
         n_workers = min(multiprocessing.cpu_count(), max(1, tot_num // 4))
+        if num_workers is not None:
+            n_workers = min(n_workers, num_workers)
         use_parallel = tot_num >= 8 and n_workers > 1
 
         # Check memory pressure - disable parallel processing if memory is tight
@@ -258,7 +262,14 @@ class AverageToolbox(QtCore.QRunnable):
         if use_parallel:
             logger.info(f"Using parallel processing with {n_workers} workers")
             self._process_files_parallel(
-                tot_num, fields, validate_g2_baseline, avg_qindex, result, mask, t0
+                tot_num,
+                fields,
+                validate_g2_baseline,
+                avg_qindex,
+                result,
+                mask,
+                t0,
+                num_workers,
             )
         else:
             logger.info("Using sequential processing")
@@ -436,7 +447,15 @@ class AverageToolbox(QtCore.QRunnable):
                 self.signals.values.emit((self.jid, val))
 
     def _process_files_parallel(
-        self, tot_num, fields, validate_g2_baseline, avg_qindex, result, mask, t0
+        self,
+        tot_num,
+        fields,
+        validate_g2_baseline,
+        avg_qindex,
+        result,
+        mask,
+        t0,
+        num_workers=None,
     ):
         """Parallel file processing using ThreadPoolExecutor.
 
@@ -454,7 +473,7 @@ class AverageToolbox(QtCore.QRunnable):
         ]
         # Cap at 4 workers: h5py holds the GIL during reads so extra threads
         # add context-switch overhead rather than I/O concurrency.
-        n_workers = min(len(batches), 4)
+        n_workers = min(len(batches), 4, num_workers or 4)
         window = _WINDOW_PER_WORKER * n_workers * batch_size
         progress = {"files": 0, "percent": 0}
 

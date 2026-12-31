@@ -11,7 +11,9 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 # Third-party imports
+import h5py
 import numpy as np
+import psutil
 import pyqtgraph as pg
 from pyqtgraph.parametertree import Parameter
 
@@ -32,6 +34,8 @@ from .backends._conversions import ensure_numpy
 
 # Import async components
 from .constants import MIN_AVERAGING_FILES
+from .file_locator import SOURCE_SUFFIXES
+from .fileIO.aps_8idi import key as NEXUS_KEYS
 from .fileIO.g2_regroup import G2RegroupResult
 from .fileIO.hdf_reader import _file_identity
 from .fileIO.qmap_utils import Q_UNIT_DISPLAY, map_axis, q_axis_label
@@ -475,6 +479,28 @@ def _finished_with_rejections(job) -> str:
     return f"finished: {job.n_accepted} of {len(job.model)} files used; see the log"
 
 
+def _average_output_name(name: str) -> str:
+    """``name``, with ``.hdf`` added unless the source list shows such a file."""
+    if not name or name.lower().endswith(SOURCE_SUFFIXES):
+        return name  # an empty name is refused by the job
+    return name + ".hdf"
+
+
+def _targets_lacking_g2(paths: list[str]) -> list[str]:
+    """The files without a ``(delays, 3, y, x)`` G2 to average, or not readable."""
+    lacking = []
+    for path in paths:
+        try:
+            with h5py.File(path, "r") as f:
+                g2 = f[NEXUS_KEYS["nexus"]["G2"]]
+                ok = g2.ndim == 4 and g2.shape[1] == 3 and g2.dtype.kind in "iuf"
+        except (OSError, KeyError, AttributeError):  # AttributeError: a group
+            ok = False
+        if not ok:
+            lacking.append(path)
+    return lacking
+
+
 def _refused_output(path, error) -> str:
     """The status-bar message for an average output that cannot be used."""
     return f"Cannot use the average output {path}: {error}"
@@ -681,6 +707,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         # Initialize g2 Stability tab (appended last)
         self._init_g2_stability_tab()
+        self._init_average_options()
 
         # Apply scientific tab labels (after all dynamic tabs are created)
         self._apply_tab_labels()
@@ -2455,6 +2482,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return
 
         if tab_name == "average":
+            self._refresh_average_options()
             return
 
         # Check if files are selected before attempting to plot
@@ -4393,9 +4421,50 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return
         self.avg_save_name.setText(os.path.basename(save_name))
 
+    def _init_average_options(self) -> None:
+        """Add the reader-thread box to the job form (built in code, not the .ui)."""
+        self.sb_avg_workers = QtWidgets.QSpinBox(self.groupBox_8)
+        self.sb_avg_workers.setObjectName("sb_avg_workers")
+        self.sb_avg_workers.setRange(
+            0, min(4, psutil.cpu_count(logical=False) or os.cpu_count() or 1)
+        )
+        self.sb_avg_workers.setSpecialValueText("auto")
+        self.sb_avg_workers.setToolTip(
+            "Threads that read the files of one job; 1 reads them one by one"
+        )
+        self.sb_avg_workers.setFont(self.max_thread_count.font())
+        label = QtWidgets.QLabel("reader threads:")
+        label.setFont(self.label_40.font())
+        self.gridLayout_28.addWidget(label, 8, 0, 1, 2)
+        self.gridLayout_28.addWidget(self.sb_avg_workers, 8, 2, 1, 2)
+        #: the target paths the G2 box was last set for
+        self._average_checked: tuple[str, ...] | None = None
+
+    def _refresh_average_options(self, force: bool = False) -> list[str]:
+        """Offer G2/IP/IF only if every target has a G2; return those without.
+
+        The files are opened again only when the list changed, or with ``force``.
+        """
+        if self.vk is None:
+            return []
+        paths = tuple(os.path.join(self.vk.path, name) for name in self.vk.target)
+        if paths == self._average_checked and not force:
+            return []
+        self._average_checked = paths
+        lacking = _targets_lacking_g2(list(paths))
+        box = self.bx_avg_G2IPIF
+        box.setEnabled(not lacking)
+        if lacking:
+            box.setChecked(False)
+            box.setToolTip(f"No usable G2 in {os.path.basename(lacking[0])}")
+        else:
+            box.setToolTip("")
+        return lacking
+
     def init_average(self):
         if self.vk is None:
             return
+        self._refresh_average_options()
         if len(self.vk.target) > 0:
             save_path = self.avg_save_path.text()
             if save_path == "":
@@ -4443,8 +4512,17 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         self.thread_pool.setMaxThreadCount(self.max_thread_count.value())
 
+        wanted_g2 = self.bx_avg_G2IPIF.isChecked()
+        lacking = self._refresh_average_options(force=True)
+        g2_note = ""
+        if wanted_g2 and lacking:
+            g2_note = "G2/IP/IF not averaged: no usable G2 in " + ", ".join(
+                os.path.basename(path) for path in lacking
+            )
+
         save_path = self.avg_save_path.text()
-        save_name = self.avg_save_name.text()
+        save_name = _average_output_name(self.avg_save_name.text())
+        self.avg_save_name.setText(save_name)
 
         if not os.path.isdir(save_path):
             logger.info("the average save_path doesn't exist; creating one")
@@ -4465,7 +4543,10 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             avg_fields.extend(["saxs_1d", "saxs_2d"])
 
         if len(avg_fields) == 0:
-            self.statusbar.showMessage("No average field is selected. quit", 1000)
+            self.statusbar.showMessage(
+                g2_note or "No average field is selected. quit",
+                8000 if g2_note else 1000,
+            )
             return
 
         kwargs = {
@@ -4476,6 +4557,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             "avg_qindex": self._baseline_qindex_for_job(),
             "avg_window": self.avg_window.value(),
             "fields": avg_fields,
+            "num_workers": self.sb_avg_workers.value() or None,
         }
 
         if kwargs["avg_blmax"] <= kwargs["avg_blmin"]:
@@ -4492,8 +4574,10 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self.statusbar.showMessage(
                 _refused_output(kwargs["save_path"], error), 8000
             )
-        elif self._avg_qindex_note:
-            self.statusbar.showMessage(self._avg_qindex_note, 8000)
+            return
+        notes = "; ".join(filter(None, (self._avg_qindex_note, g2_note)))
+        if notes:
+            self.statusbar.showMessage(notes, 8000)
 
     def update_avg_info(self):
         if self.vk is None:
@@ -5353,6 +5437,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         elif mode == "target":
             self.list_view_target.setModel(file_list)
             self._wire_target_selection()
+            if tab_mapping[self.tabWidget.currentIndex()] == "average":
+                self._refresh_average_options()
             # Track the installed model so session save can read the target list.
             self.target_model = file_list
             self.box_target.setTitle(f"Target: {len(file_list):5d}")

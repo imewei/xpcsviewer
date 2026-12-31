@@ -16,7 +16,7 @@ import pyqtgraph as pg
 # Local imports
 from .backends import ensure_numpy
 from .constants import MEMORY_CLEANUP_TIMEOUT_S
-from .file_locator import FileLocator
+from .file_locator import SOURCE_SUFFIXES, FileLocator
 from .fileIO.hdf_reader import _file_identity
 from .fileIO.qmap_utils import Q_UNIT_DISPLAY, axis_mismatch, convert_q, map_axis
 from .helper.utils import report_key
@@ -688,7 +688,7 @@ class ViewerKernel(FileLocator):
         self.refresh_background()
         return self.meta["saxs1d_bkg_xf"]
 
-    def build(self, path=None, filter_list=(".hdf", ".h5"), sort_method="Filename"):
+    def build(self, path=None, filter_list=SOURCE_SUFFIXES, sort_method="Filename"):
         """Rebuild the file list (Reload); also refreshes the SAXS background."""
         built = super().build(
             path=path, filter_list=filter_list, sort_method=sort_method

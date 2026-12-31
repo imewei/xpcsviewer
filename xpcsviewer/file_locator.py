@@ -28,6 +28,9 @@ from .xpcs_file import XpcsFile as XF
 
 logger = get_logger(__name__)
 
+#: The files the source list shows; an average is written under such a name.
+SOURCE_SUFFIXES: tuple[str, ...] = (".hdf", ".h5")
+
 _UNTRACKED = object()  # cache entry without a recorded file revision
 
 
@@ -353,7 +356,7 @@ class FileLocator:
             selected = [x for x in self.source if all(t in x for t in filter_words)]
         self.source_search.replace(selected)
 
-    def build(self, path=None, filter_list=(".hdf", ".h5"), sort_method="Filename"):
+    def build(self, path=None, filter_list=SOURCE_SUFFIXES, sort_method="Filename"):
         if path is None:
             path = self.path
 
