@@ -1985,12 +1985,14 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             )
 
         except Exception as e:
-            logger.error(f"Error applying {plot_type} plot result: {e}")
+            logger.exception(f"Error applying {plot_type} plot result")
             self.progress_manager.complete_operation(
                 operation_id, False, f"Plot error: {e!s}"
             )
             self._show_nothing_to_draw(plot_type, f"Plot error: {e!s}")
             self.toast_manager.show_error(f"Plot error: {e!s}")
+            self._settle_plot_operation(operation_id, failed=True)
+            return
 
         # Clean up; a request suppressed while this operation ran is drawn now.
         self._settle_plot_operation(operation_id, failed=False)
@@ -2068,48 +2070,44 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         # The worker has already extracted q, tel, g2, g2_err, labels and
         # computed the plot geometry on the background thread.  We only
         # need to call the rendering step on the main thread.
-        try:
-            from .module import g2mod
+        from .module import g2mod
 
-            plot_params = result.get("plot_params", {})
-            q = result.get("q")
-            tel = result.get("tel")
-            g2 = result.get("g2")
-            g2_err = result.get("g2_err")
-            labels = result.get("labels")
-            num_figs = result.get("num_figs")
-            fit_results = result.get("fit_results")
+        plot_params = result.get("plot_params", {})
+        q = result.get("q")
+        tel = result.get("tel")
+        g2 = result.get("g2")
+        g2_err = result.get("g2_err")
+        labels = result.get("labels")
+        num_figs = result.get("num_figs")
+        fit_results = result.get("fit_results")
 
-            if q is None or g2 is None:
-                logger.warning("G2 worker result missing required data fields")
-                return
+        if q is None or g2 is None:
+            logger.warning("G2 worker result missing required data fields")
+            return
 
-            # Render the pre-computed data into the plot handler without
-            # re-calling get_data() or get_xf_list() on the main thread.
-            g2mod.pg_plot_from_data(
-                self.mp_g2,
-                q=q,
-                tel=tel,
-                g2=g2,
-                g2_err=g2_err,
-                labels=labels,
-                num_figs=num_figs,
-                fit_results=fit_results,
-                # t_range/y_range are forwarded so the renderer applies the manual
-                # axis ranges (it ignores them itself when t_auto/y_auto is set).
-                **{
-                    k: v
-                    for k, v in plot_params.items()
-                    if k not in {"q_range", "rows", "target_timestamp"}
-                },
-            )
-            self._initialize_g2_fit_bounds(result.get("fit_delay_extent"))
-            # a file on another Q axis is not drawn: say so where the user looks
-            self.vk.report_left_out("G2", result.get("left_out"))
-            logger.info("G2 plot applied successfully from async worker result")
-
-        except Exception as e:
-            logger.error(f"Failed to apply G2 result: {e}", exc_info=True)
+        # Render the pre-computed data into the plot handler without
+        # re-calling get_data() or get_xf_list() on the main thread.
+        g2mod.pg_plot_from_data(
+            self.mp_g2,
+            q=q,
+            tel=tel,
+            g2=g2,
+            g2_err=g2_err,
+            labels=labels,
+            num_figs=num_figs,
+            fit_results=fit_results,
+            # t_range/y_range are forwarded so the renderer applies the manual
+            # axis ranges (it ignores them itself when t_auto/y_auto is set).
+            **{
+                k: v
+                for k, v in plot_params.items()
+                if k not in {"q_range", "rows", "target_timestamp"}
+            },
+        )
+        self._initialize_g2_fit_bounds(result.get("fit_delay_extent"))
+        # a file on another Q axis is not drawn: say so where the user looks
+        self.vk.report_left_out("G2", result.get("left_out"))
+        logger.info("G2 plot applied successfully from async worker result")
 
     def _init_g2_style_control(self) -> None:
         """Build the two-time g2 style combobox in code (row 2 of gridLayout_2).
@@ -2221,26 +2219,19 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             )
             return
 
-        try:
-            # Use the pre-computed plot_params from the async worker
-            # to ensure consistency with the original request
-            plot_params = result["plot_params"]
-            rows = plot_params.get("rows", [])
+        # Use the pre-computed plot_params from the async worker
+        # to ensure consistency with the original request
+        plot_params = result["plot_params"]
+        rows = plot_params.get("rows", [])
 
-            # Render using the viewer kernel with the original async parameters
-            filtered_params = {
-                k: v
-                for k, v in plot_params.items()
-                if k not in ["rows", "target_timestamp"]
-            }
-            self.vk.plot_intt(self.pg_intt, rows=rows, **filtered_params)
-            logger.info("Intensity plot applied successfully")
-
-        except Exception as e:
-            logger.error(f"Failed to apply intensity result: {e}")
-            import traceback
-
-            logger.error(f"Traceback: {traceback.format_exc()}")
+        # Render using the viewer kernel with the original async parameters
+        filtered_params = {
+            k: v
+            for k, v in plot_params.items()
+            if k not in ["rows", "target_timestamp"]
+        }
+        self.vk.plot_intt(self.pg_intt, rows=rows, **filtered_params)
+        logger.info("Intensity plot applied successfully")
 
     def apply_stability_result(self, result):
         """Apply stability plot result to the GUI."""
@@ -2255,27 +2246,20 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             )
             return
 
-        try:
-            # Use the pre-computed plot_params from the async worker
-            # to ensure consistency with the original request
-            plot_params = result["plot_params"]
-            rows = plot_params.get("rows", [])
+        # Use the pre-computed plot_params from the async worker
+        # to ensure consistency with the original request
+        plot_params = result["plot_params"]
+        rows = plot_params.get("rows", [])
 
-            # Render using the viewer kernel with the original async parameters
-            filtered_params = {
-                k: v
-                for k, v in plot_params.items()
-                if k not in ["rows", "target_timestamp"]
-            }
-            if self.vk:
-                self.vk.plot_stability(self.mp_stab, rows=rows, **filtered_params)
-            logger.info("Stability plot applied successfully")
-
-        except Exception as e:
-            logger.error(f"Failed to apply stability result: {e}")
-            import traceback
-
-            logger.error(f"Traceback: {traceback.format_exc()}")
+        # Render using the viewer kernel with the original async parameters
+        filtered_params = {
+            k: v
+            for k, v in plot_params.items()
+            if k not in ["rows", "target_timestamp"]
+        }
+        if self.vk:
+            self.vk.plot_stability(self.mp_stab, rows=rows, **filtered_params)
+        logger.info("Stability plot applied successfully")
 
     def apply_qmap_result(self, result):
         """Apply Q-map plot result to the GUI."""
@@ -2838,6 +2822,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                     )
                 except Exception:
                     logger.debug("progress cleanup failed", exc_info=True)
+                self._plot_op_requests.pop(operation_id, None)
+            self.plot_kwargs_record[tab_name] = {}  # nothing was drawn for it yet
             # Fall back to synchronous plotting
             self.update_plot_sync(tab_name)
 
@@ -3965,6 +3951,12 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 f"Failed to import partition:\n{e}",
             )
 
+    def _show_g2map_qbin(self, qbin: int | None) -> None:
+        """Set the bin control to the bin drawn: a file can have fewer bins."""
+        if qbin is not None:
+            with QtCore.QSignalBlocker(self.spinBox_g2map_qbin):
+                self.spinBox_g2map_qbin.setValue(qbin)
+
     def _update_g2map_profile(self, qbin):
         """Update only the G2 profile when Q-bin changes."""
         if self.vk is None:
@@ -3973,45 +3965,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         if not rows:
             return
         try:
-            xf_list = self.vk.get_xf_list(rows=rows)
-            if not xf_list:
-                return
-            xf_obj = xf_list[0]
-            # Update profile
-            self.pg_g2map_profile.clear()
-            color = (0, 128, 255)
-            pen = pg.mkPen(color=color, width=2)
-            x = xf_obj.t_el
-            if qbin >= xf_obj.g2.shape[1]:
-                qbin = xf_obj.g2.shape[1] - 1
-            y = xf_obj.g2[:, qbin]
-            dy = xf_obj.g2_err[:, qbin]
-
-            # Filter valid data points (positive x for log scale)
-            valid_mask = np.isfinite(x) & np.isfinite(y) & (x > 0)
-            if not np.any(valid_mask):
-                return
-
-            x_valid = x[valid_mask]
-            y_valid = y[valid_mask]
-            dy_valid = dy[valid_mask] if dy is not None else np.zeros_like(y_valid)
-
-            line = pg.ErrorBarItem(
-                x=np.log10(x_valid), y=y_valid, top=dy_valid, bottom=dy_valid, pen=pen
-            )
-            pen_symbol = pg.mkPen(color=color, width=1)
-            self.pg_g2map_profile.plot(
-                x_valid,
-                y_valid,
-                pen=None,
-                symbol="o",
-                name=f"qbin={qbin}",
-                symbolSize=3,
-                symbolPen=pen_symbol,
-                symbolBrush=pg.mkBrush(color=(*color, 0)),
-            )
-            self.pg_g2map_profile.setLogMode(x=True, y=None)
-            self.pg_g2map_profile.addItem(line)
+            drawn = self.vk.plot_g2map_profile(self.pg_g2map_profile, rows, qbin)
+            self._show_g2map_qbin(drawn)
         except Exception as e:
             logger.warning(f"Failed to update G2 map profile: {e}")
 
@@ -4067,7 +4022,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             return None
 
         try:
-            self.vk.plot_g2map(
+            drawn = self.vk.plot_g2map(
                 g2map_hdl=self.pg_g2map,
                 qmap_hdl=self.pg_g2map_qmap,
                 g2_hdl=self.pg_g2map_profile,
@@ -4078,6 +4033,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 g2map_scale=g2map_scale,
                 qmap_cmap=qmap_cmap,
             )
+            self._show_g2map_qbin(drawn)
             self.statusbar.showMessage("G2 map updated successfully")
         except Exception as e:
             logger.error(f"Error plotting G2 map: {e}")

@@ -537,3 +537,79 @@ def test_the_g2_of_a_two_time_file_is_drawn_but_not_exported(
     mixed.export_g2()
     assert list(tmp_path.glob("*a*_g2_data.txt"))
     assert "left out (no Multitau data): b" in mixed.statusbar.currentMessage()
+
+
+@pytest.mark.parametrize(
+    "tab, renderer",
+    [
+        ("g2", "g2mod.pg_plot_from_data"),
+        ("intensity_t", "intt.plot"),
+        ("stability", "stability.plot"),
+    ],
+)
+def test_a_result_that_cannot_be_drawn_clears_the_tab(
+    workers3, qtbot, cleared, monkeypatch, tab, renderer
+):
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("bad canvas")
+
+    monkeypatch.setattr(f"xpcsviewer.module.{renderer}", fail)
+    toasts = []
+    monkeypatch.setattr(workers3.toast_manager, "show_success", toasts.append)
+    workers3.tabWidget.setCurrentIndex(_tab_index(tab))
+    qtbot.waitUntil(lambda: set(CANVASES[tab]) <= set(cleared))
+    assert "bad canvas" in workers3.statusbar.currentMessage()
+    assert not toasts
+    assert workers3.plot_kwargs_record[tab] == {}  # the same request may try again
+
+
+def test_the_direct_plot_replaces_a_worker_that_does_not_start(
+    workers3, qtbot, monkeypatch
+):
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("no worker")
+
+    drawn = []
+    monkeypatch.setattr(workers3.async_vk, "plot_g2_async", fail)
+    monkeypatch.setattr(workers3, "init_g2", lambda *_args: drawn.append(True))
+    workers3.tabWidget.setCurrentIndex(_tab_index("g2"))
+    qtbot.waitUntil(lambda: bool(drawn))
+
+
+def _profile_name(viewer):
+    (curve,) = viewer.pg_g2map_profile.listDataItems()
+    return curve.name()
+
+
+def test_g2_map_bin_beyond_the_files_last_one(viewer3, qtbot):
+    viewer3.tabWidget.setCurrentIndex(_tab_index("g2_map"))
+    qtbot.wait(20)
+    viewer3.spinBox_g2map_qbin.setValue(10)  # redraws the profile only
+    assert viewer3.spinBox_g2map_qbin.value() == 1  # these files have two bins
+    assert _profile_name(viewer3) == "qbin=1"
+    with QtCore.QSignalBlocker(viewer3.spinBox_g2map_qbin):
+        viewer3.spinBox_g2map_qbin.setValue(10)
+    _select(viewer3, [1])  # redraws the whole tab
+    qtbot.waitUntil(lambda: viewer3.spinBox_g2map_qbin.value() == 1)
+    assert _profile_name(viewer3) == "qbin=1"
+
+
+def test_g2_map_profile_is_of_the_file_on_the_maps(open_folder, tmp_path, qtbot):
+    _write_twotime(tmp_path / "a.hdf", [0.01, 0.02])
+    with h5py.File(tmp_path / "a.hdf", "a") as f:
+        del f["/xpcs/multitau"]
+    _file_with_g2(tmp_path, GOOD_G2, "b.hdf")
+    viewer = open_folder(tmp_path, ["a.hdf", "b.hdf"])
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2_map"))
+    qtbot.wait(20)
+    viewer.spinBox_g2map_qbin.setValue(1)
+    assert _profile_name(viewer) == "qbin=1"
+
+
+def test_only_multi_tau_files_are_fitted_without_fit_flags(mixed, monkeypatch):
+    asked = []
+    monkeypatch.setattr(
+        mixed.vk, "get_xf_list", lambda **kwargs: asked.append(kwargs) or []
+    )
+    mixed.vk.plot_g2(None, None, None, None, show_fit=True)
+    assert asked[0]["filter_atype"] == "Multitau"
