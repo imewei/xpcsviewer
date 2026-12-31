@@ -6,6 +6,7 @@ import pytest
 def test_f_lower_bound_widget(shared_viewer):
     assert shared_viewer.g2_fmin.minimum() == 0.0
     assert shared_viewer.g2_fmin.value() == pytest.approx(0.501)
+    assert shared_viewer.g2_fmin.singleStep() == pytest.approx(0.01)
     assert shared_viewer.g2_fmax.minimum() == pytest.approx(0.501)
 
 
