@@ -54,6 +54,8 @@ def open_folder(shared_viewer, monkeypatch):
     window = shared_viewer
     monkeypatch.setattr(window.recent_paths_manager, "add_path", lambda path: None)
     monkeypatch.setattr(window, "init_async_kernel", lambda: None)
+    # the timer of a toast keeps the closed window alive for later test modules
+    monkeypatch.setattr(window.toast_manager, "show_success", lambda *_, **__: None)
 
     def _open(folder, targets):
         window.load_path(str(folder))  # sets work_dir, vk.path and the source list
