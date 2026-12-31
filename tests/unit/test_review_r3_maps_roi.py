@@ -355,7 +355,7 @@ def test_r3_13_g2_map_draws_the_files_own_detector_map(imported, qapp):
 
     xf, dq0, _sq0, dq1, _sq1 = imported
     qmap_hdl = MagicMock()
-    kernel = SimpleNamespace(get_xf_list=lambda rows=None: [xf])
+    kernel = SimpleNamespace(get_xf_list=lambda rows=None, filter_atype=None: [xf])
     ViewerKernel.plot_g2map(kernel, MagicMock(), qmap_hdl, MagicMock(), qbin=0)
     drawn = qmap_hdl.setImage.call_args.args[0]
     np.testing.assert_array_equal(drawn, dq0)  # whole 8x8 map: nothing to crop
@@ -371,7 +371,7 @@ def test_r3_13_designated_qmap_display_shows_the_import(imported, target, which)
 
     xf = imported[0]
     hdl = MagicMock()
-    kernel = SimpleNamespace(get_xf_list=lambda rows=None: [xf])
+    kernel = SimpleNamespace(get_xf_list=lambda rows=None, filter_atype=None: [xf])
     ViewerKernel.plot_qmap(kernel, hdl, target=target)
     np.testing.assert_array_equal(hdl.setImage.call_args.args[0], imported[which])
 

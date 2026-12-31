@@ -789,6 +789,7 @@ def _async_viewer(*, request, current, pending=False):
         progress_manager=MagicMock(),
         toast_manager=MagicMock(),
         async_vk=None,
+        _show_nothing_to_draw=MagicMock(),
     )
     return _bind(
         st,

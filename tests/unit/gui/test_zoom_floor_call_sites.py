@@ -354,7 +354,7 @@ def test_plot_g2map_uses_set_image_on_both_views(
         g2=g2,
         g2_err=g2 * 0.1,
     )
-    kernel = SimpleNamespace(get_xf_list=lambda rows=None: [xf])
+    kernel = SimpleNamespace(get_xf_list=lambda rows=None, filter_atype=None: [xf])
     fake_a, fake_b = FakeView(), FakeView()
     ViewerKernel.plot_g2map(
         kernel,
