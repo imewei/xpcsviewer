@@ -5092,8 +5092,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self._fitted_files["g2_fitting"] = self._fit_record("g2_fitting")
             self.init_g2(qd_per_file, tel)
             self.init_diffusion()
-        except Exception:
+        except Exception as e:
             logger.exception("Error in plot_g2_fitting")
+            self.statusbar.showMessage(f"G2 fitting failed: {e}", 8000)
 
     def export_g2(self):
         folder = QtWidgets.QFileDialog.getExistingDirectory(
@@ -6204,6 +6205,10 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
 
         # No subplots yet (plot not generated)
         if not hdl.ci.rows:
+            return False
+
+        # The Q-bin is one of the first file, which can have nothing to draw
+        if not getattr(hdl, "panels_of_first_file", True):
             return False
 
         num_col = getattr(self, "_g2_fitting_num_col", 4)
