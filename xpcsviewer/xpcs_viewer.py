@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+import weakref
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -2626,15 +2627,23 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
             self._show_nothing_to_draw(tab_name, str(e))
 
     def _selected_files(self, rows: list[int] | None = None) -> frozenset:
-        """The path and revision of each selected file (or of those in ``rows``)."""
+        """Path, revision and loaded object of each selected file (or of ``rows``)."""
         if self.vk is None:
             return frozenset()
         names = self.vk.target
-        return frozenset(
-            (os.path.join(self.vk.path, names[r]), self.vk.file_revision(names[r]))
-            for r in (self.get_selected_rows() if rows is None else rows)
-            if r < len(names)  # the view can lag behind an emptied list
-        )
+        files = set()
+        for r in self.get_selected_rows() if rows is None else rows:
+            if r < len(names):  # the view can lag behind an emptied list
+                path = os.path.normpath(os.path.join(self.vk.path, names[r]))
+                loaded = self.vk.cache.get(path)  # holds the fits; gone when removed
+                files.add(
+                    (
+                        path,
+                        self.vk.file_revision(names[r]),
+                        None if loaded is None else weakref.ref(loaded),
+                    )
+                )
+        return frozenset(files)
 
     def _clear_outdated_fit(self, tab_name) -> None:
         """Only a button fits; a fit of other files than the selected ones goes."""
@@ -2652,6 +2661,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
     def _record_fitted_files(self, tab_name) -> None:
         """Call before drawing a fit: even a half-drawn one belongs to these files."""
         self._clear_outdated_fit(tab_name)  # not to be taken for one of these files
+        self.vk.get_xf_list(self.get_selected_rows())  # load what is recorded
         self._fitted_files[tab_name] = self._selected_files()
 
     def _clear_plot_for_tab(self, tab_name):
@@ -2726,7 +2736,9 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
     ) -> None:
         """Clear a tab that cannot draw the selection, and say why."""
         self._clear_plot_for_tab(tab_name)
-        names = sorted(os.path.basename(path) for path, _ in self._selected_files(rows))
+        names = sorted(
+            os.path.basename(path) for path, *_ in self._selected_files(rows)
+        )
         message = f"{tab_name.replace('_', ' ')}: nothing to draw"
         if names:
             message += f" from {names[0]}"
@@ -2894,7 +2906,11 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
         # The direct draw below supersedes any in-flight async SAXS plot, whose
         # request (target rows) cannot tell it apart from this selection.
         self._retire_plot_operations("saxs_2d")
-        self.plot_saxs_2d(selection=selection)
+        try:
+            self.plot_saxs_2d(selection=selection)
+        except Exception as e:
+            logger.exception("Error plotting the SAXS 2D file %s", selection)
+            self._show_nothing_to_draw("saxs_2d", f"Plot error: {e}", rows=[selection])
         # The last recorded request (the highlighted rows) no longer describes
         # what is drawn: forget it, so the next list click reaches the renderer.
         self.plot_kwargs_record["saxs_2d"] = {}
@@ -5055,9 +5071,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                     )
                 return
 
-            if not self.vk.export_g2(
-                folder, rows
-            ):  # else the kernel names those left out
+            left_out = self.vk.export_g2(folder, rows)  # named by the kernel
+            if not left_out:
                 self.statusbar.showMessage(f"G2 data exported to {folder}", 5000)
         except ValueError as e:
             # Handle data validation errors with specific guidance
@@ -5066,13 +5081,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                     "No files with G2 correlation data found. Please select multitau analysis files.",
                     5000,
                 )
-            elif "No valid Q indices" in str(e):
-                self.statusbar.showMessage(
-                    "Export failed: Q-range selection resulted in invalid indices. Try adjusting Q-range.",
-                    5000,
-                )
             else:
-                self.statusbar.showMessage(f"Data validation error: {e}", 5000)
+                self.statusbar.showMessage(str(e), 10000)
             logger.error(f"G2 export validation error: {e}")
         except (OSError, PermissionError) as e:
             # Handle file system errors
@@ -5104,7 +5114,8 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                 self.statusbar.showMessage("No files selected for export", 3000)
                 return
 
-            if not self.vk.export_diffusion(folder, rows):  # as in export_g2
+            left_out = self.vk.export_diffusion(folder, rows)  # named by the kernel
+            if not left_out:
                 self.statusbar.showMessage(
                     f"Diffusion fitting results exported to {folder}", 5000
                 )
@@ -5121,7 +5132,7 @@ class XpcsViewer(QtWidgets.QMainWindow, Ui):
                     5000,
                 )
             else:
-                self.statusbar.showMessage(f"Data validation error: {e}", 5000)
+                self.statusbar.showMessage(str(e), 10000)
             logger.error(f"Diffusion export validation error: {e}")
         except (OSError, PermissionError) as e:
             # Handle file system errors
