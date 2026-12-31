@@ -182,7 +182,7 @@ def test_zero_means_automatic(viewer_all_good, monkeypatch, value, expected):
     v.avg_save_path.setText(v.vk.path)
     v.avg_save_name.setText("o.hdf")
     v.bx_avg_g2g2err.setChecked(True)
-    v.sb_avg_workers.setMaximum(4)  # the real maximum is the machine's core count
+    v.sb_avg_workers.setMaximum(4)  # fewer on a machine with fewer cores
     v.sb_avg_workers.setValue(value)
     sent = []
     monkeypatch.setattr(v.vk, "submit_job", lambda **kw: sent.append(kw))

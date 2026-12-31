@@ -562,6 +562,17 @@ def test_g2_map_is_cleared_for_a_two_time_file(mixed, qtbot):
     assert "nothing to draw from b.hdf" in mixed.statusbar.currentMessage()
 
 
+def test_g2_map_names_its_file_and_those_left_out(mixed, open_folder, tmp_path, qtbot):
+    """One file is drawn, which need not be the first one selected."""
+    viewer = open_folder(tmp_path, ["b.hdf", "a.hdf"])
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2_map"))
+    _select(viewer, [0, 1])
+    qtbot.waitUntil(lambda: bool(viewer.pg_g2map_profile.listDataItems()))
+    message = viewer.statusbar.currentMessage()
+    assert "G2 map of a;" in message
+    assert "b (no Multitau data)" in message
+
+
 def test_the_g2_of_a_two_time_file_is_drawn_but_not_exported(
     mixed, qtbot, monkeypatch, tmp_path
 ):
@@ -1263,6 +1274,7 @@ def test_two_left_out_files_with_one_label_are_both_named(open_folder, tmp_path)
     files = viewer.vk.get_xf_list()
     files[1].label = files[2].label = "sample"
     left_out = g2mod.left_out_files(files, (0.005, 0.03))
+    assert g2mod.left_out_files(files, np.array([0.005, 0.03])) == left_out
     assert list(left_out) == ["sample", f"sample ({files[2].fname})"]
 
 
