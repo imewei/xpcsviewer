@@ -1227,7 +1227,8 @@ class ViewerKernel(FileLocator):
         if xf_list:
             roi_list = pg_hdl.get_roi_list()
             for xf in xf_list:
-                xf.background_refusal = None  # an earlier request's, maybe
+                # an earlier request's refusal: a file skipped now keeps it
+                vars(xf).pop("background_refusal", None)
             left_out |= self.get_module("saxs1d").pg_plot(
                 xf_list,
                 mp_hdl,
