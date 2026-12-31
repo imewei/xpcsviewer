@@ -46,7 +46,9 @@ def test_r2_06_async_g2_result_forwards_y_and_time_ranges():
         "num_figs": 1,
         "fit_results": None,
     }
-    stub = SimpleNamespace(mp_g2=object(), _initialize_g2_fit_bounds=MagicMock())
+    stub = SimpleNamespace(
+        mp_g2=object(), _initialize_g2_fit_bounds=MagicMock(), vk=MagicMock()
+    )
     with patch("xpcsviewer.module.g2mod.pg_plot_from_data") as render:
         _viewer_cls().apply_g2_result(stub, result)
     kwargs = render.call_args.kwargs

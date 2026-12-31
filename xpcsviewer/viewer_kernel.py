@@ -404,6 +404,47 @@ STABILITY_KWARGS = (
 )
 
 
+def _draw_g2map_profile(g2_hdl, xf_obj, qbin):
+    """Draw ``qbin``, or the last bin of a file with fewer; return the bin drawn."""
+    qbin = min(qbin, xf_obj.g2.shape[1] - 1)
+    g2_hdl.clear()
+    color = (0, 128, 255)
+    pen = pg.mkPen(color=color, width=2)
+
+    x = xf_obj.t_el
+    y = xf_obj.g2[:, qbin]
+    dy = xf_obj.g2_err[:, qbin]
+
+    # Filter valid data points (positive x for log scale)
+    valid_mask = np.isfinite(x) & np.isfinite(y) & (x > 0)
+    if not np.any(valid_mask):
+        logger.warning("No valid data points for G2 map profile")
+        return qbin
+
+    x_valid = x[valid_mask]
+    y_valid = y[valid_mask]
+    dy_valid = dy[valid_mask] if dy is not None else np.zeros_like(y_valid)
+
+    line = pg.ErrorBarItem(
+        x=np.log10(x_valid), y=y_valid, top=dy_valid, bottom=dy_valid, pen=pen
+    )
+    pen_symbol = pg.mkPen(color=color, width=1)
+    g2_hdl.plot(
+        x_valid,
+        y_valid,
+        pen=None,
+        symbol="o",
+        name=f"{qbin=}",
+        symbolSize=3,
+        symbolPen=pen_symbol,
+        symbolBrush=pg.mkBrush(color=(*color, 0)),
+    )
+
+    g2_hdl.setLogMode(x=True, y=None)
+    g2_hdl.addItem(line)
+    return qbin
+
+
 class ViewerKernel(FileLocator):
     """
     Backend kernel for XPCS data processing and analysis coordination.
@@ -759,14 +800,14 @@ class ViewerKernel(FileLocator):
 
         Notes
         -----
-        Only processes files with "Multitau" analysis type. The method
+        With ``show_fit`` only files with "Multitau" analysis are used. The method
         delegates actual plotting to the g2mod module while providing
         data preprocessing and validation.
         """
         # g2mod.get_data puts every file on the first file's Q axis (it converts a
         # compatible unit and leaves out an incompatible file with a warning)
         # the g2 of a two-time file can be drawn (as the background plot does), not fitted
-        atype = "Multitau" if kwargs.get("fit_flag") is not None else None
+        atype = "Multitau" if kwargs.get("show_fit") else None
         xf_list = self.get_xf_list(rows=rows, filter_atype=atype)
         if xf_list:
             g2_module = self.get_module("g2mod")
@@ -823,7 +864,7 @@ class ViewerKernel(FileLocator):
         """
         xf_list = self.get_xf_list(rows=rows, filter_atype="Multitau")
         if not xf_list:
-            return
+            return None
 
         xf_obj = xf_list[0]
 
@@ -840,42 +881,12 @@ class ViewerKernel(FileLocator):
         set_image(qmap_hdl, ensure_numpy(xf_obj.get_cropped_qmap("dqmap")))
         qmap_hdl.setColorMap(pg.colormap.getFromMatplotlib(qmap_cmap))
 
-        # Plot G2 profile for selected Q-bin
-        g2_hdl.clear()
-        color = (0, 128, 255)
-        pen = pg.mkPen(color=color, width=2)
+        return _draw_g2map_profile(g2_hdl, xf_obj, qbin)
 
-        x = xf_obj.t_el
-        y = xf_obj.g2[:, qbin]
-        dy = xf_obj.g2_err[:, qbin]
-
-        # Filter valid data points (positive x for log scale)
-        valid_mask = np.isfinite(x) & np.isfinite(y) & (x > 0)
-        if not np.any(valid_mask):
-            logger.warning("No valid data points for G2 map profile")
-            return
-
-        x_valid = x[valid_mask]
-        y_valid = y[valid_mask]
-        dy_valid = dy[valid_mask] if dy is not None else np.zeros_like(y_valid)
-
-        line = pg.ErrorBarItem(
-            x=np.log10(x_valid), y=y_valid, top=dy_valid, bottom=dy_valid, pen=pen
-        )
-        pen_symbol = pg.mkPen(color=color, width=1)
-        g2_hdl.plot(
-            x_valid,
-            y_valid,
-            pen=None,
-            symbol="o",
-            name=f"{qbin=}",
-            symbolSize=3,
-            symbolPen=pen_symbol,
-            symbolBrush=pg.mkBrush(color=(*color, 0)),
-        )
-
-        g2_hdl.setLogMode(x=True, y=None)
-        g2_hdl.addItem(line)
+    def plot_g2map_profile(self, g2_hdl, rows, qbin):
+        """Redraw only the profile of :meth:`plot_g2map`; return the bin drawn."""
+        xf_list = self.get_xf_list(rows=rows, filter_atype="Multitau")
+        return _draw_g2map_profile(g2_hdl, xf_list[0], qbin) if xf_list else None
 
     @log_timing(threshold_ms=500)
     def plot_g2_stability(
