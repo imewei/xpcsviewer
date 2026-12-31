@@ -819,19 +819,22 @@ class ViewerKernel(FileLocator):
         xf_list = self.get_xf_list(rows=rows, filter_atype=atype)
         if xf_list:
             g2_module = self.get_module("g2mod")
-            used = g2_module.effective_q_range(kwargs.get("q_auto"), q_range)
-            unusable = self._unused_files(rows, xf_list, "no Multitau data")
-            self.report_left_out(
-                "G2", g2_module.left_out_files(xf_list, used, unusable)
+            used_q = g2_module.effective_q_range(kwargs.get("q_auto"), q_range)
+            used_t = None if kwargs.get("t_auto") else t_range
+            left_out = g2_module.left_out_files(
+                xf_list,
+                used_q,
+                g2_module.get_data(xf_list, q_range=used_q, t_range=used_t)[1],
+                self._unused_files(rows, xf_list, "no Multitau data"),
             )
+            self.report_left_out("G2", left_out)
             if (
                 g2_module.pg_plot(handler, xf_list, q_range, t_range, y_range, **kwargs)
                 is False
             ):
-                raise ValueError(
-                    "no Q bins in the selected Q range"
-                    + ("; no new fit was made" if atype else "")
-                )
+                why = "no g2 data in the selected ranges"
+                why += "; no new fit was made." if atype else "."
+                raise self._all_left_out(why, left_out)
             q, tel, *_unused = g2_module.get_data(xf_list)
             return q, tel
         return None, None
@@ -1305,7 +1308,7 @@ class ViewerKernel(FileLocator):
         return left_out
 
     @staticmethod
-    def _nothing_exported(why: str, left_out: dict[str, str]) -> ValueError:
+    def _all_left_out(why: str, left_out: dict[str, str]) -> ValueError:
         reasons = "; ".join(f"{name} ({reason})" for name, reason in left_out.items())
         return ValueError(f"{why} Left out: {reasons}" if reasons else why)
 
@@ -1678,7 +1681,7 @@ class ViewerKernel(FileLocator):
 
         if not xf_list:
             logger.error("G2 export kernel: No files with G2 data found")
-            raise self._nothing_exported(
+            raise self._all_left_out(
                 "No files with G2 data found.",
                 self._unused_files(rows, [], "no Multitau data"),
             )
@@ -1892,7 +1895,7 @@ class ViewerKernel(FileLocator):
                 f"G2 export partially completed: {successful_exports}/{total_files} files exported successfully"
             )
         else:
-            raise self._nothing_exported("G2 export: no file was written.", left_out)
+            raise self._all_left_out("G2 export: no file was written.", left_out)
         self.report_left_out("G2 export", left_out)
         return left_out
 
@@ -1920,7 +1923,7 @@ class ViewerKernel(FileLocator):
 
         left_out = self._unused_files(rows, xf_list, "no g2 fit")
         if not xf_list:
-            raise self._nothing_exported(
+            raise self._all_left_out(
                 "No files with tau-q fitting results found.", left_out
             )
         # tau-q is in inverse Angstrom; a file on another axis has no valid result
@@ -1947,7 +1950,7 @@ class ViewerKernel(FileLocator):
                 )
 
         if not valid_xf_list:
-            raise self._nothing_exported(
+            raise self._all_left_out(
                 "No files with tau-q power law fitting results found. "
                 "Please perform diffusion analysis first.",
                 left_out,
@@ -2028,9 +2031,7 @@ class ViewerKernel(FileLocator):
                 continue
 
         if not written:  # nothing to summarise
-            raise self._nothing_exported(
-                "Diffusion export: no file was written.", left_out
-            )
+            raise self._all_left_out("Diffusion export: no file was written.", left_out)
 
         # Export summary table
         try:

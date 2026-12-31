@@ -204,7 +204,12 @@ class G2PlotWorker(BaseAsyncWorker):
             "fit_results": fit_results,
             "plot_params": self.plot_kwargs,
             # files not drawn, for the GUI boundary to report
-            "left_out": g2mod.left_out_files(xf_list, q_range),
+            "left_out": g2mod.left_out_files(
+                xf_list,
+                q_range,
+                tel,
+                self.viewer_kernel._unused_files(rows, xf_list, "not usable"),
+            ),
         }
 
         self.emit_progress(6, 6, "G2 data preparation complete")

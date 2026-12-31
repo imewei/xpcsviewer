@@ -43,6 +43,9 @@ class StubKernel(file_locator.FileLocator):
     def report_left_out(self, what, left_out):
         pass
 
+    def _unused_files(self, rows, usable, reason):
+        return {}
+
     def background_revision(self):  # part of every plot request (no SAXS background)
         return None
 
