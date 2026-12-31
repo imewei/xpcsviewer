@@ -1791,6 +1791,21 @@ def test_the_first_fit_keeps_typed_bounds(new_session, tmp_path):
     assert _tau_bounds(viewer) == (0.5, 80.0)
 
 
+def test_the_first_fit_holds_tau_at_the_shown_value(new_session, tmp_path, monkeypatch):
+    """A tau that is not fitted is the middle of the boxes, as shown before."""
+    _decaying_file(tmp_path, "a.hdf")
+    viewer = new_session(tmp_path, ["a.hdf"])
+    viewer.tabWidget.setCurrentIndex(_tab_index("g2_fitting"))
+    _select(viewer, [0])
+    monkeypatch.setattr(viewer.g2_bfit, "isChecked", lambda: False)
+    shown = _tau_bounds(viewer)
+    viewer.refit_g2()
+    (file,) = viewer.vk.get_xf_list()
+    tau = file.fit_summary["fit_val"][:, 0, 1]
+    np.testing.assert_allclose(tau, np.sqrt(shown[0] * shown[1]))
+    assert _tau_bounds(viewer) == shown  # nor does the plot of the fit change them
+
+
 @pytest.mark.parametrize("worker", [False, True])
 def test_a_file_on_another_axis_does_not_set_the_fit_bounds(
     use_workers, new_session, tmp_path, qtbot, monkeypatch, worker
