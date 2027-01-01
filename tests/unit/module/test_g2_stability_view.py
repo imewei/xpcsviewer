@@ -85,6 +85,8 @@ def test_missing_errors_draw_curves_but_no_bars(qtbot):
         len([i for i in items if isinstance(i, g2mod.G2CurveItem)]) == 2
     )  # curves drawn
     assert not [i for i in items if isinstance(i, pg.ErrorBarItem)]
+    (panel,) = hdl.ci.items
+    assert panel.ctrl.fftCheck.isHidden()  # the curves have no FFT
 
 
 def test_unlabeled_segments_are_named_by_position():
