@@ -1288,10 +1288,11 @@ def pg_plot_one_g2(ax, x, y, dy, color, label, symbol, symbol_size=5):
     # Ensure NumPy arrays at PyQtGraph I/O boundary (JAX arrays not supported)
     from xpcsviewer.backends._conversions import ensure_numpy
 
-    x = ensure_numpy(x)
-    y = ensure_numpy(y)
+    # and float64, since a file may store float32
+    x = np.asarray(ensure_numpy(x), dtype=np.float64)
+    y = np.asarray(ensure_numpy(y), dtype=np.float64)
     if dy is not None:
-        dy = ensure_numpy(dy)
+        dy = np.asarray(ensure_numpy(dy), dtype=np.float64)
 
     # Validate input data
     if len(x) == 0 or len(y) == 0:
