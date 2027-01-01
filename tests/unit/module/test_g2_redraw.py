@@ -47,6 +47,19 @@ def test_log_y_ranges_over_the_positive_points(panel):
     np.testing.assert_array_equal(curve.getOriginalDataset()[1], g2)
 
 
+def test_float32_data_is_mapped_in_float64(panel):
+    tau, g2 = TAU.astype(np.float32), G2.astype(np.float32)
+    err = np.full(3, 0.02, np.float32)
+    g2mod.pg_plot_one_g2(panel, tau, g2, err, (255, 0, 0), "run A", "o")
+    (curve,) = panel.listDataItems()
+    (bars,) = [i for i in panel.items if isinstance(i, pg.ErrorBarItem)]
+    log_tau = np.log10(tau.astype(float))
+    np.testing.assert_array_equal(curve.getData()[0], log_tau)
+    np.testing.assert_array_equal(bars.opts["x"], log_tau)
+    panel.ctrl.logYCheck.setChecked(True)
+    np.testing.assert_array_equal(curve.getData()[1], np.log10(g2.astype(float)))
+
+
 def test_curve_exports_delays_in_seconds(panel, tmp_path):
     _draw(panel)
     CSVExporter(panel).export(str(tmp_path / "g2.csv"))
