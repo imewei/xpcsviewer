@@ -153,6 +153,9 @@ def make_view(
 ) -> Any:
     view = pg.ImageView(view=pg.PlotItem()) if plot else pg.ImageView()
     qtbot.addWidget(view)
+    if plot:
+        # else the tick labels, so the font, decide how wide the image area is
+        view.getView().getAxis("left").setWidth(50)
     view.resize(*size)
     if show:
         view.show()
