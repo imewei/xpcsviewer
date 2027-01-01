@@ -13,6 +13,7 @@ import html
 import logging
 import weakref
 from collections.abc import Sequence
+from copy import deepcopy
 
 # Third-party imports
 import numpy as np
@@ -750,7 +751,8 @@ def _panel_grid(hdl, num_figs, num_col, y_auto, show_label) -> list[pg.PlotItem]
     if old_layout == layout and all(ax in shown for ax in axes):
         for ax in axes:
             ax.clear()
-            ax.restoreState(state)  # menu, log mode, mouse and ranges
+            # menu, log mode, mouse and ranges; the view keeps the lists it is given
+            ax.restoreState(deepcopy(state))
             ax.setTitle(None)
             ax.getViewBox().setBorder(None)  # the Bayesian fit highlights a panel
             ax.setMouseEnabled(x=False, y=y_auto)

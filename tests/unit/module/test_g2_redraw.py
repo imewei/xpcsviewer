@@ -152,6 +152,18 @@ def test_reused_panel_starts_clean(hdl):
     assert ax.getViewBox().autoRangeEnabled() == [True, True]
 
 
+def test_reused_panels_do_not_share_their_view(hdl):
+    _plot(hdl)
+    first, second, _ = _plot(hdl)
+    before = second.vb.getState()
+    first.vb.setYRange(5, 6)
+    first.ctrl.logYCheck.setChecked(True)
+    assert second.vb.getState() == before
+    for ax in _plot(hdl):
+        assert ax.vb.autoRangeEnabled() == [True, True]
+        assert ax.vb.state["logMode"] == [True, False]
+
+
 def test_reused_panel_follows_the_y_auto_switch(hdl):
     ax = _plot(hdl)[0]
     assert ax.vb.mouseEnabled() == [False, True]
