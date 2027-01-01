@@ -370,6 +370,14 @@ class G2CurveItem(pg.ScatterPlotItem):
         self._raw = (tau, g2)
         self._log_mode = (True, False)  # as _prepare_panel sets up the axes
         super().__init__(x=np.log10(tau), y=g2, **scatter_opts)
+        # a PlotDataItem has these, and the Matplotlib exporter reads them
+        self.opts.update(
+            symbolPen=self.opts["pen"],
+            symbolBrush=self.opts["brush"],
+            symbolSize=self.opts["size"],
+            fillLevel=None,
+            fillBrush=None,
+        )
 
     def setLogMode(self, x: bool, y: bool) -> None:  # noqa: N802
         """Move the markers when the axes switch between log and linear."""
@@ -1312,7 +1320,8 @@ def pg_plot_one_g2(ax, x, y, dy, color, label, symbol, symbol_size=5):
 
     # Optimize pen creation
     pen_line = pg.mkPen(color=color, width=2)
-    pen_symbol = pg.mkPen(color=color, width=1)
+    # width 0 is one pixel on screen, and no joining line in a Matplotlib export
+    pen_symbol = pg.mkPen(color=color, width=0)
 
     # Create error bars more efficiently
     line = None
