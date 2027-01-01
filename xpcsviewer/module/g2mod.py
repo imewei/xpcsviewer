@@ -376,8 +376,11 @@ class G2CurveItem(pg.ScatterPlotItem):
             return
         self._log_mode = mode
         tau, g2 = self._raw
-        with np.errstate(divide="ignore", invalid="ignore"):
-            self.setData(x=np.log10(tau) if x else tau, y=np.log10(g2) if y else g2)
+        if x:
+            tau = np.log10(tau)
+        if y:  # NaN, not -inf: an infinite point spoils the automatic range
+            g2 = np.log10(np.where(g2 > 0, g2, np.nan))
+        self.setData(x=tau, y=g2)
 
     def getOriginalDataset(self) -> tuple[np.ndarray, np.ndarray]:  # noqa: N802
         """Delays in seconds and g2, which the CSV exporter writes."""

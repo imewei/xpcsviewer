@@ -37,6 +37,16 @@ def test_curve_follows_the_log_switches(panel):
     np.testing.assert_allclose(curve.getData(), [TAU, np.log10(G2)])
 
 
+def test_log_y_ranges_over_the_positive_points(panel):
+    g2 = np.array([0.0, 1.0, 10.0])
+    g2mod.pg_plot_one_g2(panel, TAU, g2, None, (255, 0, 0), "run A", "o")
+    (curve,) = panel.listDataItems()
+    panel.ctrl.logYCheck.setChecked(True)
+    np.testing.assert_allclose(curve.getData()[1], [np.nan, 0, 1])
+    assert curve.dataBounds(1) == (0, 1)
+    np.testing.assert_array_equal(curve.getOriginalDataset()[1], g2)
+
+
 def test_curve_exports_delays_in_seconds(panel, tmp_path):
     _draw(panel)
     CSVExporter(panel).export(str(tmp_path / "g2.csv"))
