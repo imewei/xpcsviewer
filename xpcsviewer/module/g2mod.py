@@ -763,6 +763,8 @@ def _panel_grid(hdl, num_figs, num_col, y_auto, show_label) -> list[pg.PlotItem]
             ax.restoreState(deepcopy(state))
             ax.setTitle(None)
             ax.getViewBox().setBorder(None)  # the Bayesian fit highlights a panel
+            if show_label:
+                ax.legend.setOffset((-1, 1))  # back to its corner if it was dragged
             ax.setMouseEnabled(x=False, y=y_auto)
         return axes
 
