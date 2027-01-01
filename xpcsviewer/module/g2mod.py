@@ -733,6 +733,41 @@ def _q_panel_indices(q, m, n_curves, labels=None, ref=0):
     return out
 
 
+def _panel_grid(hdl, num_figs, num_col, y_auto, show_label) -> list[pg.PlotItem]:
+    """Empty panels for a g2 plot: those of the last call if the layout is the same.
+
+    Building them anew is a good part of a redraw, and the G2 tab redraws on every
+    selection change.
+    """
+    col = min(num_figs, num_col)
+    hdl.adjust_canvas_size(num_col=col, num_row=(num_figs + col - 1) // col)
+    # a panel keeps the axis colour of the theme it was built under
+    layout = (num_figs, col, bool(show_label), pg.getConfigOption("foreground"))
+    old_layout, axes, state = getattr(hdl, "_g2_grid", (None, [], None))
+    if old_layout == layout and all(ax in hdl.ci.items for ax in axes):
+        for ax in axes:
+            ax.clear()
+            ax.restoreState(state)  # menu, log mode, mouse and ranges
+            ax.setTitle(None)
+            ax.getViewBox().setBorder(None)  # the Bayesian fit highlights a panel
+            ax.setMouseEnabled(x=False, y=y_auto)
+        return axes
+
+    hdl.clear()
+    axes = []
+    for n in range(num_figs):
+        ax = hdl.addPlot(row=n // col, col=n % col)
+        _prepare_panel(ax)
+        if show_label:
+            ax.addLegend(offset=(-1, 1), labelTextSize="9pt", verSpacing=-10)
+        ax.setMouseEnabled(x=False, y=y_auto)
+        ax.setLabel("bottom", "tau (s)")
+        ax.setLabel("left", "g2")
+        axes.append(ax)
+    hdl._g2_grid = (layout, axes, axes[0].saveState())
+    return axes
+
+
 def pg_plot(
     hdl,
     xf_list,
@@ -817,15 +852,9 @@ def pg_plot(
     num_data = len(g2)
     ref = _reference_index(g2, tel, g2_err)
     hdl.panel_of_bin = {}
-    # col and rows for the 2d layout
-    col = min(num_figs, num_col)
-    row = (num_figs + col - 1) // col
-
     if rows is None or len(rows) == 0:
         rows = list(range(len(xf_list)))
 
-    hdl.adjust_canvas_size(num_col=col, num_row=row)
-    hdl.clear()
     # a bug in pyqtgraph; the log scale in x-axis doesn't apply
     if t_range:
         # Handle log10 of zero or negative values
@@ -838,20 +867,7 @@ def pg_plot(
             t0_range = np.log10(t_range_positive)
     else:
         t_auto = True  # no range to apply
-    axes = []
-    for n in range(num_figs):
-        i_col = n % col
-        i_row = n // col
-        t = hdl.addPlot(row=i_row, col=i_col)
-        _prepare_panel(t)
-        axes.append(t)
-        if show_label:
-            t.addLegend(offset=(-1, 1), labelTextSize="9pt", verSpacing=-10)
-
-        t.setMouseEnabled(x=False, y=y_auto)
-        # Set axis labels once during setup (hoisted out of the m×n inner loop)
-        t.setLabel("bottom", "tau (s)")
-        t.setLabel("left", "g2")
+    axes = _panel_grid(hdl, num_figs, num_col, y_auto, show_label)
 
     color_len = len(colors)
     symbol_len = len(symbols)
@@ -1146,14 +1162,8 @@ def pg_plot_from_data(
 
     num_data = len(g2)
     ref = _reference_index(g2, tel, g2_err)
-    col = min(num_figs, num_col)
-    row = (num_figs + col - 1) // col
-
     if rows is None or len(rows) == 0:
         rows = list(range(num_data))
-
-    hdl.adjust_canvas_size(num_col=col, num_row=row)
-    hdl.clear()
 
     t0_range = None
     if t_range and not t_auto:
@@ -1162,19 +1172,7 @@ def pg_plot_from_data(
             t_range_arr = np.where(t_range_arr > 0, t_range_arr, np.finfo(float).eps)
             t0_range = np.log10(t_range_arr)
 
-    axes = []
-    for n in range(num_figs):
-        i_col = n % col
-        i_row = n // col
-        t = hdl.addPlot(row=i_row, col=i_col)
-        _prepare_panel(t)
-        axes.append(t)
-        if show_label:
-            t.addLegend(offset=(-1, 1), labelTextSize="9pt", verSpacing=-10)
-        t.setMouseEnabled(x=False, y=y_auto)
-        # Set axis labels once during setup (hoisted out of the m×n inner loop)
-        t.setLabel("bottom", "tau (s)")
-        t.setLabel("left", "g2")
+    axes = _panel_grid(hdl, num_figs, num_col, y_auto, show_label)
 
     color_len = len(colors)
     symbol_len = len(symbols)
