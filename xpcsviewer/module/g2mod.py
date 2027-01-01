@@ -11,6 +11,7 @@ Functions:
 # Standard library imports
 import html
 import logging
+import weakref
 from collections.abc import Sequence
 
 # Third-party imports
@@ -743,7 +744,8 @@ def _panel_grid(hdl, num_figs, num_col, y_auto, show_label) -> list[pg.PlotItem]
     hdl.adjust_canvas_size(num_col=col, num_row=(num_figs + col - 1) // col)
     # a panel keeps the axis colour of the theme it was built under
     layout = (num_figs, col, bool(show_label), pg.getConfigOption("foreground"))
-    old_layout, axes, state = getattr(hdl, "_g2_grid", (None, [], None))
+    old_layout, refs, state = getattr(hdl, "_g2_grid", (None, [], None))
+    axes = [ref() for ref in refs]
     shown = getattr(getattr(hdl, "ci", None), "items", ())
     if old_layout == layout and all(ax in shown for ax in axes):
         for ax in axes:
@@ -765,7 +767,8 @@ def _panel_grid(hdl, num_figs, num_col, y_auto, show_label) -> list[pg.PlotItem]
         ax.setLabel("bottom", "tau (s)")
         ax.setLabel("left", "g2")
         axes.append(ax)
-    hdl._g2_grid = (layout, axes, axes[0].saveState())
+    # weak: a cleared widget must not keep its curves in memory
+    hdl._g2_grid = (layout, [weakref.ref(ax) for ax in axes], axes[0].saveState())
     return axes
 
 
