@@ -30,6 +30,8 @@ All notable changes to this project will be documented in this file.
 - g₂ and Diffusion export: the status bar names each selected file that was not exported, and why
 - A tab that cannot draw the selected files (unreadable, without the data the tab shows, or a plot that fails) is cleared and the status bar says why; it used to keep the previous plot
 - g₂ Fit: the lower limit of `f` in the double-exponential fit can be set below 0.501, down to 0; the default is unchanged
+- g₂ and g₂ Fit: redrawing the same layout takes less than half the time without fits (28 files with 27 q bins), and about two thirds with fits shown
+- g₂, g₂ Fit and g₂ Stability: the "Plot Options" menu of a panel no longer offers FFT, derivatives, Subtract Mean, Downsample, Average and Alpha
 - Target list: the open tab is redrawn, once, whenever the selection or the list changes, also from the keyboard
 - SAXS 1D: only the selected files are drawn and exported; before, all files were, with the unselected ones dimmed. Selected files that cannot be drawn, opened or written are named in the status bar
 - SAXS 2D: zooming in stops at 4 image pixels, and dragging keeps the image in view
