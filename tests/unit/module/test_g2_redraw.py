@@ -42,6 +42,13 @@ def test_curve_follows_the_log_switches(panel):
     np.testing.assert_allclose(curve.getData(), [TAU, np.log10(G2)])
 
 
+def test_curve_keeps_the_marker_size_and_is_hollow(panel):
+    g2mod.pg_plot_one_g2(panel, TAU, G2, None, (255, 0, 0), "run A", "o", 9)
+    (curve,) = panel.listDataItems()
+    assert curve.opts["size"] == 9
+    assert curve.opts["brush"].color().alpha() == 0
+
+
 def test_log_y_ranges_over_the_positive_points(panel):
     g2 = np.array([0.0, 1.0, 10.0])
     g2mod.pg_plot_one_g2(panel, TAU, g2, None, (255, 0, 0), "run A", "o")
@@ -195,16 +202,16 @@ CHANGES = ["count", "columns", "legend", "theme", "cleared", "replaced"]
 
 @pytest.mark.parametrize("change", CHANGES)
 def test_new_grid_when(hdl, change):
-    first = _plot(hdl)
-    kw = {}
+    first = _plot(hdl, num_col=2)
+    kw = dict(num_col=2)
     old = pg.getConfigOption("foreground")
     try:
         if change == "count":
-            kw = dict(q=(0.01, 0.02))
+            kw["q"] = (0.01, 0.02, 0.03, 0.04)  # still two columns
         elif change == "columns":
-            kw = dict(num_col=1)
+            kw["num_col"] = 1
         elif change == "legend":
-            kw = dict(show_label=True)
+            kw["show_label"] = True
         elif change == "theme":
             pg.setConfigOption("foreground", "#123456")
         else:
@@ -217,6 +224,15 @@ def test_new_grid_when(hdl, change):
         pg.setConfigOption("foreground", old)
     assert second and not set(second) & set(first)
     assert all(len(ax.listDataItems()) == 1 for ax in second)
+
+
+def test_reused_panels_follow_the_width_of_the_window(hdl):
+    hdl.resize(1600, 400)
+    first = _plot(hdl, num_col=1)
+    height = hdl.minimumHeight()
+    hdl.resize(600, 400)
+    assert _plot(hdl, num_col=1) == first
+    assert hdl.minimumHeight() < height
 
 
 def test_handler_without_a_layout_gets_new_panels():
