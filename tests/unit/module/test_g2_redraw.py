@@ -1,5 +1,7 @@
 """Redrawing g2 panels: light curve items, and panels kept between redraws."""
 
+import gc
+import weakref
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -206,3 +208,10 @@ def test_handler_without_a_layout_gets_new_panels():
     first = g2mod._panel_grid(handler, 1, 1, True, False)
     second = g2mod._panel_grid(handler, 1, 1, True, False)
     assert first[0] is not second[0]
+
+
+def test_cleared_panels_are_released(hdl):
+    panels = [weakref.ref(ax) for ax in _plot(hdl)]
+    hdl.clear()
+    gc.collect()
+    assert [ref() for ref in panels] == [None] * 3
