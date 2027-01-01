@@ -1,5 +1,7 @@
 """Redrawing g2 panels: light curve items, and panels kept between redraws."""
 
+from unittest.mock import MagicMock
+
 import numpy as np
 import pyqtgraph as pg
 import pytest
@@ -187,3 +189,20 @@ def test_new_grid_when(hdl, change):
         pg.setConfigOption("foreground", old)
     assert second and not set(second) & set(first)
     assert all(len(ax.listDataItems()) == 1 for ax in second)
+
+
+def test_handler_without_a_layout_gets_new_panels():
+    class Handler:
+        def adjust_canvas_size(self, num_col, num_row):
+            pass
+
+        def clear(self):
+            pass
+
+        def addPlot(self, row, col):  # noqa: N802
+            return MagicMock()
+
+    handler = Handler()
+    first = g2mod._panel_grid(handler, 1, 1, True, False)
+    second = g2mod._panel_grid(handler, 1, 1, True, False)
+    assert first[0] is not second[0]

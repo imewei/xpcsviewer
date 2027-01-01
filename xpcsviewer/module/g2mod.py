@@ -744,7 +744,8 @@ def _panel_grid(hdl, num_figs, num_col, y_auto, show_label) -> list[pg.PlotItem]
     # a panel keeps the axis colour of the theme it was built under
     layout = (num_figs, col, bool(show_label), pg.getConfigOption("foreground"))
     old_layout, axes, state = getattr(hdl, "_g2_grid", (None, [], None))
-    if old_layout == layout and all(ax in hdl.ci.items for ax in axes):
+    shown = getattr(getattr(hdl, "ci", None), "items", ())
+    if old_layout == layout and all(ax in shown for ax in axes):
         for ax in axes:
             ax.clear()
             ax.restoreState(state)  # menu, log mode, mouse and ranges
