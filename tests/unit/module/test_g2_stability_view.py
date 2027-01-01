@@ -82,7 +82,7 @@ def test_missing_errors_draw_curves_but_no_bars(qtbot):
     assert info["status"] == "plotted" and info["missing_errors"] is True
     items = _items(hdl)
     assert (
-        len([i for i in items if isinstance(i, pg.PlotDataItem)]) == 2
+        len([i for i in items if isinstance(i, g2mod.G2CurveItem)]) == 2
     )  # curves drawn
     assert not [i for i in items if isinstance(i, pg.ErrorBarItem)]
 
@@ -183,9 +183,9 @@ def test_zero_delay_row_next_to_a_positive_one_is_still_plotted(qtbot):
         t_auto=True,
     )
     assert info["status"] == "plotted"
-    curves = [i for i in _items(hdl) if isinstance(i, pg.PlotDataItem)]
+    curves = [i for i in _items(hdl) if isinstance(i, g2mod.G2CurveItem)]
     assert len(curves) == 2  # one per segment; the zero-delay point is dropped
-    assert all(len(c.xData) == 1 for c in curves)
+    assert all(len(c.getData()[0]) == 1 for c in curves)
 
 
 def test_real_window_holding_only_the_zero_delay_row(qtbot, tmp_path):
@@ -403,9 +403,9 @@ def test_single_combined_curves_all_look_different(qtbot):
     g2mod.pg_plot_stability(
         hdl, xf, None, None, None, t_auto=True, plot_type="single-combined"
     )
-    curves = [i for i in _items(hdl) if isinstance(i, pg.PlotDataItem)]
+    curves = [i for i in _items(hdl) if isinstance(i, g2mod.G2CurveItem)]
     styles = [
-        (pg.mkPen(c.opts["symbolPen"]).color().name(), c.opts["symbol"]) for c in curves
+        (pg.mkPen(c.opts["pen"]).color().name(), c.opts["symbol"]) for c in curves
     ]
     assert len(styles) == 6 and len(set(styles)) == 6
     assert len({color for color, _ in styles}) == 3  # one per Q bin, as "single"
