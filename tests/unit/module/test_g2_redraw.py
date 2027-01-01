@@ -197,6 +197,16 @@ def test_reused_panel_follows_the_y_auto_switch(hdl):
     assert ax.vb.autoRangeEnabled() == [True, True]
 
 
+def test_legend_returns_to_its_corner(hdl):
+    hdl.resize(1200, 400)
+    legend = _plot(hdl, show_label=True)[0].legend
+    corner = legend.pos()
+    legend.autoAnchor(corner + pg.Point(-150, 120))  # what dragging it does
+    assert legend.pos() != corner
+    assert _plot(hdl, show_label=True)[0].legend is legend
+    assert legend.pos() == corner
+
+
 CHANGES = ["count", "columns", "legend", "theme", "cleared", "replaced"]
 
 
