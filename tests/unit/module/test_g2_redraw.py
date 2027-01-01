@@ -2,6 +2,7 @@
 
 import gc
 import weakref
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -26,8 +27,8 @@ def panel(qtbot):
     yield ax  # not return: the widget must outlive the test
 
 
-def _draw(ax, dy=None):
-    g2mod.pg_plot_one_g2(ax, TAU, G2, dy, (255, 0, 0), "run A", "o")
+def _draw(ax, dy=None, size=5):
+    g2mod.pg_plot_one_g2(ax, TAU, G2, dy, (255, 0, 0), "run A", "o", size)
     (curve,) = ax.listDataItems()
     return curve
 
@@ -43,8 +44,7 @@ def test_curve_follows_the_log_switches(panel):
 
 
 def test_curve_keeps_the_marker_size_and_is_hollow(panel):
-    g2mod.pg_plot_one_g2(panel, TAU, G2, None, (255, 0, 0), "run A", "o", 9)
-    (curve,) = panel.listDataItems()
+    curve = _draw(panel, size=9)
     assert curve.opts["size"] == 9
     assert curve.opts["brush"].color().alpha() == 0
 
@@ -80,7 +80,7 @@ def test_curve_exports_delays_in_seconds(panel, tmp_path):
 
 
 def test_matplotlib_export_draws_markers_without_a_line(panel, qtbot):
-    _draw(panel)
+    _draw(panel, size=9)
     panel.ctrl.logYCheck.setChecked(True)
     exporter = MatplotlibExporter(panel)
     exporter.export()
@@ -89,7 +89,8 @@ def test_matplotlib_export_draws_markers_without_a_line(panel, qtbot):
     (line,) = window.getFigure().axes[0].lines
     np.testing.assert_allclose(line.get_xydata(), np.log10(np.column_stack([TAU, G2])))
     assert line.get_markeredgecolor() == (1, 0, 0, 1)
-    assert (line.get_marker(), line.get_markersize()) == ("o", 5)
+    assert line.get_markerfacecolor()[3] == 0  # hollow
+    assert (line.get_marker(), line.get_markersize()) == ("o", 9)
     assert line.get_linewidth() == 0
 
 
@@ -205,6 +206,24 @@ def test_legend_returns_to_its_corner(hdl):
     assert legend.pos() != corner
     assert _plot(hdl, show_label=True)[0].legend is legend
     assert legend.pos() == corner
+
+
+@pytest.mark.parametrize("y_auto, show_label", [(True, False), (False, True)])
+def test_pg_plot_passes_its_layout_options_on(hdl, y_auto, show_label):
+    data = (np.array([0.01, 0.02, 0.03]), TAU, np.tile(G2[:, None], (1, 3)))
+    data += (np.full((3, 3), 0.02), ["q1", "q2", "q3"])
+    xf = SimpleNamespace(
+        atype=["Multitau"], label="run A", get_g2_data=lambda **_: data
+    )
+    kw = dict(num_col=2, y_auto=y_auto, show_label=show_label, t_auto=True)
+    g2mod.pg_plot(hdl, [xf], None, None, (0.9, 1.4), **kw)
+    first = list(hdl.ci.items)
+    g2mod.pg_plot(hdl, [xf], None, None, (0.9, 1.4), **kw)
+    assert list(hdl.ci.items) == first
+    assert [hdl.ci.items[ax][0] for ax in first] == [(0, 0), (0, 1), (1, 0)]
+    for ax in first:
+        assert ax.vb.mouseEnabled() == [False, y_auto]
+        assert (ax.legend is not None) == show_label
 
 
 CHANGES = ["count", "columns", "legend", "theme", "cleared", "replaced"]
