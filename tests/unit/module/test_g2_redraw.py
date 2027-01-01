@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 import numpy as np
 import pyqtgraph as pg
 import pytest
-from pyqtgraph.exporters import CSVExporter
+from pyqtgraph.exporters import CSVExporter, MatplotlibExporter
 from pyqtgraph.Qt import QtCore
 
 from xpcsviewer.module import g2mod
@@ -70,6 +70,20 @@ def test_curve_exports_delays_in_seconds(panel, tmp_path):
     CSVExporter(panel).export(str(tmp_path / "g2.csv"))
     rows = np.genfromtxt(tmp_path / "g2.csv", delimiter=",", skip_header=1)
     np.testing.assert_allclose(rows[:, :2], np.column_stack([TAU, G2]))
+
+
+def test_matplotlib_export_draws_markers_without_a_line(panel, qtbot):
+    _draw(panel)
+    panel.ctrl.logYCheck.setChecked(True)
+    exporter = MatplotlibExporter(panel)
+    exporter.export()
+    window = exporter.windows[-1]
+    qtbot.addWidget(window)
+    (line,) = window.getFigure().axes[0].lines
+    np.testing.assert_allclose(line.get_xydata(), np.log10(np.column_stack([TAU, G2])))
+    assert line.get_markeredgecolor() == (1, 0, 0, 1)
+    assert (line.get_marker(), line.get_markersize()) == ("o", 5)
+    assert line.get_linewidth() == 0
 
 
 @pytest.mark.parametrize("dy, bars", [(None, 0), (np.full(3, 0.02), 1)])
