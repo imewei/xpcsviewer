@@ -357,6 +357,43 @@ def drawable_mask(x, y, dy=None) -> np.ndarray:
     return mask if dy is None else mask & np.isfinite(dy)
 
 
+class G2CurveItem(pg.ScatterPlotItem):
+    """Markers of one g2 curve, drawn at log10(tau) on a log axis.
+
+    ``PlotItem.plot()`` would make a ``PlotDataItem``, which rebuilds its
+    markers several times while it is added; a redraw has hundreds of curves.
+    """
+
+    def __init__(self, tau, g2, **scatter_opts):
+        self._raw = (tau, g2)
+        self._log_mode = (True, False)  # as _prepare_panel sets up the axes
+        super().__init__(x=np.log10(tau), y=g2, **scatter_opts)
+
+    def setLogMode(self, x: bool, y: bool) -> None:  # noqa: N802
+        """Move the markers when the axes switch between log and linear."""
+        mode = (bool(x), bool(y))
+        if mode == self._log_mode:
+            return
+        self._log_mode = mode
+        tau, g2 = self._raw
+        with np.errstate(divide="ignore", invalid="ignore"):
+            self.setData(x=np.log10(tau) if x else tau, y=np.log10(g2) if y else g2)
+
+    def getOriginalDataset(self) -> tuple[np.ndarray, np.ndarray]:  # noqa: N802
+        """Delays in seconds and g2, which the CSV exporter writes."""
+        return self._raw
+
+
+def _prepare_panel(ax) -> None:
+    """Set a new g2 panel to log tau and hide the menu entries g2 curves lack."""
+    ax.setLogMode(x=True, y=False)
+    for name in ("Downsample", "Average", "Alpha"):
+        ax.setContextMenuActionVisible(name, False)
+    c = ax.ctrl
+    for box in (c.fftCheck, c.derivativeCheck, c.phasemapCheck, c.subtractMeanCheck):
+        box.hide()
+
+
 def pg_plot_stability(
     hdl,
     xf_obj,
@@ -474,6 +511,7 @@ def pg_plot_stability(
         i_col = n % col
         i_row = n // col
         t = hdl.addPlot(row=i_row, col=i_col)
+        _prepare_panel(t)
         axes.append(t)
         if show_label:
             legend = t.addLegend(labelTextSize="6pt")
@@ -802,6 +840,7 @@ def pg_plot(
         i_col = n % col
         i_row = n // col
         t = hdl.addPlot(row=i_row, col=i_col)
+        _prepare_panel(t)
         axes.append(t)
         if show_label:
             t.addLegend(offset=(-1, 1), labelTextSize="9pt", verSpacing=-10)
@@ -1125,6 +1164,7 @@ def pg_plot_from_data(
         i_col = n % col
         i_row = n // col
         t = hdl.addPlot(row=i_row, col=i_col)
+        _prepare_panel(t)
         axes.append(t)
         if show_label:
             t.addLegend(offset=(-1, 1), labelTextSize="9pt", verSpacing=-10)
@@ -1227,8 +1267,10 @@ def pg_plot_from_data(
 def pg_plot_one_g2(ax, x, y, dy, color, label, symbol, symbol_size=5):
     """Plot a single G2 correlation curve with error bars on a log-x axis.
 
-    Filters NaN/inf values, applies log-scale x-axis, and downsamples
-    dense data for rendering performance.
+    ``_prepare_panel`` must have set up ``ax``.
+
+    Filters NaN/inf values and downsamples dense data for rendering
+    performance.
 
     Args:
         ax: PyQtGraph PlotItem to draw on.
@@ -1291,18 +1333,17 @@ def pg_plot_one_g2(ax, x, y, dy, color, label, symbol, symbol_size=5):
         y_plot = y_clean
 
     # Plot symbols with optimized parameters
-    ax.plot(
-        x_plot,
-        y_plot,
-        pen=None,
-        symbol=symbol,
-        name=label,
-        symbolSize=symbol_size,
-        symbolPen=pen_symbol,
-        symbolBrush=pg.mkBrush(color=(*color, 0)),
+    ax.addItem(
+        G2CurveItem(
+            x_plot,
+            y_plot,
+            symbol=symbol,
+            name=label,
+            size=symbol_size,
+            pen=pen_symbol,
+            brush=pg.mkBrush(color=(*color, 0)),
+        )
     )
-
-    ax.setLogMode(x=True, y=None)
     if line is not None:
         ax.addItem(line)
     return

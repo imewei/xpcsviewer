@@ -191,7 +191,7 @@ def test_error_bars_sit_on_their_points_on_the_log_axis(draw):
     plots = [i for i in hdl.ci.items if isinstance(i, pg.PlotItem)]
     assert plots
     for plot in plots:
-        curves = [i for i in plot.items if isinstance(i, pg.PlotDataItem)]
+        curves = [i for i in plot.items if isinstance(i, g2mod.G2CurveItem)]
         bars = [i for i in plot.items if isinstance(i, pg.ErrorBarItem)]
         assert len(curves) == len(bars) == N_Q
         for curve, bar in zip(curves, bars, strict=True):
